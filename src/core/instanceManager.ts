@@ -19,7 +19,8 @@ import { v4 as uuidv4 } from "uuid";
 import { WhatsAppInstance } from "../types";
 import { config } from "../config";
 import { logger } from "../utils/logger";
-import { getPool } from "../config/database";
+import { getPool, queryOne } from "../config/database";
+import { lgpdOptoutService } from "../services/lgpdOptout";
 import pino from "pino";
 import {
   getWaSendContext,
@@ -80,7 +81,7 @@ export class InstanceManager {
      (default 5s) ou a instance desconectar antes, resolvemos false.
      Isso permite que sendMessage() so retorne true quando o WhatsApp REALMENTE
      confirmou recebimento — fim do "painel mente sent". */
-  private pendingAcks: Map<string, { resolve: (ok: boolean) => void; timer: NodeJS.Timeout; instanceId: string; sentAt: number }> = new Map();
+  private pendingAcks: Map<string, { resolve: (ok: boolean) => void; timer: NodeJS.Timeout; instanceId: string; sentAt: number; expectedJid?: string }> = new Map();
   private consecutiveAckTimeouts: Map<string, number> = new Map();
   /** Último zombie recovery por instância — evita flapping que gera 401. */
   private zombieRecoveryAt: Map<string, number> = new Map();
@@ -973,7 +974,7 @@ export class InstanceManager {
             const messageId = u?.key?.id;
             if (!messageId) continue;
             const pending = this.pendingAcks.get(messageId);
-            if (!pending) continue;
+            if (!pending || pending.instanceId !== id || (pending.expectedJid && (u.key.remoteJid !== pending.expectedJid || u.key.fromMe !== true))) continue;
             const status = Number(u?.update?.status);
             if (status === 0) {
               /* Server rejeitou */
@@ -1339,7 +1340,7 @@ export class InstanceManager {
       for (const u of updates) {
         if (u.update?.status && u.update.status >= 2 && u.key.id) {
           const pending = this.pendingAcks.get(u.key.id);
-          if (pending) {
+          if (pending && pending.instanceId === id && (!pending.expectedJid || (u.key.remoteJid === pending.expectedJid && u.key.fromMe === true))) {
             clearTimeout(pending.timer);
             this.pendingAcks.delete(u.key.id);
             this.consecutiveAckTimeouts.delete(pending.instanceId);
@@ -1675,7 +1676,7 @@ export class InstanceManager {
       for (const u of updates) {
         if (u.update?.status && u.update.status >= 2 && u.key.id) {
           const pending = this.pendingAcks.get(u.key.id);
-          if (pending) {
+          if (pending && pending.instanceId === id && (!pending.expectedJid || (u.key.remoteJid === pending.expectedJid && u.key.fromMe === true))) {
             clearTimeout(pending.timer);
             this.pendingAcks.delete(u.key.id);
             this.consecutiveAckTimeouts.delete(pending.instanceId);
@@ -1691,12 +1692,13 @@ export class InstanceManager {
      Resolve true se ack ok, false se timeout, erro ou disconnect.
      Usado por sendMessage/sendMessageByJid pra so retornar true quando WhatsApp
      REALMENTE confirmou recebimento. Fim do bug "painel mente sent". */
-  private waitForAck(messageId: string, instanceId: string, timeoutMs?: number): Promise<boolean> {
+  private waitForAck(messageId: string, instanceId: string, timeoutMs?: number, expectedJid?: string): Promise<boolean> {
     return new Promise<boolean>((resolve) => {
       const timeout = timeoutMs ?? InstanceManager.DEFAULT_ACK_TIMEOUT_MS;
       const timer = setTimeout(() => {
         if (this.pendingAcks.has(messageId)) {
           this.pendingAcks.delete(messageId);
+          if (expectedJid) { resolve(false); return; }
           const consecutive = (this.consecutiveAckTimeouts.get(instanceId) || 0) + 1;
           this.consecutiveAckTimeouts.set(instanceId, consecutive);
           if (consecutive >= InstanceManager.MAX_CONSECUTIVE_ACK_TIMEOUTS) {
@@ -1708,7 +1710,7 @@ export class InstanceManager {
           resolve(false);
         }
       }, timeout);
-      this.pendingAcks.set(messageId, { resolve, timer, instanceId, sentAt: Date.now() });
+      this.pendingAcks.set(messageId, { resolve, timer, instanceId, sentAt: Date.now(), expectedJid });
     });
   }
 
@@ -2029,6 +2031,43 @@ export class InstanceManager {
       logger.error(`Error validating WhatsApp number: ${error.message}`);
       throw new Error("Failed to validate WhatsApp number");
     }
+  }
+
+  // Native inbox: existing direct conversation only. Never rotate/fail over or
+  // reinterpret the JID. Failure after dispatch is ambiguous, not retryable.
+  async sendNativeInboxReply(instanceId: string, jid: string, message: string, owner: string, brand: string): Promise<string | null> {
+    const sock = this.sockets.get(instanceId), instance = this.instances.get(instanceId);
+    if (!sock || !instance || instance.status !== "connected" || this.instanceOwners.get(instanceId) !== owner ||
+        (this.instanceBrands.get(instanceId) && this.instanceBrands.get(instanceId) !== brand) ||
+        !/^[1-9][0-9]{9,14}@s\.whatsapp\.net$/.test(jid)) return null;
+    const phone = jid.split("@")[0];
+    // Existing service gate plus strict preflight in route; no automatic retries.
+    const gate = await this.applySendEligibility(instanceId, { phone, jid }, message, "human_reply");
+    if (!gate.allowed || this.sockets.get(instanceId) !== sock || this.instanceOwners.get(instanceId) !== owner ||
+        (this.instanceBrands.get(instanceId) && this.instanceBrands.get(instanceId) !== brand)) return null;
+    const stillOwned = await queryOne<any>(`SELECT id FROM whatsapp_instances WHERE id=? AND created_by=? AND brand_id=? AND owner_type='admin' AND status='connected'`,[instanceId,owner,brand]);
+    if (!stillOwned || await lgpdOptoutService.isOptedOut(phone,null,true) ||
+        (await whatsappSendEligibility.isBlocked(phone,{userId:owner,brandId:brand})).blocked ||
+        this.sockets.get(instanceId) !== sock || this.instanceOwners.get(instanceId)!==owner) return null;
+    const userJid = sock.user?.id || sock.authState?.creds?.me?.id;
+    if (!userJid) return null;
+    const id = generateMessageIDV2(userJid);
+    // Register before dispatch so a fast ACK cannot be lost. Require the
+    // exact socket, recipient and outgoing key; never infer delivery from bool.
+    const ack = this.waitForAck(id, instanceId, undefined, jid);
+    try {
+      const result: any = await sock.sendMessage(jid, { text: message }, { messageId: id });
+      if (result?.key?.id !== id || !await ack) return null;
+    } finally {
+      const pending = this.pendingAcks.get(id);
+      if (pending?.instanceId === instanceId) {
+        clearTimeout(pending.timer); this.pendingAcks.delete(id); pending.resolve(false);
+      }
+    }
+    instance.messagessSent++;
+    this.instances.set(instanceId, instance);
+    await whatsappSendEligibility.markSent({phone, instanceId, content: message}).catch(() => undefined);
+    return id;
   }
 
   // Send message by JID (for inbox replies)

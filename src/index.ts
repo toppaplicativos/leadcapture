@@ -70,6 +70,7 @@ import { KnowledgeBaseService } from "./services/knowledgeBase";
 import { authMiddleware, AuthRequest, requireRole } from "./middleware/auth";
 
 import inboxRoutes from "./routes/inbox";
+import nativeInboxRoutes from "./routes/nativeInbox";
 import categoriesRoutes from "./routes/categories";
 import productsRoutes from "./routes/products";
 import collectionsRoutes from "./routes/collections";
@@ -807,6 +808,7 @@ app.use("/api/client-types", authMiddleware, clientTypesRoutes);
 app.use("/api/sessions", authMiddleware, sessionsRoutes);
 app.use("/api/automations", authMiddleware, requireModuleAndPlan("automations"), automationsRoutes);
 app.use("/api/brands", authMiddleware, brandsRoutes);
+app.use("/api/inbox-native", rateLimit({ name: "inbox_native", max: 120, windowMs: 60_000 }), nativeInboxRoutes);
 app.use("/api/inbox", authMiddleware, inboxRoutes);
 app.use("/api/messages", authMiddleware, messagesRoutes);
 app.use("/api/categories", authMiddleware, categoriesRoutes);

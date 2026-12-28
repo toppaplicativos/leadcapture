@@ -5,6 +5,8 @@ import '../crm/api.dart';
 import '../crm/page.dart';
 import '../radar/api.dart';
 import '../radar/page.dart';
+import '../inbox/api.dart';
+import '../inbox/page.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -22,6 +24,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.verified,
     this.crm,
     this.radar,
+    this.inbox,
   });
   final LeadBackend auth;
   final SessionStore store;
@@ -29,6 +32,7 @@ class WorkspaceEntry extends StatefulWidget {
   final Session? verified;
   final CrmBackend? crm;
   final RadarBackend? radar;
+  final InboxBackend? inbox;
   @override
   State<WorkspaceEntry> createState() => _WorkspaceEntryState();
 }
@@ -86,7 +90,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.radar != null
+    arguments: widget.inbox != null
+        ? '/mensagens'
+        : widget.radar != null
         ? '/busca'
         : widget.crm != null
         ? '/leads'
@@ -110,6 +116,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.inbox != null) {
+        return InboxPage(
+          session: _session!,
+          workspace: widget.backend,
+          backend: widget.inbox!,
+          onLogout: _logout,
+        );
+      }
       if (widget.radar != null) {
         return RadarPage(
           session: _session!,
@@ -234,7 +248,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
 
   Future<void> _skill(WorkspaceTool tool) async {
     if (!state.ready) return;
-    if (tool.path == '/leads' || tool.path == '/busca' || tool.skill == null) {
+    if (isNativeWorkspacePath(tool.path) || tool.skill == null) {
       _path(tool.path);
       return;
     }
@@ -276,7 +290,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
         state.access?.allows(allowed.first.module) == false) {
       return;
     }
-    if (['/leads', '/busca'].contains(safe) &&
+    if (['/leads', '/busca', '/mensagens'].contains(safe) &&
         state.access?.brandActive == true &&
         state.access?.maintenance == false &&
         !state.busy &&
@@ -1468,7 +1482,7 @@ class _ToolPanel extends StatelessWidget {
                   leading: Icon(tool.icon, color: emerald, size: 19),
                   title: Text(tool.label, style: const TextStyle(fontSize: 13)),
                   trailing: Icon(
-                    ['/leads', '/busca'].contains(tool.path)
+                    ['/leads', '/busca', '/mensagens'].contains(tool.path)
                         ? Icons.chevron_right
                         : tool.skill != null
                         ? Icons.chat_bubble_outline

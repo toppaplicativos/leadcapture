@@ -104,7 +104,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   void _enter(Session session) => Navigator.of(context).pushNamedAndRemoveUntil(
-    ['/leads', '/busca'].contains(widget.returnPath)
+    ['/leads', '/busca', '/mensagens'].contains(widget.returnPath)
         ? widget.returnPath
         : '/assistente',
     (route) => false,

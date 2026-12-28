@@ -5,6 +5,7 @@ import 'src/design.dart';
 import 'src/landing.dart';
 import 'src/login.dart';
 import 'src/workspace/api.dart';
+import 'src/crm/api.dart';
 import 'src/workspace/page.dart';
 
 void main() {
@@ -14,6 +15,7 @@ void main() {
       backend: HttpLeadBackend(),
       store: const SecureSessionStore(),
       workspace: HttpWorkspaceBackend(),
+      crm: HttpCrmBackend(),
     ),
   );
 }
@@ -24,10 +26,12 @@ class LeadCaptureApp extends StatelessWidget {
     required this.backend,
     required this.store,
     required this.workspace,
+    this.crm,
   });
   final LeadBackend backend;
   final SessionStore store;
   final WorkspaceBackend workspace;
+  final CrmBackend? crm;
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'LeadCapture',
@@ -47,7 +51,23 @@ class LeadCaptureApp extends StatelessWidget {
         showPlans: true,
         onLogin: () => Navigator.pushNamed(c, '/login'),
       ),
-      '/login': (c) => LoginPage(backend: backend, store: store),
+      '/login': (c) => LoginPage(
+        backend: backend,
+        store: store,
+        returnPath: ModalRoute.of(c)?.settings.arguments == '/leads'
+            ? '/leads'
+            : '/assistente',
+      ),
+      '/leads': (c) {
+        final args = ModalRoute.of(c)?.settings.arguments;
+        return WorkspaceEntry(
+          auth: backend,
+          store: store,
+          backend: workspace,
+          crm: crm ?? HttpCrmBackend(),
+          verified: args is Session ? args : null,
+        );
+      },
       '/assistente': (c) {
         final args = ModalRoute.of(c)?.settings.arguments;
         return WorkspaceEntry(

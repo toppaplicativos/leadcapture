@@ -20,6 +20,7 @@ import { logger } from "./utils/logger";
 import { ProductsService } from "./services/products";
 import authRoutes from "./routes/auth";
 import customersRoutes from "./routes/customers";
+import { matchesExplicitBrand } from "./middleware/explicitBrand";
 import knowledgeBaseRoutes from "./routes/knowledgeBase";
 import aiRoutes from "./routes/ai";
 import mediaRoutes from "./routes/media";
@@ -2847,7 +2848,11 @@ app.get("/api/leads/stats", authMiddleware, async (req: any, res) => {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const requestedBrandId = getRequestedBrandId(req);
+    const brandId = await brandUnitsService.resolveActiveBrandId(userId, requestedBrandId);
+    if (!matchesExplicitBrand(requestedBrandId, brandId)) {
+      return res.status(403).json({ error: "brand_context_mismatch" });
+    }
     const stats = await customersService.getLeadStats(userId, brandId);
     res.json({ success: true, stats, brand_id: brandId });
   } catch (error: any) {
@@ -2860,7 +2865,11 @@ app.post("/api/leads/:id/validate-whatsapp", authMiddleware, async (req: any, re
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const requestedBrandId = getRequestedBrandId(req);
+    const brandId = await brandUnitsService.resolveActiveBrandId(userId, requestedBrandId);
+    if (!matchesExplicitBrand(requestedBrandId, brandId)) {
+      return res.status(403).json({ error: "brand_context_mismatch" });
+    }
 
     const id = req.params.id;
     const preferredInstanceId = String(req.body?.instanceId || "").trim() || undefined;
@@ -2928,7 +2937,11 @@ app.post("/api/leads/validate-whatsapp-batch", authMiddleware, async (req: any, 
   try {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const requestedBrandId = getRequestedBrandId(req);
+    const brandId = await brandUnitsService.resolveActiveBrandId(userId, requestedBrandId);
+    if (!matchesExplicitBrand(requestedBrandId, brandId)) {
+      return res.status(403).json({ error: "brand_context_mismatch" });
+    }
 
     const preferredInstanceId = String(req.body?.instanceId || "").trim() || undefined;
     const search = String(req.body?.search || "").trim() || undefined;

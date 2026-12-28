@@ -5,9 +5,15 @@ import 'design.dart';
 import 'landing.dart';
 
 class LoginPage extends StatefulWidget {
-  const LoginPage({super.key, required this.backend, required this.store});
+  const LoginPage({
+    super.key,
+    required this.backend,
+    required this.store,
+    this.returnPath = '/assistente',
+  });
   final LeadBackend backend;
   final SessionStore store;
+  final String returnPath;
   @override
   State<LoginPage> createState() => _LoginPageState();
 }
@@ -98,7 +104,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   void _enter(Session session) => Navigator.of(context).pushNamedAndRemoveUntil(
-    '/assistente',
+    widget.returnPath == '/leads' ? '/leads' : '/assistente',
     (route) => false,
     arguments: session,
   );

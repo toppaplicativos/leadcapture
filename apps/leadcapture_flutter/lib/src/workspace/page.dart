@@ -1,6 +1,8 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
 import '../backend.dart';
+import '../crm/api.dart';
+import '../crm/page.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -15,11 +17,13 @@ class WorkspaceEntry extends StatefulWidget {
     required this.store,
     required this.backend,
     this.verified,
+    this.crm,
   });
   final LeadBackend auth;
   final SessionStore store;
   final WorkspaceBackend backend;
   final Session? verified;
+  final CrmBackend? crm;
   @override
   State<WorkspaceEntry> createState() => _WorkspaceEntryState();
 }
@@ -74,8 +78,11 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
     }
   }
 
-  void _login() =>
-      Navigator.of(context).pushNamedAndRemoveUntil('/login', (r) => false);
+  void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
+    '/login',
+    (r) => false,
+    arguments: widget.crm != null ? '/leads' : '/assistente',
+  );
   Future<void> _logout() async {
     try {
       await widget.store.clear();
@@ -94,6 +101,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.crm != null) {
+        return CrmPage(
+          session: _session!,
+          workspace: widget.backend,
+          backend: widget.crm!,
+          onLogout: _logout,
+        );
+      }
       return WorkspacePage(
         key: ValueKey(_session!.user['id']),
         session: _session!,
@@ -202,7 +217,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
 
   Future<void> _skill(WorkspaceTool tool) async {
     if (!state.ready) return;
-    if (tool.skill == null) {
+    if (tool.path == '/leads' || tool.skill == null) {
       _path(tool.path);
       return;
     }
@@ -231,6 +246,18 @@ class _WorkspacePageState extends State<WorkspacePage> {
         .where((t) => t.path == safe);
     if (allowed.isNotEmpty &&
         state.access?.allows(allowed.first.module) == false) {
+      return;
+    }
+    if (safe == '/leads' &&
+        state.access?.brandActive == true &&
+        state.access?.maintenance == false &&
+        !state.busy &&
+        !state.sending) {
+      Navigator.pushReplacementNamed(
+        context,
+        '/leads',
+        arguments: widget.session,
+      );
       return;
     }
     final ok = await showDialog<bool>(
@@ -1398,7 +1425,9 @@ class _ToolPanel extends StatelessWidget {
                   leading: Icon(tool.icon, color: emerald, size: 19),
                   title: Text(tool.label, style: const TextStyle(fontSize: 13)),
                   trailing: Icon(
-                    tool.skill != null
+                    tool.path == '/leads'
+                        ? Icons.chevron_right
+                        : tool.skill != null
                         ? Icons.chat_bubble_outline
                         : Icons.open_in_new,
                     size: 15,

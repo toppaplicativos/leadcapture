@@ -4,11 +4,22 @@ import { AutomationRuntimeService } from "../services/automationRuntime";
 import { authMiddleware, AuthRequest, requireRole } from "../middleware/auth";
 import { attachBrandContext, BrandRequest } from "../middleware/brandContext";
 import { logger } from "../utils/logger";
+import { matchesExplicitBrand } from "../middleware/explicitBrand";
 
 const router = Router();
 const customersService = new CustomersService();
 
 router.use(authMiddleware, attachBrandContext);
+// A requested organization must resolve exactly. Never turn a revoked or
+// malformed explicit brand into an owner-wide list or write.
+router.use((req: BrandRequest, res: Response, next) => {
+  const requested = String(req.headers["x-brand-id"] || "").trim();
+  if (!matchesExplicitBrand(requested, req.brandId)) {
+    res.status(403).json({ error: "brand_context_mismatch" });
+    return;
+  }
+  next();
+});
 
 function getAutomationRuntime(req: AuthRequest): AutomationRuntimeService | null {
   return (req.app.get("automationRuntime") as AutomationRuntimeService | undefined) || null;

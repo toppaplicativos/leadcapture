@@ -1,0 +1,583 @@
+import 'dart:async';
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:leadcapture_flutter/src/backend.dart';
+import 'package:leadcapture_flutter/src/design.dart';
+import 'package:leadcapture_flutter/src/crm/api.dart';
+import 'package:leadcapture_flutter/src/crm/controller.dart';
+import 'package:leadcapture_flutter/src/crm/page.dart';
+import 'package:leadcapture_flutter/src/workspace/api.dart';
+import 'workspace_fixture.dart';
+import 'entry_test.dart' show FakeBackend, MemoryStore;
+import 'package:leadcapture_flutter/main.dart';
+
+const session = Session('fixture-token', {'id': 'qa'});
+
+class CrmWorkspace extends FakeWorkspace {
+  bool blocked = false;
+  bool chatEnabled = false;
+  @override
+  Future<WorkspaceAccess> access(Session s, String id) async => WorkspaceAccess(
+    brandActive: true,
+    maintenance: false,
+    agentEnabled: chatEnabled,
+    modules: {'prospect_radar': !blocked, 'whatsapp': true},
+  );
+}
+
+class FakeCrm implements CrmBackend {
+  final List<String> calls = [];
+  final data = <String, JsonMap>{
+    '1': {
+      'id': '1',
+      'name': 'Café Aurora',
+      'category': 'restaurant',
+      'city': 'Fortaleza',
+      'status': 'new',
+      'phone': '(85) 0000-0001',
+      'email': 'cafe@example.invalid',
+      'notes': 'Exemplo de homologação',
+      'tags': ['prioridade'],
+      'google_rating': 4.8,
+    },
+    '2': {
+      'id': '2',
+      'name': 'Ateliê Brisa',
+      'category': 'tattoo_shop',
+      'city': 'Fortaleza',
+      'status': 'negotiating',
+    },
+  };
+  bool failWrite = false;
+  Completer<LeadResult>? delay;
+  @override
+  Future<LeadResult> list(Session s, String b, LeadQuery q) async {
+    calls.add('list:$b:${q.search}:${q.page}');
+    if (q.search == 'atrasado' && delay != null) return delay!.future;
+    if (b == 'brand-b') {
+      return LeadResult(
+        [
+          Lead({'id': 'b', 'name': 'Outra marca'}),
+        ],
+        1,
+        q.page,
+      );
+    }
+    final list = data.values
+        .where(
+          (v) =>
+              str(v['name']).toLowerCase().contains(q.search.toLowerCase()) &&
+              (q.filters['status']?.contains(v['status']) ?? true),
+        )
+        .map(Lead.new)
+        .toList();
+    return LeadResult(list, list.length, q.page);
+  }
+
+  @override
+  Future<LeadFacets> facets(Session s, String b) async => const LeadFacets({
+    'total': 2,
+    'statuses': [
+      {'value': 'new', 'count': 1},
+      {'value': 'negotiating', 'count': 1},
+    ],
+    'cities': [
+      {'value': 'Fortaleza', 'count': 2},
+    ],
+    'tags': ['prioridade'],
+  });
+  @override
+  Future<JsonMap> stats(Session s, String b) async => {'with_whatsapp': 1};
+  @override
+  Future<Lead> detail(Session s, String b, String id) async {
+    calls.add('detail:$b:$id');
+    return Lead(data[id]!);
+  }
+
+  @override
+  Future<Lead> save(Session s, String b, String id, JsonMap patch) async {
+    calls.add('save:$id');
+    if (failWrite) throw const ApiFailure('Rede instável');
+    data[id]!.addAll(patch);
+    return Lead(data[id]!);
+  }
+
+  @override
+  Future<void> remove(Session s, String b, String id) async {
+    calls.add('delete:$id');
+    data.remove(id);
+  }
+
+  @override
+  Future<bool> validateWhatsApp(Session s, String b, String id) async {
+    calls.add('validate:$id');
+    data[id]!.addAll({
+      'has_whatsapp': true,
+      'whatsapp_checked_at': '2026-12-28',
+    });
+    return true;
+  }
+
+  @override
+  Future<JsonMap> validateSelected(
+    Session s,
+    String b,
+    List<String> ids,
+  ) async {
+    calls.add('validate-batch:${ids.join(',')}');
+    return {
+      'processed': 1,
+      'valid': 1,
+      'invalid': 0,
+      'errors': 0,
+      'skipped_no_phone': 0,
+      'skipped_already_validated': ids.length - 1,
+    };
+  }
+
+  @override
+  Future<int> bulk(
+    Session s,
+    String b,
+    List<String> ids, {
+    JsonMap? patch,
+  }) async {
+    calls.add('bulk:${ids.join(',')}');
+    for (final id in ids) {
+      if (patch == null) {
+        data.remove(id);
+      } else {
+        data[id]?.addAll(patch);
+      }
+    }
+    return ids.length;
+  }
+}
+
+void main() {
+  test('query exact names, statuses, tags and legacy normalizations', () {
+    final q = LeadQuery(
+      search: '  Café ',
+      page: 2,
+      filters: {
+        'status': {'new', 'replied'},
+        'tags': {'prioridade'},
+        'unexpected': {'x'},
+      },
+      rating: 4.5,
+      whatsapp: false,
+    );
+    expect(q.parameters, {
+      'page': '2',
+      'limit': '50',
+      'search': 'Café',
+      'status': 'new,replied',
+      'tags': 'prioridade',
+      'minRating': '4.5',
+      'hasWhatsapp': 'false',
+    });
+    expect(leadTags('"{\\"primeiro\\",\\"segundo\\"}"'), [
+      'primeiro',
+      'segundo',
+    ]);
+    expect(leadTags(['a', 'a', '{b,c}']), ['a', 'b', 'c']);
+    expect(Lead({'id': 4, 'has_whatsapp': true}).whatsApp, isNull);
+    expect(
+      Lead({
+        'id': 4,
+        'has_whatsapp': false,
+        'whatsapp_checked_at': 'x',
+      }).whatsApp,
+      isFalse,
+    );
+  });
+  test(
+    'HTTP list, detail, update, bulk and delete honor contract + tenant',
+    () async {
+      final calls = <String>[];
+      final api = HttpCrmBackend(
+        client: MockClient((r) async {
+          expect(r.headers['Authorization'], 'Bearer fixture-token');
+          expect(r.headers['x-brand-id'], 'brand-a');
+          expect(r.followRedirects, isFalse);
+          calls.add('${r.method} ${r.url.path}');
+          if (r.url.path == '/api/customers' && r.method == 'GET') {
+            expect(r.url.queryParameters['status'], 'new');
+            return http.Response(
+              jsonEncode({
+                'success': true,
+                'customers': [
+                  {'id': 1, 'brand_id': 'brand-a', 'name': 'Café'},
+                ],
+                'total': 1,
+                'page': 1,
+              }),
+              200,
+            );
+          }
+          if (r.url.path.endsWith('bulk-update')) {
+            expect(r.method, 'PATCH');
+            expect(jsonDecode(r.body), {
+              'ids': ['1'],
+              'patch': {'status': 'contacted'},
+            });
+            return http.Response('{"success":true,"affected":1}', 200);
+          }
+          if (r.method == 'DELETE') {
+            return http.Response(
+              '{"success":true,"message":"Customer deleted"}',
+              200,
+            );
+          }
+          if (r.method == 'PUT') expect(jsonDecode(r.body), {'notes': 'QA'});
+          return http.Response(
+            '{"success":true,"customer":{"id":1,"brand_id":"brand-a","name":"Café","notes":"QA"}}',
+            200,
+          );
+        }),
+      );
+      final list = await api.list(
+        session,
+        'brand-a',
+        const LeadQuery(
+          filters: {
+            'status': {'new'},
+          },
+        ),
+      );
+      expect(list.items.single.id, '1');
+      expect((await api.detail(session, 'brand-a', '1')).name, 'Café');
+      expect(
+        (await api.save(session, 'brand-a', '1', {
+          'notes': 'QA',
+        })).data['notes'],
+        'QA',
+      );
+      expect(
+        await api.bulk(
+          session,
+          'brand-a',
+          ['1'],
+          patch: {'status': 'contacted'},
+        ),
+        1,
+      );
+      await api.remove(session, 'brand-a', '1');
+      expect(calls, [
+        'GET /api/customers',
+        'GET /api/customers/1',
+        'PUT /api/customers/1',
+        'PATCH /api/customers/bulk-update',
+        'DELETE /api/customers/1',
+      ]);
+    },
+  );
+  test('reject mixed tenant and malformed list; no redirect', () async {
+    final mixed = HttpCrmBackend(
+      client: MockClient(
+        (r) async => http.Response(
+          '{"success":true,"customers":[{"id":"1","brand_id":"brand-b"}],"total":1,"page":1}',
+          200,
+        ),
+      ),
+    );
+    await expectLater(
+      mixed.list(session, 'brand-a', const LeadQuery()),
+      throwsA(isA<ApiFailure>()),
+    );
+    final malformed = HttpCrmBackend(
+      client: MockClient((r) async => http.Response('{"success":true}', 200)),
+    );
+    await expectLater(
+      malformed.list(session, 'brand-a', const LeadQuery()),
+      throwsA(isA<ApiFailure>()),
+    );
+    final redirect = HttpCrmBackend(
+      client: MockClient(
+        (r) async => http.Response(
+          '',
+          302,
+          headers: {'location': 'https://other.invalid'},
+        ),
+      ),
+    );
+    await expectLater(
+      redirect.detail(session, 'brand-a', '1'),
+      throwsA(isA<ApiFailure>()),
+    );
+  });
+  test(
+    'WhatsApp validation uses existing API and requires explicit id selection',
+    () async {
+      final api = HttpCrmBackend(
+        client: MockClient((r) async {
+          expect(r.method, 'POST');
+          expect(r.headers['x-brand-id'], 'brand-a');
+          if (r.url.path.endsWith('validate-whatsapp-batch')) {
+            expect(jsonDecode(r.body), {
+              'leadIds': ['1', '2'],
+              'limit': 2,
+              'onlyUnvalidated': true,
+            });
+            return http.Response(
+              '{"success":true,"brand_id":"brand-a","summary":{"processed":1,"valid":1,"invalid":0,"errors":0,"skipped_no_phone":0,"skipped_already_validated":1}}',
+              200,
+            );
+          }
+          expect(r.url.path, '/api/leads/1/validate-whatsapp');
+          return http.Response(
+            '{"success":true,"lead":{"id":1},"validation":{"has_whatsapp":true,"checked_at":"2026-12-28"}}',
+            200,
+          );
+        }),
+      );
+      expect(await api.validateWhatsApp(session, 'brand-a', '1'), isTrue);
+      expect(
+        (await api.validateSelected(session, 'brand-a', [
+          '1',
+          '2',
+        ]))['skipped_already_validated'],
+        1,
+      );
+      await expectLater(
+        api.validateSelected(session, 'brand-a', []),
+        throwsA(isA<ApiFailure>()),
+      );
+    },
+  );
+  test(
+    'validation updates only on explicit action and reports batch result',
+    () async {
+      final api = FakeCrm(), c = CrmController(session, CrmWorkspace(), api);
+      await c.initialize();
+      await c.open('1');
+      expect(api.calls.where((x) => x.startsWith('validate')), isEmpty);
+      expect(await c.validateWhatsApp(), isTrue);
+      expect(c.detail!.whatsApp, isTrue);
+      c.closeDetail();
+      c.togglePage();
+      expect(await c.validateSelected(), isTrue);
+      expect(c.notice, contains('1 com WhatsApp'));
+      expect(c.selected, isEmpty);
+      c.dispose();
+    },
+  );
+  test(
+    'scope and out-of-order query responses; selection is cleared on brand change',
+    () async {
+      final api = FakeCrm(),
+          w = CrmWorkspace(),
+          c = CrmController(session, w, api);
+      await c.initialize();
+      expect(c.allowed, isTrue);
+      expect(w.calls.where((v) => v.startsWith('active:')), isEmpty);
+      c.toggle('1');
+      api.delay = Completer<LeadResult>();
+      final pending = c.load(const LeadQuery(search: 'atrasado'));
+      await c.load(const LeadQuery(search: 'brisa'));
+      expect(c.result!.items.single.name, 'Ateliê Brisa');
+      api.delay!.complete(
+        LeadResult(
+          [
+            Lead({'id': 'stale', 'name': 'Desatualizado'}),
+          ],
+          1,
+          1,
+        ),
+      );
+      await pending;
+      expect(c.result!.items.single.id, '2');
+      await c.initialize(c.brands.last);
+      expect(c.selected, isEmpty);
+      expect(c.result!.items.single.name, 'Outra marca');
+      expect(c.detail, isNull);
+      c.dispose();
+    },
+  );
+  test('blocked gate makes no CRM request', () async {
+    final api = FakeCrm(),
+        c = CrmController(session, CrmWorkspace()..blocked = true, api);
+    await c.initialize();
+    expect(c.allowed, isFalse);
+    expect(api.calls, isEmpty);
+    c.dispose();
+  });
+  test(
+    'writes refresh confirmed data; ambiguous failure blocks retry',
+    () async {
+      final api = FakeCrm(), c = CrmController(session, CrmWorkspace(), api);
+      await c.initialize();
+      await c.open('1');
+      expect(await c.save({'notes': 'Alteração QA'}), isTrue);
+      expect(c.detail!.data['notes'], 'Alteração QA');
+      api.failWrite = true;
+      expect(await c.save({'notes': 'Outra alteração'}), isFalse);
+      expect(c.uncertain, isTrue);
+      expect(c.canWrite, isFalse);
+      final writes = api.calls.where((v) => v.startsWith('save:')).length;
+      expect(await c.save({'notes': 'Não repetir'}), isFalse);
+      expect(api.calls.where((v) => v.startsWith('save:')).length, writes);
+      await c.refresh();
+      expect(c.canWrite, isTrue);
+      c.closeDetail();
+      c.togglePage();
+      expect(c.selected.length, 2);
+      expect(await c.bulk(patch: {'status': 'replied'}), isTrue);
+      expect(c.selected, isEmpty);
+      expect(c.result!.items.every((l) => l.status == 'replied'), isTrue);
+      c.dispose();
+    },
+  );
+  test('revoked active brand stops mutation before request', () async {
+    final api = FakeCrm(),
+        w = CrmWorkspace(),
+        c = CrmController(session, w, api);
+    await c.initialize();
+    await c.open('1');
+    w.brand = 'brand-b';
+    expect(await c.save({'notes': 'Não gravar'}), isFalse);
+    expect(api.calls.where((x) => x.startsWith('save:')), isEmpty);
+    expect(c.result, isNull);
+    c.dispose();
+  });
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets(
+      'CRM list, filter, detail, edit and confirm across ${size.width}',
+      (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        addTearDown(tester.view.resetPhysicalSize);
+        addTearDown(tester.view.resetDevicePixelRatio);
+        final api = FakeCrm();
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: leadTheme(),
+            home: CrmPage(
+              session: session,
+              workspace: CrmWorkspace(),
+              backend: api,
+              onLogout: () async {},
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Café Aurora'), findsOneWidget);
+        expect(find.text('Ateliê Brisa'), findsOneWidget);
+        await tester.tap(find.text('Café Aurora'));
+        await tester.pumpAndSettle();
+        expect(find.text('Ficha do contato'), findsOneWidget);
+        await tester.tap(find.text('Editar contato'));
+        await tester.pumpAndSettle();
+        await tester.scrollUntilVisible(
+          find.byKey(const Key('edit-name')),
+          80,
+          scrollable: find
+              .descendant(
+                of: find.byType(Dialog),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+        );
+        await tester.enterText(
+          find.byKey(const Key('edit-name')),
+          'Café Aurora QA',
+        );
+        await tester.tap(find.text('Salvar alterações'));
+        await tester.pumpAndSettle();
+        expect(api.data['1']!['name'], 'Café Aurora QA');
+        expect(find.text('Ficha do contato'), findsOneWidget);
+        await tester.tap(find.byTooltip('Fechar ficha'));
+        await tester.pumpAndSettle();
+        await tester.enterText(find.byKey(const Key('crm-search')), 'Brisa');
+        await tester.pump(const Duration(milliseconds: 350));
+        await tester.pumpAndSettle();
+        expect(find.text('Ateliê Brisa'), findsOneWidget);
+        expect(find.text('Café Aurora QA'), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
+  testWidgets(
+    'filters apply server parameters and deletion requires explicit confirmation',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = FakeCrm();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: leadTheme(),
+          home: CrmPage(
+            session: session,
+            workspace: CrmWorkspace(),
+            backend: api,
+            onLogout: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Filtros'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Status'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Negociando').last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Aplicar filtros'));
+      await tester.pumpAndSettle();
+      expect(find.text('Café Aurora'), findsNothing);
+      expect(find.text('Ateliê Brisa'), findsOneWidget);
+      await tester.tap(find.bySemanticsLabel('Selecionar Ateliê Brisa'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Remover'));
+      await tester.pumpAndSettle();
+      expect(api.calls.where((x) => x.startsWith('bulk:')), isEmpty);
+      await tester.tap(find.text('Cancelar'));
+      await tester.pumpAndSettle();
+      expect(api.data['2'], isNotNull);
+      await tester.tap(find.text('Remover'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.widgetWithText(FilledButton, 'Remover'));
+      await tester.pumpAndSettle();
+      expect(api.data['2'], isNull);
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('login -> Assistente -> Leads native -> Assistente route', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final w = CrmWorkspace()..chatEnabled = true;
+    final api = FakeCrm();
+    await tester.pumpWidget(
+      LeadCaptureApp(
+        backend: FakeBackend(),
+        store: MemoryStore()..value = 'fixture-token',
+        workspace: w,
+        crm: api,
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Entrar').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Olá, Organização QA'), findsOneWidget);
+    await tester.tap(find.text('Leads').first);
+    await tester.pumpAndSettle();
+    expect(find.byType(CrmPage), findsOneWidget);
+    expect(find.text('Café Aurora'), findsOneWidget);
+    expect(w.chatCalls, 0);
+    await tester.tap(find.byTooltip('Voltar ao Assistente'));
+    await tester.pumpAndSettle();
+    expect(find.text('Olá, Organização QA'), findsOneWidget);
+  });
+}

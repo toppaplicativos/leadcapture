@@ -97,7 +97,7 @@ class LgpdOptoutService {
    * Fail-open on DB error (don't block legit captures because of a hiccup),
    * but log loudly.
    */
-  async isOptedOut(phone?: unknown, email?: unknown): Promise<boolean> {
+  async isOptedOut(phone?: unknown, email?: unknown, failClosed = false): Promise<boolean> {
     try {
       await this.ensureSchema();
       const p = normalizePhone(phone);
@@ -114,7 +114,8 @@ class LgpdOptoutService {
       return !!row;
     } catch (err: any) {
       logger.warn(`[lgpd_optout] isOptedOut check failed: ${err?.message || err}`);
-      return false; // fail-open
+      if (failClosed) throw new Error("Opt-out verification unavailable");
+      return false; // legacy fail-open
     }
   }
 

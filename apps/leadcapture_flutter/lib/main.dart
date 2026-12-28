@@ -6,6 +6,7 @@ import 'src/landing.dart';
 import 'src/login.dart';
 import 'src/workspace/api.dart';
 import 'src/crm/api.dart';
+import 'src/radar/api.dart';
 import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
 
@@ -28,12 +29,14 @@ class LeadCaptureApp extends StatelessWidget {
     required this.store,
     required this.workspace,
     this.crm,
+    this.radar,
     this.desktopMenuStore = const SecureDesktopMenuStore(),
   });
   final LeadBackend backend;
   final SessionStore store;
   final WorkspaceBackend workspace;
   final CrmBackend? crm;
+  final RadarBackend? radar;
   final DesktopMenuStore desktopMenuStore;
   @override
   Widget build(BuildContext context) => DesktopMenuHost(
@@ -59,8 +62,12 @@ class LeadCaptureApp extends StatelessWidget {
         '/login': (c) => LoginPage(
           backend: backend,
           store: store,
-          returnPath: ModalRoute.of(c)?.settings.arguments == '/leads'
-              ? '/leads'
+          returnPath:
+              [
+                '/leads',
+                '/busca',
+              ].contains(ModalRoute.of(c)?.settings.arguments)
+              ? ModalRoute.of(c)!.settings.arguments as String
               : '/assistente',
         ),
         '/leads': (c) {
@@ -70,6 +77,16 @@ class LeadCaptureApp extends StatelessWidget {
             store: store,
             backend: workspace,
             crm: crm ?? HttpCrmBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
+        '/busca': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            radar: radar ?? HttpRadarBackend(),
             verified: args is Session ? args : null,
           );
         },

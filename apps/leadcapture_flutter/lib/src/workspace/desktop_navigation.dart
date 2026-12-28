@@ -258,7 +258,7 @@ bool desktopToolAllowed(WorkspaceAccess? access, WorkspaceTool tool) {
 }
 
 bool isNativeWorkspacePath(String path) =>
-    path == '/assistente' || path == '/leads';
+    path == '/assistente' || path == '/leads' || path == '/busca';
 
 /// Direct navigation never sends an AI command, and an unmigrated route
 /// always opens the existing web app only after an explicit click.

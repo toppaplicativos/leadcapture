@@ -14,6 +14,9 @@ dependencies:
   url_launcher: ^6.3.2
   image_picker: ^1.2.2
   file_selector: 1.1.0
+  flutter_map: 8.2.2
+  latlong2: 0.9.1
+  flutter_map_vector_tiles: 2.12.0
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1052,7 +1052,7 @@ export class CustomersService {
     ownerUserId?: string,
     captureContext?: LeadCaptureContext,
     brandId?: string | null,
-    options?: { skipMetadataUpdate?: boolean }
+    options?: { skipMetadataUpdate?: boolean; crmOnly?: boolean }
   ): Promise<{
     created: number;
     skipped: number;
@@ -1075,6 +1075,7 @@ export class CustomersService {
     const columns = await this.getColumns();
     const ownerColumn = this.requireOwnerColumn(columns);
     const brandColumn = this.resolveBrandColumn(columns);
+    if (options?.crmOnly && (!brandId || !brandColumn)) throw new Error("Missing Radar brand scope");
     const queryLabel = this.normalizeQueryLabel(captureContext?.query);
     const skipMeta = options?.skipMetadataUpdate === true;
 
@@ -1125,6 +1126,14 @@ export class CustomersService {
         const phone = this.normalizePhone(
           place.internationalPhoneNumber || place.nationalPhoneNumber || ""
         );
+
+        if (options?.crmOnly && phone) {
+          const { lgpdOptoutService } = await import("./lgpdOptout");
+          if (await lgpdOptoutService.isOptedOut(phone, undefined, true)) {
+            skipped++;
+            continue;
+          }
+        }
 
         let existing: Customer | null =
           placeIdStr && existingByPlaceId.has(placeIdStr)
@@ -1261,7 +1270,7 @@ export class CustomersService {
 
     logger.info(`Bulk import: ${created} created, ${skipped} skipped`);
     const uniqueCreated = Array.from(new Set(createdLeadIds));
-    if (uniqueCreated.length) {
+    if (uniqueCreated.length && !options?.crmOnly) {
       void this.notifyCampaignAutoFeed(ownerUserId, brandId, uniqueCreated);
     }
     return {

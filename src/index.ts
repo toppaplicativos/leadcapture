@@ -1949,15 +1949,56 @@ app.get("/api/instances/:id", authMiddleware, async (req: any, res) => {
 
 // ==================== LEADS ROUTES (protected) ====================
 
+// Flutter Radar: explicit tenant and permission checks, with no implicit activation.
+async function resolveRadarBrand(req: any, res: any, userId: string, writing = false): Promise<string | null> {
+  const requested = String(req.headers?.["x-brand-id"] || "").trim();
+  if (!requested || (await brandUnitsService.getActiveBrandId(userId)) !== requested) {
+    res.status(403).json({ error: "brand_context_mismatch" });
+    return null;
+  }
+  const owned = await brandUnitsService.getById(userId, requested);
+  const member = owned ? null : await queryOne<{ brand_id: string }>(
+    `SELECT brand_id FROM user_brand_roles WHERE user_id = ? AND brand_id = ?
+      AND COALESCE(is_blocked, FALSE) = FALSE LIMIT 1`,
+    [userId, requested]
+  ).catch(() => null);
+  if (!owned && !member) {
+    res.status(403).json({ error: "brand_context_mismatch" });
+    return null;
+  }
+  if (!owned) {
+    const { permissionsService } = await import("./services/permissions");
+    if (!(await permissionsService.hasPermission(userId, requested, writing ? "leads:write" : "leads:read"))) {
+      res.status(403).json({ error: "radar_permission_denied" });
+      return null;
+    }
+  }
+  const { getEntitlements } = await import("./services/planEntitlements");
+  const ent = await getEntitlements(userId, requested);
+  if (!ent.brand.active || ent.maintenance_mode || ent.modules.prospect_radar !== true) {
+    res.status(403).json({ error: "radar_unavailable" });
+    return null;
+  }
+  if (!(await getCustomersColumnNames()).has("brand_id")) {
+    res.status(503).json({ error: "radar_brand_schema_unavailable" });
+    return null;
+  }
+  return requested;
+}
+
 // Place/location autocomplete for panfleteiro city field (real coords)
-app.get("/api/leads/location-search", authMiddleware, async (req: any, res) => {
+app.get(["/api/leads/location-search", "/api/leads/radar-location"], authMiddleware, async (req: any, res) => {
+  const nativeRadar = String(req.path).replace(/\/+$/, "").toLowerCase() === "/api/leads/radar-location";
   try {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const brandId = nativeRadar
+      ? await resolveRadarBrand(req, res, userId)
+      : await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    if (nativeRadar && !brandId) return;
     const q = sanitizeLeadSearchText(String(req.query.q || ""), 160);
     if (!q || q.length < 2) {
-      return res.json({ locations: [] });
+      return res.json({ locations: [], ...(nativeRadar ? { brand_id: brandId } : {}) });
     }
     const rateKey = `${userId}:location-search`;
     if (!locationSearchRateLimiter.canSend(rateKey)) {
@@ -1969,10 +2010,12 @@ app.get("/api/leads/location-search", authMiddleware, async (req: any, res) => {
       limit,
       userId,
       brandId: brandId || undefined,
+      skipPublicNominatim: nativeRadar,
     });
-    return res.json({ locations });
+    return res.json({ locations, ...(nativeRadar ? { brand_id: brandId } : {}) });
   } catch (err: any) {
     logger.error(`location-search error: ${err?.message || err}`);
+    if (nativeRadar) return res.status(503).json({ error: "radar_location_unavailable", locations: [] });
     return res.status(500).json({ error: err?.message || "Location search failed", locations: [] });
   }
 });
@@ -2408,11 +2451,15 @@ app.post("/api/leads/capture-manual", authMiddleware, async (req: any, res) => {
  * Substitui N× capture-manual (cada um 5–17s com WA validation).
  * Sem validação WA síncrona; automação enfileirada só para leads novos.
  */
-app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
+app.post(["/api/leads/capture-batch", "/api/leads/radar-capture"], authMiddleware, async (req: any, res) => {
+  const nativeRadar = String(req.path).replace(/\/+$/, "").toLowerCase() === "/api/leads/radar-capture";
   try {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const brandId = nativeRadar
+      ? await resolveRadarBrand(req, res, userId, true)
+      : await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    if (nativeRadar && !brandId) return;
 
     const rawLeads = Array.isArray(req.body?.leads) ? req.body.leads : [];
     if (rawLeads.length === 0) {
@@ -2425,8 +2472,21 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
     const captureQuery = String(req.body?.query || "captacao_manual").trim() || "captacao_manual";
     const captureLocation = String(req.body?.location || "mapa").trim() || "mapa";
     const captureRadiusRaw = Number(req.body?.radius);
-    const automationState = await resolvePrimaryOutboundAutomationState(userId, req.body?.executeAutomation);
-    const shouldExecuteAutomation = automationState.enabled;
+    // Dedicated endpoint: never inherit or synchronize the Hub rule.
+    if (nativeRadar && (req.body?.mode !== "crm_only" || typeof req.body?.validateWhatsApp !== "boolean")) {
+      return res.status(400).json({ error: "capture_mode_required" });
+    }
+    if (nativeRadar) {
+      const { getEntitlements } = await import("./services/planEntitlements");
+      const ent = await getEntitlements(userId, brandId);
+      if ((ent.limits.leads_per_day >= 0 && ent.usage.leads_today + rawLeads.length > ent.limits.leads_per_day) ||
+          (ent.limits.leads_per_month >= 0 && ent.usage.leads_month + rawLeads.length > ent.limits.leads_per_month)) {
+        return res.status(429).json({ error: "capture_plan_limit" });
+      }
+      if (req.body.validateWhatsApp && ent.modules.whatsapp !== true) return res.status(403).json({ error: "validation_unavailable" });
+    }
+    const shouldExecuteAutomation = nativeRadar ? false
+      : (await resolvePrimaryOutboundAutomationState(userId, req.body?.executeAutomation)).enabled;
 
     const mappedPlaces = rawLeads
       .map((leadInput: any) => {
@@ -2464,13 +2524,17 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
           : undefined,
     };
 
+    if (nativeRadar && (mappedPlaces.length !== rawLeads.length ||
+        new Set(mappedPlaces.map((p: any) => p.id)).size !== mappedPlaces.length)) {
+      return res.status(400).json({ error: "invalid_capture_selection" });
+    }
     const t0 = Date.now();
     const persisted = await customersService.bulkCreateFromPlaces(
       mappedPlaces,
       userId,
       captureContext,
       brandId,
-      { skipMetadataUpdate: true }
+      { skipMetadataUpdate: true, crmOnly: nativeRadar }
     );
 
     // Distribuição em lote: novos + re-captura (só quem tem telefone entra no pool)
@@ -2480,7 +2544,7 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
         ...((persisted.existingLeadIds || []).map(String)),
       ].filter(Boolean)),
     );
-    if (brandId && distProspectIds.length > 0) {
+    if (!nativeRadar && brandId && distProspectIds.length > 0) {
       void (async () => {
         try {
           const { affiliateDistributionService } = await import("./services/affiliateDistribution");
@@ -2537,11 +2601,11 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
     const existingSet = new Set(persisted.existingPlaceIds || []);
     const results = mappedPlaces.map((p: any) => ({
       place_id: p.id,
-      status: createdSet.has(p.id) ? "created" : existingSet.has(p.id) ? "existing" : "captured",
+      status: createdSet.has(p.id) ? "created" : existingSet.has(p.id) ? "existing" : nativeRadar ? "unconfirmed" : "captured",
     }));
 
     // Enfileira validação WA só dos NOVOS (não bloqueia resposta)
-    const validationQueued = enqueueWhatsAppValidation(
+    const validationQueued = nativeRadar && !req.body.validateWhatsApp ? 0 : enqueueWhatsAppValidation(
       userId,
       brandId,
       persisted.createdLeadIds || []
@@ -2553,6 +2617,7 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
 
     return res.json({
       success: true,
+      ...(nativeRadar ? { brand_id: brandId, mode: "crm_only", distribution_queued: 0 } : {}),
       total: mappedPlaces.length,
       created: persisted.created,
       skipped: persisted.skipped,
@@ -2569,6 +2634,7 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
     });
   } catch (error: any) {
     logger.error(`Batch lead capture error: ${error.message}`);
+    if (nativeRadar) return res.status(500).json({ error: "radar_capture_unconfirmed" });
     return res.status(500).json({ error: error.message });
   }
 });
@@ -2587,11 +2653,15 @@ function radarCacheKey(opts: {
   return `${opts.userId}:${opts.brandId || "default"}:${geoCell(opts.lat, opts.lng)}:r${radiusBucket(opts.radius)}:${normalizeSearchKey(opts.query)}:${opts.filters}`;
 }
 
-app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
+app.post(["/api/leads/radar-search", "/api/leads/radar-explore"], authMiddleware, async (req: any, res) => {
+  const nativeRadar = String(req.path).replace(/\/+$/, "").toLowerCase() === "/api/leads/radar-explore";
   try {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const brandId = nativeRadar
+      ? await resolveRadarBrand(req, res, userId)
+      : await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    if (nativeRadar && !brandId) return;
 
     const { query: rawQuery, latitude, longitude, radius, maxResults,
             minRating, minReviews, onlyUncaptured, hasPhone, hasWebsite } = req.body;
@@ -2610,7 +2680,7 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
     if (searchQuery.length < 2) {
       return res.status(400).json({ error: "Query must have at least 2 characters" });
     }
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    if ((nativeRadar && (typeof latitude !== "number" || typeof longitude !== "number")) || !Number.isFinite(lat) || !Number.isFinite(lng)) {
       return res.status(400).json({ error: "Valid latitude and longitude are required" });
     }
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
@@ -2626,14 +2696,16 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
     const filterSig = `${filterMinRating}|${filterMinReviews}|${filterOnlyUncaptured ? 1 : 0}|${filterHasPhone ? 1 : 0}|${filterHasWebsite ? 1 : 0}`;
 
     /* Cache + dedup em flight (por usuário — captureStatus) */
-    const cacheKey = radarCacheKey({ userId, brandId, lat, lng, radius: searchRadius, query: searchQuery, filters: filterSig });
+    const cacheKey = nativeRadar
+      ? `native:${userId}:${brandId}:${lat}:${lng}:${searchRadius}:${requested}:${JSON.stringify([searchQuery, filterSig])}`
+      : radarCacheKey({ userId, brandId, lat, lng, radius: searchRadius, query: searchQuery, filters: filterSig });
     const cached = radarResponseCache.get(cacheKey);
-    if (cached) {
+    if (cached && !nativeRadar) {
       return res.json({ ...cached, cached: true });
     }
     // Stale: se RapidAPI está no limite, devolve resultado antigo em vez de 502
     const staleCached = radarResponseCache.getStale(cacheKey);
-    if (staleCached) {
+    if (staleCached && !nativeRadar) {
       return res.json({ ...staleCached, cached: true, stale: true });
     }
     const flying = radarInFlight.get(cacheKey);
@@ -2645,7 +2717,7 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
     const rateKey = `${userId}:${brandId || "default"}:radar-search`;
     if (!leadRadarRateLimiter.canSend(rateKey)) {
       // Tenta devolver qualquer cache da área antes de 429
-      if (staleCached) {
+      if (staleCached && !nativeRadar) {
         return res.json({ ...staleCached, cached: true, stale: true, throttled: true });
       }
       return res.status(429).json({
@@ -2660,7 +2732,7 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
     logger.info(`Radar search: "${searchQuery}" at [${lat.toFixed(4)}, ${lng.toFixed(4)}] r=${searchRadius}m (max: ${requested}) filters=${filterSig}`);
 
     const workPromise = (async () => {
-      const places = await googlePlaces.searchText({
+      const providerPlaces = await googlePlaces.searchText({
         query: searchQuery,
         latitude: lat,
         longitude: lng,
@@ -2675,6 +2747,19 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
         userId,
         brandId: brandId || undefined,
       });
+
+      // Provider cache can be a neighboring cell. Enforce the displayed radius
+      // for this request, including cached hits, rather than the legacy 15% margin.
+      const places = nativeRadar
+        ? providerPlaces.filter((p: any) => {
+            const a = p?.location?.latitude, b = p?.location?.longitude;
+            if (typeof a !== "number" || typeof b !== "number" ||
+                !Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a) > 90 || Math.abs(b) > 180) return false;
+            const rad = Math.PI / 180;
+            const h = Math.sin((a-lat)*rad/2)**2 + Math.cos(lat*rad)*Math.cos(a*rad)*Math.sin((b-lng)*rad/2)**2;
+            return 2 * 6371000 * Math.asin(Math.sqrt(Math.min(1, Math.max(0,h)))) <= searchRadius;
+          }).slice(0, requested)
+        : providerPlaces;
 
       // Check which places are already captured across schema variants.
       const placeIds = places.map((p: any) => String(p.id || "")).filter(Boolean);
@@ -2748,6 +2833,12 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
       error?.code === "PLACES_RATE_LIMIT" ||
       error?.code === "RAPID_COOLDOWN" ||
       /429|rate.?limit|limite do provedor|cooldown/i.test(String(error?.message || ""));
+
+    // Native exploration must not switch the active brand or return an
+    // unscoped legacy cache when a provider/database request fails.
+    if (nativeRadar) return res.status(isRate ? 429 : 503).json({
+      success: false, error: isRate ? "radar_rate_limit" : "radar_unavailable", leads: [],
+    });
 
     // Última chance: cache stale da mesma key (pode ter sido populado por outro request)
     try {

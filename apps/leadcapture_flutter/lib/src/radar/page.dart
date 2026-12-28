@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:latlong2/latlong.dart';
 import '../backend.dart';
 import '../design.dart';
@@ -18,31 +19,39 @@ class RadarPage extends StatefulWidget {
     required this.backend,
     required this.onLogout,
     this.preferences = const SecureRadarPreferenceStore(),
+    this.operationStore = const SecureRadarOperationStore(),
   });
   final Session session;
   final WorkspaceBackend workspace;
   final RadarBackend backend;
   final Future<void> Function() onLogout;
   final RadarPreferenceStore preferences;
+  final RadarOperationStore operationStore;
   @override
   State<RadarPage> createState() => _RadarPageState();
 }
 
-class _RadarPageState extends State<RadarPage> {
+class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
   late final RadarController state;
   final queryField = TextEditingController();
   bool dark = true, listOnly = false, immersive = false;
   double? mapZoom;
   bool continuous = false;
-  Timer? autoExplore;
+  Timer? autoExplore, sessionClock;
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     state = RadarController(
       widget.session,
       widget.workspace,
       widget.backend,
       widget.preferences,
+      operationStore: widget.operationStore,
+    );
+    sessionClock = Timer.periodic(
+      const Duration(seconds: 5),
+      (_) => state.expireAuto(),
     );
     _initialize();
   }
@@ -59,18 +68,143 @@ class _RadarPageState extends State<RadarPage> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    sessionClock?.cancel();
     autoExplore?.cancel();
     state.dispose();
     queryField.dispose();
     super.dispose();
   }
 
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState lifecycle) {
+    if (lifecycle != AppLifecycleState.resumed) {
+      autoExplore?.cancel();
+      state.pauseAuto('Sessão pausada ao sair da tela ativa.');
+      if (mounted && continuous) setState(() => continuous = false);
+    }
+  }
+
+  Future<void> auto() async {
+    if (state.autoArmed) {
+      autoExplore?.cancel();
+      state.pauseAuto();
+      setState(() => continuous = false);
+      return;
+    }
+    if (!state.canArm) return;
+    final selected =
+        await showDialog<({int limit, bool validate, String? template})>(
+          context: context,
+          builder: (c) => _AutoDialog(
+            canValidate: state.access?.modules['whatsapp'] == true,
+            brand: state.brand!.name,
+            onHub: state.access?.modules['automations'] == true
+                ? () {
+                    Navigator.pop(c);
+                    path('/automacoes');
+                  }
+                : null,
+          ),
+        );
+    if (selected == null || !mounted || !state.canArm) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => continuous = false);
+    await state.armAuto(
+      selected.limit,
+      validate: selected.validate,
+      draftTemplate: selected.template,
+    );
+  }
+
+  Future<void> showDrafts() async {
+    if (state.drafts.isEmpty) return;
+    final drafts = state.drafts.values.toList().reversed.take(100).toList();
+    await showDialog<void>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: Text('Rascunhos de abordagem (${drafts.length})'),
+        backgroundColor: Colors.white,
+        constraints: const BoxConstraints(maxWidth: 580),
+        content: SizedBox(
+          width: 500,
+          height: MediaQuery.sizeOf(c).height < 700 ? 280 : 420,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              const Text(
+                'Prontos para revisão. Nenhuma mensagem foi enviada.',
+                style: TextStyle(fontSize: 12, color: muted),
+              ),
+              const SizedBox(height: 10),
+              Expanded(
+                child: ListView.separated(
+                  itemCount: drafts.length,
+                  separatorBuilder: (_, __) => const Divider(),
+                  itemBuilder: (context, i) {
+                    final d = drafts[i];
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                d.name,
+                                style: const TextStyle(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: 'Copiar rascunho',
+                              icon: const Icon(Icons.copy, size: 18),
+                              onPressed: () async {
+                                await Clipboard.setData(
+                                  ClipboardData(text: d.text),
+                                );
+                                if (c.mounted) {
+                                  ScaffoldMessenger.of(c).showSnackBar(
+                                    const SnackBar(
+                                      content: Text('Rascunho copiado.'),
+                                    ),
+                                  );
+                                }
+                              },
+                            ),
+                          ],
+                        ),
+                        SelectableText(
+                          d.text,
+                          style: const TextStyle(fontSize: 13),
+                        ),
+                      ],
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c),
+            child: const Text('Fechar'),
+          ),
+        ],
+      ),
+    );
+  }
+
   void _move(LatLng center) {
     state.move(center);
     autoExplore?.cancel();
-    if (continuous && !state.writing && !state.uncertain) {
+    if ((continuous || state.autoArmed) && !state.writing && !state.uncertain) {
       autoExplore = Timer(const Duration(milliseconds: 1000), () {
-        if (mounted && continuous && state.changed && state.canSearch) {
+        if (mounted &&
+            (continuous || state.autoArmed) &&
+            state.changed &&
+            state.canSearch) {
           state.search();
         }
       });
@@ -79,19 +213,25 @@ class _RadarPageState extends State<RadarPage> {
 
   void _toggleContinuous() {
     autoExplore?.cancel();
+    if (state.autoArmed) state.pauseAuto("Exploração sem captura selecionada.");
     setState(() => continuous = !continuous);
   }
 
-  void path(String p) => openDesktopDestination(
-    context,
-    path: p,
-    currentPath: '/busca',
-    session: widget.session,
-    access: state.access,
-    enabled: !state.writing && !state.connecting && !state.expired,
-  );
+  void path(String p) {
+    autoExplore?.cancel();
+    state.pauseAuto("Sessão pausada ao abrir outra ferramenta.");
+    openDesktopDestination(
+      context,
+      path: p,
+      currentPath: '/busca',
+      session: widget.session,
+      access: state.access,
+      enabled: !state.writing && !state.connecting && !state.expired,
+    );
+  }
+
   Future<void> brand() async {
-    if (state.writing || state.connecting || state.uncertain) return;
+    if (state.writing || state.connecting || state.recovering) return;
     final b = await showModalBottomSheet<BrandChoice>(
       context: context,
       showDragHandle: true,
@@ -235,14 +375,23 @@ class _RadarPageState extends State<RadarPage> {
     }
   }
 
-  Future<void> reconcile() async {
-    if (!state.uncertain || !state.searched || state.loading) return;
+  Future<void> reconcile() async => state.recover();
+
+  Future<void> closeOperation() async {
+    final review = state.operation?.status == 'review';
+    if (state.pendingId == null || state.operation?.status == 'running') return;
     final ok = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
-        title: const Text('Conferiu os contatos no CRM?'),
-        content: const Text(
-          'Confirme os registros novos e existentes antes de liberar outra captura. Não repetiremos a solicitação anterior.',
+        backgroundColor: Colors.white,
+        constraints: const BoxConstraints(maxWidth: 480),
+        title: Text(
+          review ? 'Conferiu os contatos no CRM?' : 'Encerrar tentativa?',
+        ),
+        content: Text(
+          review
+              ? 'Só confirme após conferir os registros. A operação anterior não será repetida.'
+              : 'A tentativa não foi encontrada. Vamos encerrá-la no servidor para impedir uma captura tardia.',
         ),
         actions: [
           TextButton(
@@ -251,12 +400,12 @@ class _RadarPageState extends State<RadarPage> {
           ),
           FilledButton(
             onPressed: () => Navigator.pop(c, true),
-            child: const Text('Conferi'),
+            child: Text(review ? 'Conferi' : 'Encerrar'),
           ),
         ],
       ),
     );
-    if (ok == true && mounted) state.reconciled();
+    if (ok == true && mounted) await state.closePending(acknowledge: review);
   }
 
   @override
@@ -316,7 +465,9 @@ class _RadarPageState extends State<RadarPage> {
                       if (desktop) const SizedBox(width: 14),
                       TextButton.icon(
                         onPressed:
-                            state.writing || state.connecting || state.uncertain
+                            state.writing ||
+                                state.connecting ||
+                                state.recovering
                             ? null
                             : brand,
                         icon: const Icon(Icons.business_outlined, size: 17),
@@ -433,6 +584,7 @@ class _RadarPageState extends State<RadarPage> {
                                 onDetail: detail,
                                 onCapture: capture,
                                 onReconcile: reconcile,
+                                onCloseOperation: closeOperation,
                               );
                               final toggle = Row(
                                 children: [
@@ -447,6 +599,15 @@ class _RadarPageState extends State<RadarPage> {
                                       ),
                                     ),
                                   ),
+                                  if (state.drafts.isNotEmpty)
+                                    IconButton(
+                                      tooltip: 'Rascunhos de abordagem',
+                                      onPressed: showDrafts,
+                                      icon: Badge(
+                                        label: Text('${state.drafts.length}'),
+                                        child: const Icon(Icons.edit_note),
+                                      ),
+                                    ),
                                   IconButton(
                                     tooltip: listOnly
                                         ? 'Mostrar mapa'
@@ -487,6 +648,11 @@ class _RadarPageState extends State<RadarPage> {
                                 child: Column(
                                   children: [
                                     if (!immersive) controls,
+                                    _AutoBar(
+                                      state: state,
+                                      onAuto: auto,
+                                      onRecover: reconcile,
+                                    ),
                                     if (state.error != null)
                                       Padding(
                                         padding: const EdgeInsets.only(top: 5),

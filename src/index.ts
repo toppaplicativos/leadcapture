@@ -1986,6 +1986,84 @@ async function resolveRadarBrand(req: any, res: any, userId: string, writing = f
   return requested;
 }
 
+// Operation-backed Flutter Radar. Manual and automatic captures share the
+// same durable reservation/receipt. The legacy endpoint remains unchanged.
+async function resolveRadarValidationInstanceId(userId: string, brandId: string): Promise<string | null> {
+  const connected = await query<{ id: string }[]>(
+    "SELECT id FROM whatsapp_instances WHERE created_by = ? AND brand_id = ? AND status = 'connected'",
+    [userId, brandId]
+  );
+  const live = instanceManager.getAllInstances(userId);
+  return connected.find(row => live.some(i => i.id === row.id && i.status === "connected"))?.id || null;
+}
+app.get("/api/leads/radar-operations", authMiddleware, async (req: any, res) => {
+  try {
+    const userId = req.user?.userId as string | undefined;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const brandId = await resolveRadarBrand(req, res, userId);
+    if (!brandId) return;
+    const { radarOperations, publicRadarOperation, validRadarId } = await import("./services/radarOperations");
+    const operationId = req.query?.operationId;
+    if (operationId !== undefined && !validRadarId(operationId)) return res.status(400).json({error:"invalid_operation_id"});
+    const scope = {userId,brandId};
+    const operation = operationId ? await radarOperations.get(scope,operationId) : null;
+    const unresolved = await radarOperations.unresolved(scope);
+    const recent = await radarOperations.recent(scope);
+    return res.json({success:true,brand_id:brandId,operation:publicRadarOperation(operation),unresolved:publicRadarOperation(unresolved),recent:recent.map(publicRadarOperation)});
+  } catch(e) {
+    return res.status(503).json({error:"radar_operations_unavailable"});
+  }
+});
+app.post("/api/leads/radar-operations/close", authMiddleware, async (req: any,res) => {
+  try {
+    const userId = req.user?.userId as string | undefined;
+    if (!userId) return res.status(401).json({error:"Unauthorized"});
+    const brandId=await resolveRadarBrand(req,res,userId,true);
+    if (!brandId) return;
+    const {radarOperations,publicRadarOperation,validRadarId}=await import("./services/radarOperations");
+    if(!validRadarId(req.body?.operationId)||typeof req.body?.acknowledge!=="boolean")
+      return res.status(400).json({error:"invalid_operation_id"});
+    const operation=await radarOperations.close({userId,brandId},req.body.operationId,req.body.acknowledge);
+    return res.json({success:true,brand_id:brandId,operation:publicRadarOperation(operation)});
+  }catch(e){return res.status(503).json({error:"radar_operations_unavailable"});}
+});
+app.post("/api/leads/radar-capture-v2", authMiddleware, async (req:any,res)=>{
+  try {
+    const userId=req.user?.userId as string|undefined;
+    if(!userId)return res.status(401).json({error:"Unauthorized"});
+    const brandId=await resolveRadarBrand(req,res,userId,true);
+    if(!brandId)return;
+    const {radarOperations,publicRadarOperation,RadarOperationError}=await import("./services/radarOperations");
+    const {parseRadarCapture,performRadarCapture}=await import("./services/radarCaptureV2");
+    const input=parseRadarCapture(req.body);
+    const scope={userId,brandId};
+    const operation=await performRadarCapture(scope,input,{
+      get:(s,id)=>radarOperations.get(s,id),
+      claim:(s,c)=>radarOperations.claim(s,c),
+      finish:(s,o,r,v)=>radarOperations.finish(s,o,r,v),
+      authorize:async(s,count,validate)=>{
+        const {getEntitlements}=await import("./services/planEntitlements");
+        const ent=await getEntitlements(s.userId,s.brandId);
+        if(!ent.brand.active||ent.maintenance_mode||ent.modules.prospect_radar!==true)
+          throw new RadarOperationError("radar_unavailable",403);
+        if ((ent.limits.leads_per_day>=0&&ent.usage.leads_today+count>ent.limits.leads_per_day)||
+            (ent.limits.leads_per_month>=0&&ent.usage.leads_month+count>ent.limits.leads_per_month))
+          throw new RadarOperationError("capture_plan_limit",429);
+        if(validate&&(ent.modules.whatsapp!==true||!(await resolveRadarValidationInstanceId(s.userId,s.brandId))))
+          throw new RadarOperationError("validation_unavailable",403);
+      },
+      persist:(s,places,context)=>customersService.bulkCreateFromPlaces(places,s.userId,context,s.brandId,{skipMetadataUpdate:true,crmOnly:true}),
+      validate:async(s,ids)=>enqueueWhatsAppValidation(s.userId,s.brandId,ids,{strictBrand:true}),
+    });
+    return res.json({success:true,brand_id:brandId,operation:publicRadarOperation(operation)});
+  }catch(e:any){
+    const {RadarOperationError}=await import("./services/radarOperations");
+    if(e instanceof RadarOperationError)return res.status(e.status).json({error:e.code});
+    logger.error("Radar capture operation failed");
+    return res.status(503).json({error:"radar_capture_unconfirmed"});
+  }
+});
+
 // Place/location autocomplete for panfleteiro city field (real coords)
 app.get(["/api/leads/location-search", "/api/leads/radar-location"], authMiddleware, async (req: any, res) => {
   const nativeRadar = String(req.path).replace(/\/+$/, "").toLowerCase() === "/api/leads/radar-location";
@@ -3944,6 +4022,7 @@ httpServer.listen(config.port, "0.0.0.0", () => {
         customersService.ensureValidatedTag(leadId, userId, brandId),
       checkNumber: (instanceId, phone) => instanceManager.checkWhatsAppNumber(instanceId, phone),
       resolveInstance: (userId) => resolveValidationInstanceId(userId),
+      resolveBrandInstance: (userId, brandId) => resolveRadarValidationInstanceId(userId,brandId),
     });
     startWhatsAppValidationQueue();
   } catch (err: any) {

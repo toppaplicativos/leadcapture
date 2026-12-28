@@ -1,5 +1,251 @@
 part of 'page.dart';
 
+class _AutoBar extends StatelessWidget {
+  const _AutoBar({
+    required this.state,
+    required this.onAuto,
+    required this.onRecover,
+  });
+  final RadarController state;
+  final VoidCallback onAuto, onRecover;
+  @override
+  Widget build(BuildContext context) {
+    final active = state.autoArmed, started = state.runId != null;
+    final blocked = state.uncertain || !state.operationsReady;
+    return Container(
+      margin: const EdgeInsets.only(top: 8, bottom: 2),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      decoration: BoxDecoration(
+        color: active ? const Color(0xffedf9f2) : Colors.white,
+        border: Border.all(color: active ? emerald : line),
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Row(
+        children: [
+          Icon(
+            active ? Icons.bolt : Icons.auto_awesome_outlined,
+            color: active ? emerald : muted,
+            size: 20,
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  active
+                      ? state.writing
+                            ? 'Capturando…'
+                            : state.loading
+                            ? 'Explorando…'
+                            : 'Auto-captura ativa'
+                      : started
+                      ? state.autoRemaining <= 0
+                            ? 'Limite atingido'
+                            : 'Auto-captura pausada'
+                      : 'Auto-captura',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 12,
+                    color: active ? emerald : Colors.black87,
+                  ),
+                ),
+                Text(
+                  blocked
+                      ? 'Recibo em conferência'
+                      : started
+                      ? '${state.autoProcessed}/${state.autoLimit} processados · ${state.autoCreated} novos'
+                      : 'Capture ao explorar, com limite.',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(fontSize: 11, color: muted),
+                ),
+                if (started && state.autoNote != null)
+                  Text(
+                    state.autoNote!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 10, color: muted),
+                  ),
+                if (started)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 4),
+                    child: LinearProgressIndicator(
+                      value: (state.autoProcessed / state.autoLimit)
+                          .clamp(0, 1)
+                          .toDouble(),
+                      color: emerald,
+                      backgroundColor: line,
+                      minHeight: 3,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 7),
+          if (blocked && !active)
+            TextButton(
+              onPressed: state.recovering || state.writing ? null : onRecover,
+              child: const Text('Consultar'),
+            )
+          else
+            FilledButton.icon(
+              onPressed: active || state.canArm ? onAuto : null,
+              icon: Icon(active ? Icons.pause : Icons.play_arrow, size: 16),
+              label: Text(
+                active
+                    ? 'Pausar'
+                    : started
+                    ? 'Nova sessão'
+                    : 'Configurar',
+              ),
+              style: FilledButton.styleFrom(
+                minimumSize: const Size(0, 36),
+                padding: const EdgeInsets.symmetric(horizontal: 10),
+                backgroundColor: active ? Colors.black87 : emerald,
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AutoDialog extends StatefulWidget {
+  const _AutoDialog({
+    required this.canValidate,
+    required this.brand,
+    this.onHub,
+  });
+  final bool canValidate;
+  final String brand;
+  final VoidCallback? onHub;
+  @override
+  State<_AutoDialog> createState() => _AutoDialogState();
+}
+
+class _AutoDialogState extends State<_AutoDialog> {
+  int limit = 10;
+  bool validate = false, prepare = false;
+  final template = TextEditingController(
+    text:
+        'Olá, {empresa}! Vi seu negócio no segmento de {segmento}. Podemos conversar sobre uma oportunidade?',
+  );
+  @override
+  void dispose() {
+    template.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    constraints: const BoxConstraints(maxWidth: 480),
+    backgroundColor: Colors.white,
+    scrollable: true,
+    title: const Text('Auto-captura do Radar'),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Organização: ${widget.brand}',
+          style: const TextStyle(fontSize: 12, color: muted),
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'Limite de contatos processados',
+          style: TextStyle(fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          children: [
+            for (final n in [10, 25, 50])
+              ChoiceChip(
+                label: Text('$n'),
+                selected: limit == n,
+                onSelected: (_) => setState(() => limit = n),
+              ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        const Text(
+          'O Radar captura novos contatos no CRM ao explorar a área. A sessão termina em 15 minutos, no limite ou ao pausar/sair.',
+        ),
+        if (widget.canValidate)
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Validar WhatsApp'),
+            subtitle: const Text(
+              'Consulta de número pela organização. Validações já solicitadas podem concluir após pausa.',
+            ),
+            value: validate,
+            onChanged: (v) => setState(() => validate = v),
+          ),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          title: const Text('Preparar abordagem'),
+          subtitle: const Text(
+            'Cria rascunhos para copiar e revisar, sem disparo.',
+          ),
+          value: prepare,
+          onChanged: (v) => setState(() => prepare = v),
+        ),
+        if (prepare)
+          TextField(
+            controller: template,
+            onChanged: (_) => setState(() {}),
+            maxLength: 300,
+            maxLines: 3,
+            decoration: const InputDecoration(
+              labelText: 'Modelo da mensagem',
+              helperText: 'Use {empresa} e {segmento}.',
+              border: OutlineInputBorder(),
+            ),
+          ),
+        const SizedBox(height: 8),
+        const DecoratedBox(
+          decoration: BoxDecoration(
+            color: Color(0xffedf9f2),
+            borderRadius: BorderRadius.all(Radius.circular(10)),
+          ),
+          child: Padding(
+            padding: EdgeInsets.all(12),
+            child: Text(
+              'Nenhuma mensagem, campanha ou distribuição será iniciada. O Hub mantém as próprias regras.',
+              style: TextStyle(fontSize: 12, color: emerald),
+            ),
+          ),
+        ),
+        if (widget.onHub != null)
+          TextButton.icon(
+            onPressed: widget.onHub,
+            icon: const Icon(Icons.open_in_new, size: 15),
+            label: const Text('Abrir Hub de automações'),
+          ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: const Text('Cancelar'),
+      ),
+      FilledButton(
+        onPressed: prepare && template.text.trim().length < 5
+            ? null
+            : () => Navigator.pop(context, (
+                limit: limit,
+                validate: validate,
+                template: prepare ? template.text.trim() : null,
+              )),
+        style: FilledButton.styleFrom(backgroundColor: emerald),
+        child: const Text('Iniciar auto-captura'),
+      ),
+    ],
+  );
+}
+
 class _Controls extends StatelessWidget {
   const _Controls({
     required this.state,
@@ -234,10 +480,11 @@ class _Results extends StatelessWidget {
     required this.onDetail,
     required this.onCapture,
     required this.onReconcile,
+    required this.onCloseOperation,
   });
   final RadarController state;
   final ValueChanged<RadarProspect> onDetail;
-  final VoidCallback onCapture, onReconcile;
+  final VoidCallback onCapture, onReconcile, onCloseOperation;
   @override
   Widget build(BuildContext context) => Container(
     decoration: BoxDecoration(
@@ -307,7 +554,7 @@ class _Results extends StatelessWidget {
             padding: const EdgeInsets.all(9),
             color: const Color(0xffeaf7ee),
             child: Text(
-              '${state.receipt!.created} ${state.receipt!.created == 1 ? 'novo' : 'novos'} · ${state.receipt!.existing} ${state.receipt!.existing == 1 ? 'existente' : 'existentes'} · ${state.receipt!.unconfirmed} sem confirmação',
+              '${state.receipt!.created} ${state.receipt!.created == 1 ? 'novo' : 'novos'} · ${state.receipt!.existing} ${state.receipt!.existing == 1 ? 'existente' : 'existentes'} · ${state.receipt!.unconfirmed} sem confirmação${state.receipt!.validation > 0 ? ' · ${state.receipt!.validation} validações solicitadas' : ''}',
               style: const TextStyle(
                 fontSize: 11,
                 color: emerald,
@@ -488,9 +735,30 @@ class _Results extends StatelessWidget {
         if (state.uncertain)
           Padding(
             padding: const EdgeInsets.all(8),
-            child: OutlinedButton(
-              onPressed: state.searched && !state.loading ? onReconcile : null,
-              child: const Text('Conferi no CRM'),
+            child: Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              alignment: WrapAlignment.center,
+              children: [
+                OutlinedButton(
+                  onPressed: state.recovering || state.writing
+                      ? null
+                      : onReconcile,
+                  child: const Text('Consultar recibo'),
+                ),
+                if (state.pendingId != null &&
+                    state.operation?.status != 'running')
+                  TextButton(
+                    onPressed: state.recovering || state.writing
+                        ? null
+                        : onCloseOperation,
+                    child: Text(
+                      state.operation?.status == 'review'
+                          ? 'Conferi no CRM'
+                          : 'Encerrar tentativa',
+                    ),
+                  ),
+              ],
             ),
           )
         else
@@ -508,6 +776,8 @@ class _Results extends StatelessWidget {
               label: Text(
                 state.writing
                     ? 'Capturando…'
+                    : state.autoArmed
+                    ? 'Auto-captura em andamento'
                     : state.selected.isEmpty
                     ? 'Capturar selecionados'
                     : 'Capturar ${state.selected.length} no CRM',

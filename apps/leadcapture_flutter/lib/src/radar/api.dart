@@ -113,16 +113,83 @@ class RadarResult {
   final bool stale;
 }
 
+class RadarDraft {
+  const RadarDraft(this.placeId, this.name, this.text);
+  final String placeId, name, text;
+}
+
 class CaptureReceipt {
   const CaptureReceipt(
     this.created,
     this.existing,
     this.unconfirmed,
     this.validation,
-    this.confirmedIds,
-  );
+    this.confirmedIds, {
+    this.drafts = const [],
+  });
   final int created, existing, unconfirmed, validation;
   final Set<String> confirmedIds;
+  final List<RadarDraft> drafts;
+}
+
+class RadarOperation {
+  const RadarOperation(
+    this.id,
+    this.status,
+    this.placeIds,
+    this.receipt, {
+    this.validationUncertain = false,
+  });
+  final String id, status;
+  final Set<String> placeIds;
+  final CaptureReceipt? receipt;
+  final bool validationUncertain;
+  bool get blocking => status == 'running' || status == 'review';
+}
+
+class RadarOperationsSnapshot {
+  const RadarOperationsSnapshot(
+    this.operation,
+    this.unresolved, {
+    this.recent = const [],
+  });
+  final RadarOperation? operation, unresolved;
+  final List<RadarOperation> recent;
+}
+
+class RadarAutoPolicy {
+  const RadarAutoPolicy(this.runId, this.limit);
+  final String runId;
+  final int limit;
+  JsonMap get data => {'runId': runId, 'limit': limit};
+}
+
+abstract interface class RadarOperationStore {
+  Future<String?> read(Session s, String brand);
+  Future<void> put(Session s, String brand, String operationId);
+  Future<void> clear(Session s, String brand);
+}
+
+class SecureRadarOperationStore implements RadarOperationStore {
+  const SecureRadarOperationStore();
+  static const _storage = FlutterSecureStorage();
+  String _key(Session s, String brand) {
+    final account = str(s.user['id']).trim();
+    if (account.isEmpty || brand.trim().isEmpty) {
+      throw const ApiFailure('Identidade da organização não confirmada.');
+    }
+    return 'lc.radar.operation.v2.${Uri.encodeComponent(account)}.${Uri.encodeComponent(brand)}';
+  }
+
+  @override
+  Future<String?> read(Session s, String brand) =>
+      _storage.read(key: _key(s, brand));
+  @override
+  Future<void> put(Session s, String brand, String operationId) =>
+      _storage.write(key: _key(s, brand), value: operationId);
+  @override
+  Future<void> clear(Session s, String brand) =>
+      _storage.delete(key: _key(s, brand));
 }
 
 abstract interface class RadarBackend {
@@ -139,7 +206,7 @@ abstract interface class RadarBackend {
     LatLng point,
     RadarFilters filters,
   );
-  Future<CaptureReceipt> capture(
+  Future<RadarOperation> capture(
     Session session,
     String brand,
     String query,
@@ -147,6 +214,20 @@ abstract interface class RadarBackend {
     RadarFilters filters,
     List<RadarProspect> selected, {
     required bool validate,
+    required String operationId,
+    RadarAutoPolicy? auto,
+    String? draftTemplate,
+  });
+  Future<RadarOperationsSnapshot> operations(
+    Session s,
+    String brand, {
+    String? operationId,
+  });
+  Future<RadarOperation> closeOperation(
+    Session s,
+    String brand,
+    String operationId, {
+    required bool acknowledge,
   });
 }
 
@@ -158,8 +239,14 @@ abstract interface class RadarPreferenceStore {
 class SecureRadarPreferenceStore implements RadarPreferenceStore {
   const SecureRadarPreferenceStore();
   static const _storage = FlutterSecureStorage();
-  String _key(Session s, String b) =>
-      'lc.radar.v1.${Uri.encodeComponent(str(s.user['id']))}.${Uri.encodeComponent(b)}';
+  String _key(Session s, String b) {
+    final account = str(s.user['id']).trim();
+    if (account.isEmpty || b.isEmpty) {
+      throw const ApiFailure('Identidade não confirmada.');
+    }
+    return 'lc.radar.v1.${Uri.encodeComponent(account)}.${Uri.encodeComponent(b)}';
+  }
+
   @override
   Future<JsonMap?> read(Session s, String b) async {
     final v = await _storage.read(key: _key(s, b));
@@ -217,12 +304,19 @@ class HttpRadarBackend implements RadarBackend {
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
           j['success'] == false) {
-        throw ApiFailure(switch (response.statusCode) {
-          401 => 'Sessão expirada. Entre novamente.',
-          403 => 'Acesso à organização ou ao Radar indisponível.',
-          429 => 'Limite atingido. Aguarde ou reduza a seleção.',
-          404 => 'Servidor do Radar ainda não atualizado.',
-          _ => 'Não foi possível concluir a solicitação.',
+        throw ApiFailure(switch (j['error']) {
+          'validation_unavailable' =>
+            'Conecte um WhatsApp desta organização ou desative a validação.',
+          'radar_operation_unresolved' =>
+            'Existe uma captura sem recibo. Consulte o histórico.',
+          'radar_run_limit' => 'Limite da sessão atingido.',
+          _ => switch (response.statusCode) {
+            401 => 'Sessão expirada. Entre novamente.',
+            403 => 'Acesso à organização ou ao Radar indisponível.',
+            429 => 'Limite atingido. Aguarde ou reduza a seleção.',
+            404 => 'Servidor do Radar ainda não atualizado.',
+            _ => 'Não foi possível concluir a solicitação.',
+          },
         }, status: response.statusCode);
       }
       if (scope && str(j['brand_id']) != brand) {
@@ -312,8 +406,163 @@ class HttpRadarBackend implements RadarBackend {
     );
   }
 
+  RadarOperation? _operation(dynamic raw, String brand) {
+    if (raw == null) return null;
+    final op = object(raw);
+    final id = str(op['operation_id']), status = str(op['status']);
+    final rawIds = op['place_ids'];
+    if (!RegExp(r'^[a-fA-F0-9]{32}$').hasMatch(id) ||
+        ![
+          'running',
+          'completed',
+          'review',
+          'acknowledged',
+          'cancelled',
+        ].contains(status) ||
+        rawIds is! List ||
+        rawIds.any((x) => x is! String || x.isEmpty)) {
+      throw const ApiFailure('Estado de captura desconhecido.');
+    }
+    final ids = rawIds.cast<String>().toSet();
+    if (ids.length != rawIds.length) {
+      throw const ApiFailure('Recibo divergente.');
+    }
+    final j = object(op['receipt']);
+    if (j.isEmpty) {
+      if (['completed', 'review', 'acknowledged'].contains(status)) {
+        throw const ApiFailure('Recibo não confirmado.');
+      }
+      return RadarOperation(id, status, ids, null);
+    }
+    if (j['success'] != true ||
+        j['mode'] != 'crm_only' ||
+        j['brand_id'] != brand ||
+        j['operation_id'] != id ||
+        object(j['automation'])['enabled'] != false ||
+        object(j['automation'])['queued_jobs'] != 0 ||
+        j['distribution_queued'] != 0 ||
+        number(j['total']) != ids.length ||
+        j['results'] is! List) {
+      throw const ApiFailure('Recibo não confirmado.');
+    }
+    final seen = <String>{}, confirmed = <String>{}, createdIds = <String>{};
+    var created = 0, existing = 0, unknown = 0;
+    for (final r in objects(j['results'])) {
+      final p = str(r['place_id']);
+      if (!ids.contains(p) || !seen.add(p)) {
+        throw const ApiFailure('Recibo divergente.');
+      }
+      switch (r['status']) {
+        case 'created':
+          created++;
+          createdIds.add(p);
+          confirmed.add(p);
+        case 'existing':
+          existing++;
+          confirmed.add(p);
+        case 'unconfirmed':
+          unknown++;
+        default:
+          throw const ApiFailure('Estado de captura desconhecido.');
+      }
+    }
+    final queued = number(j['validation_queued']);
+    if (seen.length != ids.length ||
+        created != number(j['created']) ||
+        queued < 0 ||
+        queued > created ||
+        status == 'completed' &&
+            (unknown > 0 || j['validation_uncertain'] == true)) {
+      throw const ApiFailure('Recibo incompleto.');
+    }
+    final drafts = <RadarDraft>[], draftIds = <String>{};
+    if (j['drafts'] != null && j['drafts'] is! List) {
+      throw const ApiFailure('Rascunhos inválidos.');
+    }
+    for (final d in objects(j['drafts'])) {
+      final place = str(d['place_id']),
+          name = str(d['name']),
+          text = str(d['text']);
+      if (!createdIds.contains(place) ||
+          !draftIds.add(place) ||
+          name.isEmpty ||
+          text.isEmpty ||
+          text.length > 480) {
+        throw const ApiFailure('Rascunho divergente.');
+      }
+      drafts.add(RadarDraft(place, name, text));
+    }
+    return RadarOperation(
+      id,
+      status,
+      ids,
+      CaptureReceipt(
+        created,
+        existing,
+        unknown,
+        queued,
+        confirmed,
+        drafts: drafts,
+      ),
+      validationUncertain: j['validation_uncertain'] == true,
+    );
+  }
+
   @override
-  Future<CaptureReceipt> capture(
+  Future<RadarOperationsSnapshot> operations(
+    Session s,
+    String brand, {
+    String? operationId,
+  }) async {
+    final j = await _request(
+      s,
+      brand,
+      '/api/leads/radar-operations',
+      query: operationId == null ? null : {'operationId': operationId},
+    );
+    if (j['success'] != true ||
+        !j.containsKey('operation') ||
+        !j.containsKey('unresolved')) {
+      throw const ApiFailure('Histórico de captura indisponível.');
+    }
+    final op = _operation(j['operation'], brand),
+        unresolved = _operation(j['unresolved'], brand);
+    if (op != null && op.id != operationId ||
+        unresolved != null && !unresolved.blocking) {
+      throw const ApiFailure('Operação divergente.');
+    }
+    final recent = (j['recent'] is List
+        ? (j['recent'] as List)
+              .map((e) => _operation(e, brand))
+              .whereType<RadarOperation>()
+              .take(10)
+              .toList()
+        : <RadarOperation>[]);
+    return RadarOperationsSnapshot(op, unresolved, recent: recent);
+  }
+
+  @override
+  Future<RadarOperation> closeOperation(
+    Session s,
+    String brand,
+    String operationId, {
+    required bool acknowledge,
+  }) async {
+    final j = await _request(
+      s,
+      brand,
+      '/api/leads/radar-operations/close',
+      body: {'operationId': operationId, 'acknowledge': acknowledge},
+    );
+    final op = _operation(j['operation'], brand);
+    if (op == null || op.id != operationId) {
+      throw const ApiFailure('Operação divergente.');
+    }
+    return op;
+  }
+
+  @override
+  Future<RadarOperation> capture(
     Session s,
     String b,
     String q,
@@ -321,64 +570,39 @@ class HttpRadarBackend implements RadarBackend {
     RadarFilters f,
     List<RadarProspect> selected, {
     required bool validate,
+    required String operationId,
+    RadarAutoPolicy? auto,
+    String? draftTemplate,
   }) async {
-    final ids = selected.map((x) => x.id).toSet();
-    if (ids.length != selected.length || ids.isEmpty || ids.length > 40) {
+    final ids = selected.map((e) => e.id).toSet();
+    if (ids.isEmpty || ids.length != selected.length || ids.length > 40) {
       throw const ApiFailure('Seleção inválida.');
     }
     final j = await _request(
       s,
       b,
-      '/api/leads/radar-capture',
+      '/api/leads/radar-capture-v2',
       body: {
+        'operationId': operationId,
         'mode': 'crm_only',
         'validateWhatsApp': validate,
         'query': q,
         'location': l,
         'radius': f.radius,
         'leads': selected.map((e) => e.data).toList(),
+        if (auto != null) 'auto': auto.data,
+        if (draftTemplate != null) 'draftTemplate': draftTemplate,
       },
     );
-    if (j['success'] != true ||
-        j['mode'] != 'crm_only' ||
-        object(j['automation'])['enabled'] != false ||
-        j['distribution_queued'] != 0 ||
-        number(j['total']) != ids.length ||
-        j['results'] is! List) {
-      throw const ApiFailure('Recibo não confirmado.');
+    final op = _operation(j['operation'], b);
+    if (op == null ||
+        op.id != operationId ||
+        op.status != 'cancelled' &&
+            (op.placeIds.length != ids.length ||
+                !op.placeIds.containsAll(ids)) ||
+        !validate && (op.receipt?.validation ?? 0) != 0) {
+      throw const ApiFailure('Operação divergente.');
     }
-    final results = objects(j['results']);
-    final seen = <String>{}, confirmed = <String>{};
-    var created = 0, existing = 0, unknown = 0;
-    for (final r in results) {
-      final id = str(r['place_id']);
-      if (!ids.contains(id) || !seen.add(id)) {
-        throw const ApiFailure('Recibo divergente.');
-      }
-      switch (r['status']) {
-        case 'created':
-          created++;
-          confirmed.add(id);
-        case 'existing':
-          existing++;
-          confirmed.add(id);
-        case 'unconfirmed':
-          unknown++;
-        default:
-          throw const ApiFailure('Estado de captura desconhecido.');
-      }
-    }
-    if (seen.length != ids.length ||
-        created != number(j['created']) ||
-        (!validate && number(j['validation_queued']) != 0)) {
-      throw const ApiFailure('Recibo incompleto.');
-    }
-    return CaptureReceipt(
-      created,
-      existing,
-      unknown,
-      number(j['validation_queued']),
-      confirmed,
-    );
+    return op;
   }
 }

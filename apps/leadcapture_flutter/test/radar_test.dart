@@ -41,10 +41,77 @@ class Preferences implements RadarPreferenceStore {
   }
 }
 
+class MemoryOperations implements RadarOperationStore {
+  final saved = <String, String>{};
+  bool failWrite = false;
+  String key(Session s, String b) => '${s.user['id']}:$b';
+  @override
+  Future<String?> read(Session s, String b) async => saved[key(s, b)];
+  @override
+  Future<void> put(Session s, String b, String id) async {
+    if (failWrite) throw StateError('Storage unavailable');
+    saved[key(s, b)] = id;
+  }
+
+  @override
+  Future<void> clear(Session s, String b) async {
+    saved.remove(key(s, b));
+  }
+}
+
+const opId = '1234567890abcdef1234567890abcdef';
+
 class Backend implements RadarBackend {
   final calls = <String>[];
   Completer<RadarResult>? pending;
-  bool failCapture = false, failReceipt = false;
+  bool failCapture = false,
+      failReceipt = false,
+      dropAfterCommit = false,
+      failStatus = false;
+  List<RadarProspect> results = [lead];
+  final ledger = <String, RadarOperation>{};
+  final policies = <RadarAutoPolicy?>[];
+  final sizes = <int>[];
+  String key(Session s, String b, String id) => '${s.user['id']}:$b:$id';
+  @override
+  Future<RadarOperationsSnapshot> operations(
+    Session s,
+    String b, {
+    String? operationId,
+  }) async {
+    if (failStatus) throw const ApiFailure('Sem recibos');
+    final prefix = '${s.user['id']}:$b:';
+    final blocks = ledger.entries
+        .where((e) => e.key.startsWith(prefix) && e.value.blocking)
+        .toList();
+    return RadarOperationsSnapshot(
+      operationId == null ? null : ledger[key(s, b, operationId)],
+      blocks.isEmpty ? null : blocks.first.value,
+      recent: ledger.entries
+          .where((e) => e.key.startsWith(prefix) && e.value.receipt != null)
+          .map((e) => e.value)
+          .toList(),
+    );
+  }
+
+  @override
+  Future<RadarOperation> closeOperation(
+    Session s,
+    String b,
+    String id, {
+    required bool acknowledge,
+  }) async {
+    final old = ledger[key(s, b, id)];
+    if (old?.status == 'running') return old!;
+    final next = old == null
+        ? RadarOperation(id, 'cancelled', {}, null)
+        : old.status == 'review' && acknowledge
+        ? RadarOperation(id, 'acknowledged', old.placeIds, old.receipt)
+        : old;
+    ledger[key(s, b, id)] = next;
+    return next;
+  }
+
   @override
   Future<JsonMap> restore(Session s, String b) async {
     calls.add('restore:$b');
@@ -84,11 +151,11 @@ class Backend implements RadarBackend {
   ) async {
     calls.add('explore:$b');
     if (pending != null) return pending!.future;
-    return RadarResult([lead], 0, false);
+    return RadarResult(results, 0, false);
   }
 
   @override
-  Future<CaptureReceipt> capture(
+  Future<RadarOperation> capture(
     Session s,
     String b,
     String q,
@@ -96,12 +163,27 @@ class Backend implements RadarBackend {
     RadarFilters f,
     List<RadarProspect> selected, {
     required bool validate,
+    required String operationId,
+    RadarAutoPolicy? auto,
+    String? draftTemplate,
   }) async {
     calls.add('capture:$b:$validate');
+    policies.add(auto);
+    sizes.add(selected.length);
     if (failCapture) throw const ApiFailure('Tempo excedido');
-    return failReceipt
-        ? const CaptureReceipt(0, 0, 1, 0, {})
-        : const CaptureReceipt(1, 0, 0, 0, {'p1'});
+    final ids = selected.map((p) => p.id).toSet();
+    final receipt = failReceipt
+        ? CaptureReceipt(0, 0, ids.length, 0, {})
+        : CaptureReceipt(ids.length, 0, 0, validate ? ids.length : 0, ids);
+    final op = RadarOperation(
+      operationId,
+      failReceipt ? 'review' : 'completed',
+      ids,
+      receipt,
+    );
+    ledger[key(s, b, operationId)] = op;
+    if (dropAfterCommit) throw const ApiFailure('Resposta perdida');
+    return op;
   }
 }
 
@@ -117,7 +199,13 @@ void main() {
     final w = Ws(),
         a = Backend(),
         p = Preferences(),
-        c = RadarController(session, w, a, p);
+        c = RadarController(
+          session,
+          w,
+          a,
+          p,
+          operationStore: MemoryOperations(),
+        );
     await c.initialize();
     expect(c.center, point);
     expect(c.query, 'Café');
@@ -144,7 +232,13 @@ void main() {
   test('resposta atrasada de A não aparece em B', () async {
     final w = Ws(),
         a = Backend(),
-        c = RadarController(session, w, a, Preferences());
+        c = RadarController(
+          session,
+          w,
+          a,
+          Preferences(),
+          operationStore: MemoryOperations(),
+        );
     await c.initialize();
     a.pending = Completer();
     final searching = c.search();
@@ -160,7 +254,13 @@ void main() {
   test('captura explícita, revalidação e recibo sem automação', () async {
     final w = Ws(),
         a = Backend(),
-        c = RadarController(session, w, a, Preferences());
+        c = RadarController(
+          session,
+          w,
+          a,
+          Preferences(),
+          operationStore: MemoryOperations(),
+        );
     await c.initialize();
     await c.search();
     await c.capture(validate: false);
@@ -175,7 +275,14 @@ void main() {
     c.dispose();
   });
   test('mudança de área invalida seleção e bloqueia envio', () async {
-    final a = Backend(), c = RadarController(session, Ws(), a, Preferences());
+    final a = Backend(),
+        c = RadarController(
+          session,
+          Ws(),
+          a,
+          Preferences(),
+          operationStore: MemoryOperations(),
+        );
     await c.initialize();
     await c.search();
     c.selectAll();
@@ -188,7 +295,13 @@ void main() {
   test('permissão revogada após seleção impede POST', () async {
     final w = Ws(),
         a = Backend(),
-        c = RadarController(session, w, a, Preferences());
+        c = RadarController(
+          session,
+          w,
+          a,
+          Preferences(),
+          operationStore: MemoryOperations(),
+        );
     await c.initialize();
     await c.search();
     c.selectAll();
@@ -202,7 +315,13 @@ void main() {
     'resposta perdida não permite repetir, atualização e revisão explícita',
     () async {
       final a = Backend()..failCapture = true,
-          c = RadarController(session, Ws(), a, Preferences());
+          c = RadarController(
+            session,
+            Ws(),
+            a,
+            Preferences(),
+            operationStore: MemoryOperations(),
+          );
       await c.initialize();
       await c.search();
       c.selectAll();
@@ -212,7 +331,8 @@ void main() {
       expect(a.calls.where((x) => x.startsWith('capture')).length, 1);
       await c.search();
       expect(c.uncertain, isTrue);
-      c.reconciled();
+      await c.recover();
+      await c.closePending(acknowledge: false);
       expect(c.uncertain, isFalse);
       c.dispose();
     },
@@ -242,15 +362,25 @@ void main() {
           jsonEncode({
             'success': true,
             'brand_id': 'brand-a',
-            'mode': 'crm_only',
-            'total': 1,
-            'created': 1,
-            'validation_queued': 0,
-            'distribution_queued': 0,
-            'automation': {'enabled': false},
-            'results': [
-              {'place_id': 'p1', 'status': 'created'},
-            ],
+            'operation': {
+              'operation_id': opId,
+              'status': 'completed',
+              'place_ids': ['p1'],
+              'receipt': {
+                'success': true,
+                'brand_id': 'brand-a',
+                'operation_id': opId,
+                'mode': 'crm_only',
+                'total': 1,
+                'created': 1,
+                'validation_queued': 0,
+                'distribution_queued': 0,
+                'automation': {'enabled': false, 'queued_jobs': 0},
+                'results': [
+                  {'place_id': 'p1', 'status': 'created'},
+                ],
+              },
+            },
           }),
           200,
         );
@@ -273,13 +403,14 @@ void main() {
       const RadarFilters(),
       [lead],
       validate: false,
+      operationId: opId,
     );
-    expect(receipt.created, 1);
+    expect(receipt.receipt!.created, 1);
     final b = jsonDecode(calls.last.body);
     expect(b['mode'], 'crm_only');
     expect(b['validateWhatsApp'], false);
     expect(b.containsKey('executeAutomation'), false);
-    expect(calls.last.url.path, '/api/leads/radar-capture');
+    expect(calls.last.url.path, '/api/leads/radar-capture-v2');
   });
   test('API rejeita escopo divergente e recibo legado', () async {
     final api = HttpRadarBackend(
@@ -309,8 +440,191 @@ void main() {
         const RadarFilters(),
         [lead],
         validate: false,
+        operationId: opId,
       ),
       throwsA(isA<ApiFailure>()),
     );
   });
+
+  test(
+    'committed capture with lost reply is recovered after full controller restart, no repeat',
+    () async {
+      final backend = Backend()..dropAfterCommit = true,
+          store = MemoryOperations(),
+          prefs = Preferences(),
+          ws = Ws();
+      var c = RadarController(
+        session,
+        ws,
+        backend,
+        prefs,
+        operationStore: store,
+      );
+      await c.initialize();
+      await c.search();
+      c.selectAll();
+      await c.capture(validate: false);
+      expect(c.uncertain, true);
+      expect(store.saved.length, 1);
+      expect(backend.sizes, [1]);
+      c.dispose();
+      c = RadarController(session, ws, backend, prefs, operationStore: store);
+      await c.initialize();
+      expect(c.uncertain, false);
+      expect(c.receipt?.created, 1);
+      expect(store.saved, isEmpty);
+      expect(c.autoArmed, false);
+      expect(backend.sizes, [1]);
+      c.dispose();
+    },
+  );
+  test(
+    'auto session caps attempted contacts and deduplicates areas; no restore re-arm',
+    () async {
+      RadarProspect make(int i) => RadarProspect({
+        'id': 'p$i',
+        'name': 'QA $i',
+        'location': {'latitude': point.latitude, 'longitude': point.longitude},
+      });
+      final a = Backend()..results = List.generate(8, make);
+      final w = Ws(),
+          p = Preferences(),
+          m = MemoryOperations(),
+          c = RadarController(session, w, a, p, operationStore: m);
+      await c.initialize();
+      expect(a.sizes, isEmpty);
+      await c.armAuto(10, validate: false);
+      expect(c.autoArmed, true);
+      expect(c.autoProcessed, 8);
+      await c.search();
+      expect(a.sizes, [8]);
+      a.results = List.generate(8, (i) => make(8 + i));
+      c.move(const LatLng(-3.731, -38.52));
+      await c.search();
+      expect(a.sizes, [8, 2]);
+      expect(c.autoProcessed, 10);
+      expect(c.autoCreated, 10);
+      expect(c.autoArmed, false);
+      expect(a.policies.map((x) => x?.runId).toSet().length, 1);
+      c.dispose();
+      final restarted = RadarController(session, w, a, p, operationStore: m);
+      await restarted.initialize();
+      expect(restarted.autoArmed, false);
+      expect(a.sizes, [8, 2]);
+      restarted.dispose();
+    },
+  );
+  test('pause during delayed browse prevents capture', () async {
+    final a = Backend(),
+        c = RadarController(
+          session,
+          Ws(),
+          a,
+          Preferences(),
+          operationStore: MemoryOperations(),
+        );
+    await c.initialize();
+    a.pending = Completer();
+    final arming = c.armAuto(10, validate: false);
+    c.pauseAuto();
+    a.pending!.complete(RadarResult([lead], 0, false));
+    await arming;
+    expect(a.sizes, isEmpty);
+    expect(c.autoArmed, false);
+    c.dispose();
+  });
+  test(
+    'durable pending server operation blocks even without local marker; independent brand',
+    () async {
+      final a = Backend(), w = Ws(), store = MemoryOperations();
+      a.ledger[a.key(session, 'brand-a', opId)] = const RadarOperation(
+        opId,
+        'running',
+        {'p1'},
+        null,
+      );
+      final c = RadarController(
+        session,
+        w,
+        a,
+        Preferences(),
+        operationStore: store,
+      );
+      await c.initialize();
+      expect(c.uncertain, true);
+      expect(c.canArm, false);
+      expect(c.pendingId, opId);
+      await c.closePending(acknowledge: true);
+      expect(c.uncertain, true);
+      await c.initialize(const BrandChoice('brand-b', 'B'));
+      expect(c.uncertain, false);
+      expect(c.pendingId, isNull);
+      await c.initialize(const BrandChoice('brand-a', 'A'));
+      expect(c.uncertain, true);
+      expect(c.pendingId, opId);
+      expect(a.sizes, isEmpty);
+      c.dispose();
+    },
+  );
+  test(
+    'failed local reservation does not dispatch; status failure blocks auto',
+    () async {
+      final a = Backend(),
+          m = MemoryOperations(),
+          c = RadarController(
+            session,
+            Ws(),
+            a,
+            Preferences(),
+            operationStore: m,
+          );
+      await c.initialize();
+      await c.search();
+      c.selectAll();
+      m.failWrite = true;
+      await c.capture(validate: false);
+      expect(a.sizes, isEmpty);
+      expect(c.uncertain, true);
+      c.dispose();
+      a.failStatus = true;
+      final next = RadarController(
+        session,
+        Ws(),
+        a,
+        Preferences(),
+        operationStore: MemoryOperations(),
+      );
+      await next.initialize();
+      expect(next.canArm, false);
+      expect(next.operationsReady, false);
+      next.dispose();
+    },
+  );
+  test(
+    'recent draft receipts restore on reload only for the verified brand',
+    () async {
+      final a = Backend(), w = Ws(), m = MemoryOperations();
+      final draft = const RadarDraft('p1', 'Empresa QA', 'Olá, Empresa QA.');
+      a.ledger[a.key(session, 'brand-a', opId)] = RadarOperation(
+        opId,
+        'completed',
+        {'p1'},
+        CaptureReceipt(1, 0, 0, 0, {'p1'}, drafts: [draft]),
+      );
+      final c = RadarController(
+        session,
+        w,
+        a,
+        Preferences(),
+        operationStore: m,
+      );
+      await c.initialize();
+      expect(c.drafts['p1']?.text, draft.text);
+      expect(c.autoArmed, false);
+      await c.initialize(const BrandChoice('brand-b', 'B'));
+      expect(c.drafts, isEmpty);
+      expect(a.sizes, isEmpty);
+      c.dispose();
+    },
+  );
 }

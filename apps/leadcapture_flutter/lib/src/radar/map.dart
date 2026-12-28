@@ -55,7 +55,10 @@ class RadarMap extends StatefulWidget {
 
 class _RadarMapState extends State<RadarMap> {
   final _map = MapController();
-  bool _ready = false, _tilesFailed = false;
+  bool _ready = false;
+  final _failedThemes = <bool>{};
+  final _tileEpoch = <bool, int>{};
+  bool get _tilesFailed => _failedThemes.contains(widget.dark);
   final _styles = <bool, vt.Style>{};
   final _themes = <bool, vt.Theme>{};
   final _styleLoads = <bool>{};
@@ -90,26 +93,39 @@ class _RadarMapState extends State<RadarMap> {
           layers: style.theme.layers,
           light: style.theme.light,
         );
-        _tilesFailed = false;
+        _failedThemes.remove(dark);
       });
     } catch (_) {
-      if (mounted && widget.dark == dark) setState(() => _tilesFailed = true);
+      if (mounted) setState(() => _failedThemes.add(dark));
     } finally {
       _styleLoads.remove(dark);
       if (mounted) setState(() {});
     }
   }
 
-  void _mapWarning(String message) {
+  void _mapWarning(bool dark, int epoch, String message) {
     if (!message.toLowerCase().contains('tile') ||
         !message.toLowerCase().contains('failed')) {
       return;
     }
-    if (mounted && !_tilesFailed) {
+    if (mounted && !_failedThemes.contains(dark)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && !_tilesFailed) setState(() => _tilesFailed = true);
+        if (mounted &&
+            (_tileEpoch[dark] ?? 0) == epoch &&
+            !_failedThemes.contains(dark)) {
+          setState(() => _failedThemes.add(dark));
+        }
       });
     }
+  }
+
+  void _retryMap() {
+    final dark = widget.dark;
+    setState(() {
+      _failedThemes.remove(dark);
+      _tileEpoch[dark] = (_tileEpoch[dark] ?? 0) + 1;
+    });
+    if (!_styles.containsKey(dark)) _loadStyle(dark);
   }
 
   void _attribution() {
@@ -170,7 +186,6 @@ class _RadarMapState extends State<RadarMap> {
       _map.move(widget.center!, _zoomFor(widget.radius));
     }
     if (old.dark != widget.dark) {
-      _tilesFailed = false;
       _loadStyle(widget.dark);
     }
   }
@@ -195,6 +210,7 @@ class _RadarMapState extends State<RadarMap> {
     final center = widget.center ?? const LatLng(-14, -52);
     final pins = widget.items.where((x) => x.point != null).toList();
     final dark = widget.dark;
+    final tileEpoch = _tileEpoch[dark] ?? 0;
     return LayoutBuilder(
       builder: (context, box) {
         _viewport = Size(box.maxWidth, box.maxHeight);
@@ -237,7 +253,7 @@ class _RadarMapState extends State<RadarMap> {
                   children: [
                     if (_styles[dark] case final style?)
                       vt.VectorTileLayer(
-                        key: ValueKey(dark),
+                        key: ValueKey((dark, tileEpoch)),
                         theme: _themes[dark]!,
                         tileProviders: style.providers,
                         rasterSources: style.rasterSources,
@@ -245,7 +261,10 @@ class _RadarMapState extends State<RadarMap> {
                         glyphs: style.glyphs,
                         concurrency: 3,
                         diskCacheMaximumSizeInBytes: 40 * 1024 * 1024,
-                        logger: vt.Logger.custom(onWarn: _mapWarning),
+                        logger: vt.Logger.custom(
+                          onWarn: (message) =>
+                              _mapWarning(dark, tileEpoch, message),
+                        ),
                       ),
                     if (widget.center != null)
                       CircleLayer(
@@ -433,11 +452,24 @@ class _RadarMapState extends State<RadarMap> {
                   child: Material(
                     color: Colors.white,
                     borderRadius: BorderRadius.circular(10),
-                    child: const Padding(
-                      padding: EdgeInsets.all(8),
-                      child: Text(
-                        'Mapa parcialmente indisponível. A lista continua acessível.',
-                        style: TextStyle(fontSize: 11),
+                    child: Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Mapa indisponível. A lista continua acessível.',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                          ),
+                          TextButton(
+                            onPressed: _retryMap,
+                            child: const Text(
+                              'Tentar novamente',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ),

@@ -9,6 +9,7 @@ import 'src/crm/api.dart';
 import 'src/radar/api.dart';
 import 'src/inbox/api.dart';
 import 'src/connections/api.dart';
+import 'src/clients/api.dart';
 import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
 
@@ -34,6 +35,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.radar,
     this.inbox,
     this.connections,
+    this.clients,
     this.desktopMenuStore = const SecureDesktopMenuStore(),
   });
   final LeadBackend backend;
@@ -43,6 +45,7 @@ class LeadCaptureApp extends StatelessWidget {
   final RadarBackend? radar;
   final InboxBackend? inbox;
   final ConnectionsBackend? connections;
+  final ClientsBackend? clients;
   final DesktopMenuStore desktopMenuStore;
   @override
   Widget build(BuildContext context) => DesktopMenuHost(
@@ -74,6 +77,7 @@ class LeadCaptureApp extends StatelessWidget {
                 '/busca',
                 '/mensagens',
                 '/whatsapp',
+                '/clientes',
               ].contains(ModalRoute.of(c)?.settings.arguments)
               ? ModalRoute.of(c)!.settings.arguments as String
               : '/assistente',
@@ -98,6 +102,16 @@ class LeadCaptureApp extends StatelessWidget {
             verified: args is Session ? args : null,
           );
         },
+        '/clientes': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            clients: clients ?? HttpClientsBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
         '/mensagens': (c) {
           final args = ModalRoute.of(c)?.settings.arguments;
           return WorkspaceEntry(
@@ -105,7 +119,12 @@ class LeadCaptureApp extends StatelessWidget {
             store: store,
             backend: workspace,
             inbox: inbox ?? HttpInboxBackend(),
-            verified: args is Session ? args : null,
+            inboxLaunch: args is InboxLaunch ? args : null,
+            verified: args is InboxLaunch
+                ? args.session
+                : args is Session
+                ? args
+                : null,
           );
         },
         '/whatsapp': (c) {

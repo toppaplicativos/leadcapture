@@ -9,6 +9,8 @@ import '../inbox/api.dart';
 import '../inbox/page.dart';
 import '../connections/api.dart';
 import '../connections/page.dart';
+import '../clients/api.dart';
+import '../clients/page.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -28,6 +30,8 @@ class WorkspaceEntry extends StatefulWidget {
     this.radar,
     this.inbox,
     this.connections,
+    this.clients,
+    this.inboxLaunch,
   });
   final LeadBackend auth;
   final SessionStore store;
@@ -37,6 +41,8 @@ class WorkspaceEntry extends StatefulWidget {
   final RadarBackend? radar;
   final InboxBackend? inbox;
   final ConnectionsBackend? connections;
+  final ClientsBackend? clients;
+  final InboxLaunch? inboxLaunch;
   @override
   State<WorkspaceEntry> createState() => _WorkspaceEntryState();
 }
@@ -94,7 +100,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.connections != null
+    arguments: widget.clients != null
+        ? '/clientes'
+        : widget.connections != null
         ? '/whatsapp'
         : widget.inbox != null
         ? '/mensagens'
@@ -122,6 +130,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.clients != null) {
+        return ClientsPage(
+          session: _session!,
+          workspace: widget.backend,
+          backend: widget.clients!,
+          onLogout: _logout,
+        );
+      }
       if (widget.connections != null) {
         return ConnectionsPage(
           session: _session!,
@@ -135,6 +151,7 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
           session: _session!,
           workspace: widget.backend,
           backend: widget.inbox!,
+          launch: widget.inboxLaunch,
           onLogout: _logout,
         );
       }
@@ -304,7 +321,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
         state.access?.allows(allowed.first.module) == false) {
       return;
     }
-    if (['/leads', '/busca', '/mensagens', '/whatsapp'].contains(safe) &&
+    if ([
+          '/leads',
+          '/busca',
+          '/mensagens',
+          '/whatsapp',
+          '/clientes',
+        ].contains(safe) &&
         state.access?.brandActive == true &&
         state.access?.maintenance == false &&
         !state.busy &&

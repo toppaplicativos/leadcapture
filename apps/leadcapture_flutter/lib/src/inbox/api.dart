@@ -18,6 +18,12 @@ DateTime? inboxDate(dynamic value) {
   return DateTime.tryParse(str(value))?.toLocal();
 }
 
+class InboxLaunch {
+  const InboxLaunch(this.session, this.brand, this.id, this.phone);
+  final Session session;
+  final String brand, id, phone;
+}
+
 class InboxThread {
   InboxThread(this.raw);
   final JsonMap raw;

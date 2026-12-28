@@ -46,12 +46,14 @@ class InboxPage extends StatefulWidget {
     required this.workspace,
     required this.backend,
     required this.onLogout,
+    this.launch,
     this.markers = const SecureReplyMarkerStore(),
   });
   final Session session;
   final WorkspaceBackend workspace;
   final InboxBackend backend;
   final ReplyMarkerStore markers;
+  final InboxLaunch? launch;
   final Future<void> Function() onLogout;
   @override
   State<InboxPage> createState() => _InboxPageState();
@@ -74,7 +76,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       widget.backend,
       widget.markers,
     )..addListener(_changed);
-    state.initialize();
+    _initialize();
     poll = Timer.periodic(const Duration(seconds: 15), (_) {
       if (foreground &&
           state.ready &&
@@ -88,6 +90,44 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
         state.refresh(quiet: true);
       }
     });
+  }
+
+  Future<void> _initialize() async {
+    await state.initialize();
+    final launch = widget.launch;
+    if (!mounted || launch == null) return;
+    if (!state.ready || state.brand?.id != launch.brand) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'A conversa pertence a outra organização ou está indisponível.',
+          ),
+        ),
+      );
+      return;
+    }
+    state.search = launch.phone;
+    search.text = launch.phone;
+    await state.load();
+    if (!mounted || state.brand?.id != launch.brand) return;
+    final target = state.threads
+        .where(
+          (t) =>
+              t.id == launch.id &&
+              !t.group &&
+              t.phone.replaceAll(RegExp(r'\D'), '') == launch.phone &&
+              str(t.raw['remote_jid']) == '${launch.phone}@s.whatsapp.net',
+        )
+        .firstOrNull;
+    if (target != null) {
+      await state.select(target);
+    } else if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Conversa não localizada nesta organização.'),
+        ),
+      );
+    }
   }
 
   void _changed() {

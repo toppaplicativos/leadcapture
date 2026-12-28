@@ -1,0 +1,38 @@
+const version = new URL(self.location.href).searchParams.get('v') || 'dev';
+const cacheName = 'leadcapture-entry-shell-' + version;
+const scope = new URL(self.registration.scope);
+const shell = new URL('index.html', scope).href;
+const core = ['index.html', 'main.dart.js', 'flutter_bootstrap.js', 'manifest.json', 'favicon.png'].map(p => new URL(p, scope).href);
+self.addEventListener('install', event => {
+  event.waitUntil(caches.open(cacheName).then(cache => cache.addAll(core)));
+});
+self.addEventListener('activate', event => {
+  event.waitUntil((async () => {
+    await Promise.all((await caches.keys()).filter(name => name.startsWith('leadcapture-entry-shell-') && name !== cacheName).map(name => caches.delete(name)));
+    await self.clients.claim();
+  })());
+});
+const entryRoutes = new Set(['', 'inicio', 'login', 'planos']);
+const staticFiles = new Set(['index.html','main.dart.js','flutter_bootstrap.js','flutter.js','manifest.json','favicon.png','version.json']);
+self.addEventListener('fetch', event => {
+  const request = event.request;
+  if (request.method !== 'GET' || request.headers.has('Authorization')) return;
+  const url = new URL(request.url);
+  if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname) || url.search) return;
+  const path = url.pathname.slice(scope.pathname.length).replace(/\/$/, '');
+  if (request.mode === 'navigate' && entryRoutes.has(path)) {
+    event.respondWith(fetch(request).catch(async () => (await (await caches.open(cacheName)).match(shell)) || Response.error()));
+    return;
+  }
+  if (!staticFiles.has(path) && !/^(assets|canvaskit|icons)\//.test(path)) return;
+  event.respondWith((async () => {
+    const cache = await caches.open(cacheName);
+    try {
+      const response = await fetch(request);
+      if (response.ok && response.type === 'basic') await cache.put(request, response.clone());
+      return response;
+    } catch (_) {
+      return (await cache.match(request)) || Response.error();
+    }
+  })());
+});

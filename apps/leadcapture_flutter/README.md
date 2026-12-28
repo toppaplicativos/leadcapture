@@ -1,0 +1,20 @@
+# LeadCapture — Flutter | rodada 01
+Cliente independente em `apps/leadcapture_flutter`. O frontend React e servidor Express permanecem intactos. Não migrar nem substituir páginas públicas de lojas em produção nesta rodagem.
+
+## Executar e validar
+Flutter 3.35.7 / Dart 3.9.2 (lockfile versionado). 
+```sh
+flutter pub get
+flutter analyze
+flutter test
+flutter build web --release --no-web-resources-cdn
+```
+O build JS é o primeiro alvo; WebAssembly ainda não está homologado devido à dependência de armazenamento da sessão. O endpoint padrão é `https://app.leadcapture.online`; somente para QA isolada, use `--dart-define=LEADCAPTURE_API_ORIGIN=https://<origem-de-teste>`. Nunca passe credenciais no build. A rota de organização usa os mesmos contratos `GET /api/public/plans`, `POST /api/auth/login`, `GET /api/auth/me`. Login valida a sessão antes de persistir e não trata erro de rede como autorização. Dados fictícios aparecem somente nos testes. Acesso aos demais ambientes e fluxo de ativação web continuam no sistema existente, via links; nenhum pagamento/teste de cobrança real.
+
+## Design, layout e PWA
+- Tokens de marca do DESIGN.md, Inter licenciada OFL, identidade e fotografias oficiais já existentes. Sem bibliotecas de UI antigas ou dados duplicados. Arte de radar ilustrativa, não mostra leads reais.
+- 390 × 844 celular, 820 × 1180 tablet e 1440 × 900 PC: header responsivo, hero empilhado ou dividido, login sem painel de mídia no celular, banner no tablet e duas colunas no PC. Capturas e testes por rodada.
+- Web: manifest instalado, ícones oficiais, caminhos públicos /inicio, /login e /planos, CanvasKit local, worker versionado apenas para shell estático. API, autorização e rotas de lojas não entram no cache. Servidor deve entregar index.html **só nas rotas Flutter autorizadas**, com cache de deploy apropriado e HTTPS. Não substituir o worker atual do site antigo nem interceptar URLs de lojas/clientes.
+- Próxima rodada de PWA de lojas: manter links canônicos e SEO por marca/slug com metadados renderizados no servidor, navegação/deep links, instalação, tema e ícones dinâmicos de cada loja, catálogo/pedido, comportamento offline explícito e medição em rede móvel. Preservar a capa pública indexável e o backend antes de migrar cada rota. Sem alegar equivalência SEO apenas porque a tela Flutter abre.
+- Android/iOS e desktop têm scaffolds, ícones e identidade provisória; builds assinados/dispositivos físicos e requisitos de cobrança de lojas ainda pendentes. Não enviar versões às lojas sem homologação, política de pagamento, privacidade/remoção e identidade de pacote confirmadas. A ativação de planos paga abre exclusivamente o fluxo web existente; no nativo, CTA leva ao login até decisão de billing.
+- Próxima página interna: Assistente (`/assistente`) com navegação real, sessão e contrato já existentes. A tela pós-login desta rodada confirma sessão e permite retornar ao sistema web, não simula painel.

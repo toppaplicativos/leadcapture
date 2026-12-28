@@ -489,7 +489,7 @@ void main() {
           find.byKey(const Key('edit-name')),
           'Café Aurora QA',
         );
-        await tester.tap(find.text('Salvar alterações'));
+        await tester.tap(find.text('Salvar'));
         await tester.pumpAndSettle();
         expect(api.data['1']!['name'], 'Café Aurora QA');
         expect(find.text('Ficha do contato'), findsOneWidget);

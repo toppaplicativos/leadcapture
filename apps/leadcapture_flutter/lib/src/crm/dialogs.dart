@@ -329,13 +329,80 @@ class _EditDialogState extends State<_EditDialog> {
     }
   }
 
+  Widget _field(String key) => TextFormField(
+    key: Key('edit-$key'),
+    controller: ctrls[key],
+    enabled: !busy,
+    decoration: InputDecoration(
+      labelText: fields[key],
+      counterText: key == 'state' ? '' : null,
+    ),
+    maxLines: key == 'notes' ? 3 : 1,
+    maxLength: key == 'state' ? 2 : null,
+    keyboardType: key.contains('phone')
+        ? TextInputType.phone
+        : key == 'email'
+        ? TextInputType.emailAddress
+        : TextInputType.text,
+    validator: (v) {
+      if (key == 'name' && (v ?? '').trim().isEmpty) return 'Informe o nome';
+      if (key == 'email' &&
+          (v ?? '').trim().isNotEmpty &&
+          !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(v!.trim())) {
+        return 'E-mail inválido';
+      }
+      if (key == 'state' &&
+          (v ?? '').trim().isNotEmpty &&
+          !RegExp(r'^[A-Za-z]{2}$').hasMatch(v!.trim())) {
+        return 'Use duas letras';
+      }
+      return null;
+    },
+  );
+
+  Widget _formSection(
+    String title,
+    List<String> keys,
+    double width,
+    bool wide,
+  ) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        title,
+        style: const TextStyle(
+          fontSize: 13,
+          fontWeight: FontWeight.w700,
+          color: emerald,
+        ),
+      ),
+      const SizedBox(height: 10),
+      Wrap(
+        spacing: 12,
+        runSpacing: 12,
+        children: [
+          for (final key in keys)
+            SizedBox(
+              width: !wide || ['address', 'tags', 'notes'].contains(key)
+                  ? width
+                  : (width - 12) / 2,
+              child: _field(key),
+            ),
+        ],
+      ),
+      const SizedBox(height: 20),
+    ],
+  );
+
   @override
   Widget build(BuildContext c) => PopScope(
     canPop: !busy,
     child: Dialog(
+      backgroundColor: Colors.white,
+      surfaceTintColor: Colors.transparent,
       insetPadding: const EdgeInsets.all(16),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: 620, maxHeight: 740),
+        constraints: const BoxConstraints(maxWidth: 760, maxHeight: 790),
         child: Padding(
           padding: const EdgeInsets.fromLTRB(20, 17, 20, 16),
           child: Column(
@@ -367,63 +434,64 @@ class _EditDialogState extends State<_EditDialog> {
               Expanded(
                 child: Form(
                   key: form,
-                  child: ListView(
-                    children: [
-                      DropdownButtonFormField<String>(
-                        initialValue: status,
-                        isExpanded: true,
-                        decoration: const InputDecoration(labelText: 'Status'),
-                        items: [
-                          for (final s in {
-                            ...leadStatuses,
-                            if (!leadStatuses.containsKey(status))
-                              status: status,
-                          }.entries)
-                            DropdownMenuItem(
-                              value: s.key,
-                              child: Text(s.value),
+                  child: LayoutBuilder(
+                    builder: (c, bounds) {
+                      final width = bounds.maxWidth, wide = width >= 540;
+                      return SingleChildScrollView(
+                        padding: const EdgeInsets.fromLTRB(2, 6, 2, 0),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            DropdownButtonFormField<String>(
+                              initialValue: status,
+                              isExpanded: true,
+                              decoration: const InputDecoration(
+                                labelText: 'Status',
+                              ),
+                              items: [
+                                for (final s in {
+                                  ...leadStatuses,
+                                  if (!leadStatuses.containsKey(status))
+                                    status: status,
+                                }.entries)
+                                  DropdownMenuItem(
+                                    value: s.key,
+                                    child: Text(s.value),
+                                  ),
+                              ],
+                              onChanged: busy || failed
+                                  ? null
+                                  : (v) => setState(() => status = v!),
                             ),
-                        ],
-                        onChanged: busy || failed
-                            ? null
-                            : (v) => setState(() => status = v!),
-                      ),
-                      const SizedBox(height: 12),
-                      for (final e in fields.entries) ...[
-                        TextFormField(
-                          key: Key('edit-${e.key}'),
-                          controller: ctrls[e.key],
-                          enabled: !busy,
-                          decoration: InputDecoration(labelText: e.value),
-                          maxLines: e.key == 'notes' ? 4 : 1,
-                          maxLength: e.key == 'state' ? 2 : null,
-                          keyboardType: e.key.contains('phone')
-                              ? TextInputType.phone
-                              : e.key == 'email'
-                              ? TextInputType.emailAddress
-                              : TextInputType.text,
-                          validator: (v) {
-                            if (e.key == 'name' && (v ?? '').trim().isEmpty) {
-                              return 'Informe o nome';
-                            }
-                            if (e.key == 'email' &&
-                                (v ?? '').trim().isNotEmpty &&
-                                !RegExp(
-                                  r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
-                                ).hasMatch(v!.trim())) {
-                              return 'E-mail inválido';
-                            }
-                            if (e.key == 'state' &&
-                                (v ?? '').trim().isNotEmpty &&
-                                !RegExp(r'^[A-Za-z]{2}$').hasMatch(v!.trim())) {
-                              return 'Use duas letras';
-                            }
-                            return null;
-                          },
+                            const SizedBox(height: 20),
+                            _formSection(
+                              'Identificação',
+                              ['name', 'trade_name', 'category', 'subcategory'],
+                              width - 4,
+                              wide,
+                            ),
+                            _formSection(
+                              'Contato',
+                              ['phone', 'phone_secondary', 'email', 'website'],
+                              width - 4,
+                              wide,
+                            ),
+                            _formSection(
+                              'Localização',
+                              ['address', 'city', 'state', 'zip_code'],
+                              width - 4,
+                              wide,
+                            ),
+                            _formSection(
+                              'Acompanhamento',
+                              ['tags', 'notes'],
+                              width - 4,
+                              wide,
+                            ),
+                          ],
                         ),
-                        const SizedBox(height: 11),
-                      ],
-                    ],
+                      );
+                    },
                   ),
                 ),
               ),
@@ -440,7 +508,7 @@ class _EditDialogState extends State<_EditDialog> {
                   Expanded(
                     child: FilledButton(
                       onPressed: busy || failed ? null : _save,
-                      child: Text(busy ? 'Salvando…' : 'Salvar alterações'),
+                      child: Text(busy ? 'Salvando…' : 'Salvar'),
                     ),
                   ),
                 ],

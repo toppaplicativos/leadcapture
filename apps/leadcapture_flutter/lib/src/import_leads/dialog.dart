@@ -81,6 +81,9 @@ class _SmartImportDialogState extends State<SmartImportDialog> {
       final discard = await showDialog<bool>(
         context: context,
         builder: (c) => AlertDialog(
+          constraints: const BoxConstraints(maxWidth: 480),
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
           title: const Text('Descartar a revisão?'),
           content: const Text(
             'Os contatos revisados ainda não foram importados.',
@@ -118,6 +121,9 @@ class _SmartImportDialogState extends State<SmartImportDialog> {
     final yes = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
+        constraints: const BoxConstraints(maxWidth: 480),
+        backgroundColor: Colors.white,
+        surfaceTintColor: Colors.transparent,
         title: Text('Importar ${state.expected} contatos?'),
         content: Text(
           'Destino: ${widget.brand.name}. Os contatos serão adicionados ao CRM. ${state.skipDuplicates ? 'Duplicados serão reavaliados antes de salvar.' : 'Você escolheu incluir duplicados.'} Nenhuma mensagem será enviada.',

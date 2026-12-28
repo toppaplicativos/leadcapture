@@ -48,6 +48,7 @@ class CrmController extends ChangeNotifier {
       !detailLoading &&
       !metricsLoading &&
       !expired;
+  bool get canImport => canWrite && access?.modules['lead_import'] == true;
   bool get canValidate => canWrite && access?.modules['whatsapp'] == true;
   void _emit() {
     if (!_disposed) notifyListeners();

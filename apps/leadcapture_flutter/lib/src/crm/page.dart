@@ -4,6 +4,9 @@ import 'package:flutter/services.dart';
 import '../backend.dart';
 import '../design.dart';
 import '../landing.dart';
+import '../import_leads/api.dart';
+import '../import_leads/dialog.dart';
+import '../import_leads/picker.dart';
 import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
@@ -19,11 +22,15 @@ class CrmPage extends StatefulWidget {
     required this.workspace,
     required this.backend,
     required this.onLogout,
+    this.importBackend,
+    this.importPicker,
   });
   final Session session;
   final WorkspaceBackend workspace;
   final CrmBackend backend;
   final Future<void> Function() onLogout;
+  final SmartImportBackend? importBackend;
+  final ImportFilePicker? importPicker;
   @override
   State<CrmPage> createState() => _CrmPageState();
 }
@@ -269,10 +276,23 @@ class _CrmPageState extends State<CrmPage> {
     );
   }
 
+  Future<void> _import() async {
+    if (!state.canImport || state.brand == null) return;
+    final refresh = await showSmartImport(
+      context,
+      session: widget.session,
+      brand: state.brand!,
+      workspace: widget.workspace,
+      backend: widget.importBackend,
+      picker: widget.importPicker,
+    );
+    if (refresh && mounted) await state.refresh();
+  }
+
   Future<void> _legacy() async {
     if (await _confirm(
           'Abrir ferramentas atuais?',
-          'Importação inteligente, validação de toda a base e preparo de mensagens continuam no sistema web nesta rodada.',
+          'Validação de toda a base e preparo de mensagens continuam no sistema web nesta rodada.',
           label: 'Abrir web',
         ) &&
         mounted) {
@@ -548,21 +568,27 @@ class _CrmPageState extends State<CrmPage> {
                                 ],
                               ),
                             ),
-                            if (!compact)
-                              OutlinedButton.icon(
-                                onPressed: _legacy,
-                                icon: const Icon(
-                                  Icons.auto_awesome_outlined,
-                                  size: 18,
+                            FilledButton.icon(
+                              key: const Key('open-smart-import'),
+                              onPressed: state.canImport ? _import : null,
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(48, 44),
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: compact ? 12 : 18,
                                 ),
-                                label: const Text('Importação e WhatsApp'),
-                              )
-                            else
-                              IconButton.outlined(
-                                tooltip: 'Importação e WhatsApp',
-                                onPressed: _legacy,
-                                icon: const Icon(Icons.auto_awesome_outlined),
                               ),
+                              icon: const Icon(
+                                Icons.auto_awesome_outlined,
+                                size: 18,
+                              ),
+                              label: const Text('Importar'),
+                            ),
+                            const SizedBox(width: 7),
+                            IconButton.outlined(
+                              tooltip: 'Outras ferramentas',
+                              onPressed: _legacy,
+                              icon: const Icon(Icons.more_horiz),
+                            ),
                           ],
                         ),
                         const SizedBox(height: 18),

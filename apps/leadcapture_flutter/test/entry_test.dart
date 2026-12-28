@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:leadcapture_flutter/main.dart';
 import 'package:leadcapture_flutter/src/backend.dart';
+import 'workspace_fixture.dart';
 
 class MemoryStore implements SessionStore {
   String? value;
@@ -134,7 +135,9 @@ void main() {
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
       final api = FakeBackend(), store = MemoryStore();
-      await tester.pumpWidget(LeadCaptureApp(backend: api, store: store));
+      await tester.pumpWidget(
+        LeadCaptureApp(backend: api, store: store, workspace: FakeWorkspace()),
+      );
       await tester.pumpAndSettle();
       expect(
         find.text('O mundo inteiro pode ser sua próxima fonte de clientes.'),
@@ -179,6 +182,12 @@ void main() {
       expect(store.value, 'fixture-token');
       expect(find.text('Olá, Organização QA'), findsOneWidget);
       expect(tester.takeException(), isNull);
+      if (size.width >= 1160) {
+        await tester.tap(find.text('Conta'));
+      } else {
+        await tester.tap(find.byTooltip('Conta').first);
+      }
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Sair'));
       await tester.pumpAndSettle();
       expect(store.value, isNull);
@@ -190,7 +199,9 @@ void main() {
   ) async {
     final api = FakeBackend()..fail = true;
     final store = MemoryStore();
-    await tester.pumpWidget(LeadCaptureApp(backend: api, store: store));
+    await tester.pumpWidget(
+      LeadCaptureApp(backend: api, store: store, workspace: FakeWorkspace()),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Entrar').first);
     await tester.pumpAndSettle();
@@ -208,7 +219,9 @@ void main() {
   testWidgets('saved session is checked before entering', (tester) async {
     final api = FakeBackend();
     final store = MemoryStore()..value = 'fixture-token';
-    await tester.pumpWidget(LeadCaptureApp(backend: api, store: store));
+    await tester.pumpWidget(
+      LeadCaptureApp(backend: api, store: store, workspace: FakeWorkspace()),
+    );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Entrar').first);
     await tester.pumpAndSettle();
@@ -223,7 +236,11 @@ void main() {
     addTearDown(tester.view.resetViewInsets);
     final backend = FakeBackend();
     await tester.pumpWidget(
-      LeadCaptureApp(backend: backend, store: MemoryStore()),
+      LeadCaptureApp(
+        backend: backend,
+        store: MemoryStore(),
+        workspace: FakeWorkspace(),
+      ),
     );
     await tester.pumpAndSettle();
     await tester.tap(find.text('Entrar').first);

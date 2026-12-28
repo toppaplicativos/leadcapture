@@ -4,6 +4,8 @@ import 'src/backend.dart';
 import 'src/design.dart';
 import 'src/landing.dart';
 import 'src/login.dart';
+import 'src/workspace/api.dart';
+import 'src/workspace/page.dart';
 
 void main() {
   usePathUrlStrategy();
@@ -11,14 +13,21 @@ void main() {
     LeadCaptureApp(
       backend: HttpLeadBackend(),
       store: const SecureSessionStore(),
+      workspace: HttpWorkspaceBackend(),
     ),
   );
 }
 
 class LeadCaptureApp extends StatelessWidget {
-  const LeadCaptureApp({super.key, required this.backend, required this.store});
+  const LeadCaptureApp({
+    super.key,
+    required this.backend,
+    required this.store,
+    required this.workspace,
+  });
   final LeadBackend backend;
   final SessionStore store;
+  final WorkspaceBackend workspace;
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: 'LeadCapture',
@@ -39,6 +48,15 @@ class LeadCaptureApp extends StatelessWidget {
         onLogin: () => Navigator.pushNamed(c, '/login'),
       ),
       '/login': (c) => LoginPage(backend: backend, store: store),
+      '/assistente': (c) {
+        final args = ModalRoute.of(c)?.settings.arguments;
+        return WorkspaceEntry(
+          auth: backend,
+          store: store,
+          backend: workspace,
+          verified: args is Session ? args : null,
+        );
+      },
     },
   );
 }

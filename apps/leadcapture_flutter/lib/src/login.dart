@@ -18,7 +18,6 @@ class _LoginPageState extends State<LoginPage> {
       _form = GlobalKey<FormState>();
   bool _show = false, _busy = false, _checking = true;
   String? _error, _retained;
-  Session? _session;
   @override
   void initState() {
     super.initState();
@@ -43,7 +42,7 @@ class _LoginPageState extends State<LoginPage> {
       if (token != null && token.isNotEmpty) {
         _retained = token;
         final s = await widget.backend.verify(token);
-        if (mounted) setState(() => _session = s);
+        if (mounted) _enter(s);
       }
     } on ApiFailure catch (e) {
       if (e.invalidSession) {
@@ -82,10 +81,8 @@ class _LoginPageState extends State<LoginPage> {
       if (!mounted) return;
       TextInput.finishAutofillContext(shouldSave: true);
       _password.clear();
-      setState(() {
-        _session = session;
-        _retained = null;
-      });
+      _retained = null;
+      _enter(session);
     } on ApiFailure catch (e) {
       if (mounted) setState(() => _error = e.message);
     } catch (_) {
@@ -100,28 +97,11 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
-  Future<void> _logout() async {
-    try {
-      await widget.store.clear();
-      if (mounted) {
-        setState(() {
-          _session = null;
-          _retained = null;
-          _error = null;
-        });
-      }
-    } catch (_) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Não foi possível remover a sessão local. Tente novamente.',
-            ),
-          ),
-        );
-      }
-    }
-  }
+  void _enter(Session session) => Navigator.of(context).pushNamedAndRemoveUntil(
+    '/assistente',
+    (route) => false,
+    arguments: session,
+  );
 
   void _openPlans() => Navigator.of(
     context,
@@ -373,9 +353,6 @@ class _LoginPageState extends State<LoginPage> {
     final width = MediaQuery.sizeOf(context).width;
     final desktop = width >= 1000;
     final mobile = width < 600;
-    if (_session != null) {
-      return _SessionPage(session: _session!, onLogout: _logout);
-    }
     return Scaffold(
       backgroundColor: Colors.white,
       body: SafeArea(
@@ -666,71 +643,6 @@ class _AccessPicker extends StatelessWidget {
               onTap: () => Navigator.pop(context, item.$4),
             ),
         ],
-      ),
-    ),
-  );
-}
-
-class _SessionPage extends StatelessWidget {
-  const _SessionPage({required this.session, required this.onLogout});
-  final Session session;
-  final Future<void> Function() onLogout;
-  @override
-  Widget build(BuildContext context) => Scaffold(
-    backgroundColor: canvas,
-    appBar: AppBar(
-      title: const Wordmark(),
-      actions: [TextButton(onPressed: onLogout, child: const Text('Sair'))],
-    ),
-    body: Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: Card(
-            color: Colors.white,
-            elevation: 0,
-            child: Padding(
-              padding: const EdgeInsets.all(28),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Icon(
-                    Icons.verified_user_outlined,
-                    size: 44,
-                    color: emerald,
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    'Olá, ${session.name}',
-                    style: const TextStyle(
-                      fontSize: 30,
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'Sua conta foi validada pelo LeadCapture. A experiência interna do Assistente é a próxima etapa da migração.',
-                    style: TextStyle(color: muted, height: 1.5),
-                  ),
-                  const SizedBox(height: 24),
-                  SizedBox(
-                    width: double.infinity,
-                    child: FilledButton(
-                      onPressed: () => openExisting(context, '/assistente'),
-                      child: const Text('Abrir sistema atual'),
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  const Text(
-                    'O sistema web pode solicitar nova autenticação. Nenhum token será enviado através de links.',
-                    style: TextStyle(color: muted, fontSize: 12),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
       ),
     ),
   );

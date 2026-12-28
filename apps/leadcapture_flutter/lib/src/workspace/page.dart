@@ -7,6 +7,8 @@ import '../radar/api.dart';
 import '../radar/page.dart';
 import '../inbox/api.dart';
 import '../inbox/page.dart';
+import '../connections/api.dart';
+import '../connections/page.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -25,6 +27,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.crm,
     this.radar,
     this.inbox,
+    this.connections,
   });
   final LeadBackend auth;
   final SessionStore store;
@@ -33,6 +36,7 @@ class WorkspaceEntry extends StatefulWidget {
   final CrmBackend? crm;
   final RadarBackend? radar;
   final InboxBackend? inbox;
+  final ConnectionsBackend? connections;
   @override
   State<WorkspaceEntry> createState() => _WorkspaceEntryState();
 }
@@ -90,7 +94,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.inbox != null
+    arguments: widget.connections != null
+        ? '/whatsapp'
+        : widget.inbox != null
         ? '/mensagens'
         : widget.radar != null
         ? '/busca'
@@ -116,6 +122,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.connections != null) {
+        return ConnectionsPage(
+          session: _session!,
+          workspace: widget.backend,
+          backend: widget.connections!,
+          onLogout: _logout,
+        );
+      }
       if (widget.inbox != null) {
         return InboxPage(
           session: _session!,
@@ -290,7 +304,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
         state.access?.allows(allowed.first.module) == false) {
       return;
     }
-    if (['/leads', '/busca', '/mensagens'].contains(safe) &&
+    if (['/leads', '/busca', '/mensagens', '/whatsapp'].contains(safe) &&
         state.access?.brandActive == true &&
         state.access?.maintenance == false &&
         !state.busy &&
@@ -1482,7 +1496,7 @@ class _ToolPanel extends StatelessWidget {
                   leading: Icon(tool.icon, color: emerald, size: 19),
                   title: Text(tool.label, style: const TextStyle(fontSize: 13)),
                   trailing: Icon(
-                    ['/leads', '/busca', '/mensagens'].contains(tool.path)
+                    isNativeWorkspacePath(tool.path)
                         ? Icons.chevron_right
                         : tool.skill != null
                         ? Icons.chat_bubble_outline

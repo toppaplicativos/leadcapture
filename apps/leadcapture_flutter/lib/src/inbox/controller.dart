@@ -3,13 +3,24 @@ import 'package:flutter/foundation.dart';
 import '../backend.dart';
 import '../workspace/api.dart';
 import 'api.dart';
+import 'media.dart';
 
 class InboxController extends ChangeNotifier {
-  InboxController(this.session, this.workspace, this.api, this.markers);
+  InboxController(
+    this.session,
+    this.workspace,
+    this.api,
+    this.markers, {
+    NativeMediaBackend? media,
+  }) : media = media ?? HttpNativeMediaBackend();
   final Session session;
   final WorkspaceBackend workspace;
   final InboxBackend api;
   final ReplyMarkerStore markers;
+  final NativeMediaBackend media;
+  // The text composer draft is unrelated to an attachment's separate caption.
+  // Keep this operation set until terminal receipt; drafts themselves are session-local.
+  final _attachmentOps = <String>{};
   List<BrandChoice> brands = [];
   BrandChoice? brand;
   WorkspaceAccess? access;
@@ -247,11 +258,15 @@ class InboxController extends ChangeNotifier {
             if (!valid()) return;
             if (found != null) {
               lastReceipt = found;
-              if (found.state == 'confirmed') drafts.remove(draftKey);
+              if (found.state == 'confirmed' &&
+                  !_attachmentOps.contains(found.id)) {
+                drafts.remove(draftKey);
+              }
               if (!found.unresolved) {
                 await markers.clear(key);
                 if (!valid()) return;
                 marker = null;
+                _attachmentOps.remove(found.id);
               } else {
                 pending = found;
               }
@@ -337,7 +352,7 @@ class InboxController extends ChangeNotifier {
         }
         pending = null;
         // Never leave potentially transmitted text ready for accidental resend.
-        drafts.remove(draftKey);
+        if (!_attachmentOps.remove(op)) drafts.remove(draftKey);
       }
     } catch (e) {
       if (_valid(epoch)) _failure(e, history: true);
@@ -352,13 +367,40 @@ class InboxController extends ChangeNotifier {
 
   Future<bool> send(String text) async {
     text = text.trim();
-    if (!canSend || text.isEmpty || text.length > 4096) return false;
+    if (text.isEmpty || text.length > 4096) return false;
+    return _sendOperation((b, id, op) => api.reply(session, b, id, op, text));
+  }
+
+  /// Uses the identical per-thread marker, writing gate and receipt review as
+  /// text. Scope captured at picker time; if switched while choosing the file,
+  /// the former recipient cannot silently become the new destination.
+  Future<bool> sendAttachment(
+    NativeMediaDraft draft, {
+    required String expectedBrand,
+    required String expectedConversation,
+  }) async {
+    if (brand?.id != expectedBrand || selected?.id != expectedConversation) {
+      return false;
+    }
+    return _sendOperation(
+      (b, id, op) => media.send(session, b, id, op, draft),
+      attachment: true,
+    );
+  }
+
+  Future<bool> _sendOperation(
+    Future<ReplyReceipt> Function(String brand, String id, String op)
+    dispatch, {
+    bool attachment = false,
+  }) async {
+    if (!canSend) return false;
     final epoch = _scope, id = selected!.id, b = brand!.id, key = markerKey;
     final rng = Random.secure(),
         op = List.generate(
           16,
           (_) => rng.nextInt(256).toRadixString(16).padLeft(2, '0'),
         ).join();
+    if (attachment) _attachmentOps.add(op);
     writing = true;
     lastReceipt = null;
     changed();
@@ -367,7 +409,7 @@ class InboxController extends ChangeNotifier {
       await markers.write(key, op);
       if (!_valid(epoch) || selected?.id != id) return false;
       marker = op;
-      final r = await api.reply(session, b, id, op, text);
+      final r = await dispatch(b, id, op);
       if (!_valid(epoch) || selected?.id != id) return false;
       lastReceipt = r;
       if (r.unresolved) {
@@ -376,14 +418,17 @@ class InboxController extends ChangeNotifier {
         await markers.clear(key);
         if (!_valid(epoch)) return false;
         marker = null;
+        _attachmentOps.remove(op);
       }
       confirmed = r.state == 'confirmed';
-      if (confirmed) drafts.remove(draftKey);
+      if (confirmed && !attachment) drafts.remove(draftKey);
     } catch (e) {
       if (_valid(epoch)) {
         _failure(e, history: true);
         storageReady = false;
       }
+      // A marker that was written remains authoritative until receipt/review.
+      if (marker != op) _attachmentOps.remove(op);
     } finally {
       if (_valid(epoch)) {
         writing = false;
@@ -394,7 +439,12 @@ class InboxController extends ChangeNotifier {
       await refresh(quiet: true);
       await load(quiet: true);
     }
-    return confirmed;
+    return confirmed ||
+        (attachment &&
+            _valid(epoch) &&
+            selected?.id == id &&
+            lastReceipt?.id == op &&
+            lastReceipt?.state == 'confirmed');
   }
 
   @override

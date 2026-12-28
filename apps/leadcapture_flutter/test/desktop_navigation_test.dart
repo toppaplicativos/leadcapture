@@ -82,6 +82,8 @@ void main() {
       expect(desktopToolAllowed(null, desktopPrimaryTools.first), isFalse);
       expect(isNativeWorkspacePath('/assistente'), isTrue);
       expect(isNativeWorkspacePath('/leads'), isTrue);
+      expect(isNativeWorkspacePath('/mensagens'), isTrue);
+      expect(isNativeWorkspacePath('/whatsapp'), isTrue);
       expect(isNativeWorkspacePath('/dashboard'), isFalse);
       expect(legacyPath('https://external.invalid/leads'), isNull);
     },

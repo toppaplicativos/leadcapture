@@ -8,6 +8,7 @@ import 'src/workspace/api.dart';
 import 'src/crm/api.dart';
 import 'src/radar/api.dart';
 import 'src/inbox/api.dart';
+import 'src/connections/api.dart';
 import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
 
@@ -32,6 +33,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.crm,
     this.radar,
     this.inbox,
+    this.connections,
     this.desktopMenuStore = const SecureDesktopMenuStore(),
   });
   final LeadBackend backend;
@@ -40,6 +42,7 @@ class LeadCaptureApp extends StatelessWidget {
   final CrmBackend? crm;
   final RadarBackend? radar;
   final InboxBackend? inbox;
+  final ConnectionsBackend? connections;
   final DesktopMenuStore desktopMenuStore;
   @override
   Widget build(BuildContext context) => DesktopMenuHost(
@@ -70,6 +73,7 @@ class LeadCaptureApp extends StatelessWidget {
                 '/leads',
                 '/busca',
                 '/mensagens',
+                '/whatsapp',
               ].contains(ModalRoute.of(c)?.settings.arguments)
               ? ModalRoute.of(c)!.settings.arguments as String
               : '/assistente',
@@ -101,6 +105,16 @@ class LeadCaptureApp extends StatelessWidget {
             store: store,
             backend: workspace,
             inbox: inbox ?? HttpInboxBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
+        '/whatsapp': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            connections: connections ?? HttpConnectionsBackend(),
             verified: args is Session ? args : null,
           );
         },

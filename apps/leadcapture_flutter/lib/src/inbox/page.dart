@@ -8,6 +8,8 @@ import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
+import 'media.dart';
+import 'ai_controls.dart';
 
 const _paper = Color(0xfff7f8f4),
     _accent = Color(0xff155e43),
@@ -439,6 +441,14 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             style: TextButton.styleFrom(foregroundColor: ink),
           ),
         ),
+        if (!compact)
+          IconButton(
+            onPressed: state.ready && !state.writing
+                ? () => path('/whatsapp')
+                : null,
+            tooltip: 'Conexões WhatsApp',
+            icon: const Icon(Icons.link_rounded),
+          ),
         IconButton(
           onPressed: state.writing ? null : () => state.initialize(),
           tooltip: 'Atualizar caixa',
@@ -527,28 +537,34 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
           (Icons.people_outline, 'Leads', '/leads'),
           (Icons.radar, 'Radar', '/busca'),
           (Icons.chat_bubble_outline, 'Mensagens', '/mensagens'),
+          (Icons.link_rounded, 'Conexões', '/whatsapp'),
         ])
-          InkWell(
-            onTap: () => path(item.$3),
-            borderRadius: BorderRadius.circular(12),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 9),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(
-                    item.$1,
-                    color: item.$3 == '/mensagens' ? _accent : muted,
-                  ),
-                  Text(
-                    item.$2,
-                    style: TextStyle(
-                      fontSize: 10,
+          Expanded(
+            child: InkWell(
+              onTap: () => path(item.$3),
+              borderRadius: BorderRadius.circular(12),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5, horizontal: 3),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      item.$1,
                       color: item.$3 == '/mensagens' ? _accent : muted,
-                      fontWeight: FontWeight.w600,
                     ),
-                  ),
-                ],
+                    FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(
+                        item.$2,
+                        style: TextStyle(
+                          fontSize: 10,
+                          color: item.$3 == '/mensagens' ? _accent : muted,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -1091,7 +1107,26 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-                    _Bubble(m),
+                    _Bubble(
+                      m,
+                      attachment:
+                          [
+                            'image',
+                            'audio',
+                            'video',
+                            'document',
+                          ].contains(m.type)
+                          ? NativeMediaTile(
+                              key: ValueKey(
+                                '${state.brand!.id}/${t.id}/${m.id}',
+                              ),
+                              session: widget.session,
+                              brand: state.brand!.id,
+                              conversationId: t.id,
+                              message: m,
+                            )
+                          : null,
+                    ),
                   ],
                 );
               },
@@ -1187,123 +1222,139 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       ],
     ),
   );
-  Widget _compose(InboxThread t, bool small) => Container(
-    color: Colors.white,
-    padding: EdgeInsets.fromLTRB(small ? 12 : 18, 10, small ? 12 : 18, 13),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (!state.canSend &&
-            !state.writing &&
-            state.pending == null &&
-            state.marker == null)
-          Padding(
-            padding: const EdgeInsets.only(bottom: 7),
-            child: Text(
-              state.loadingHistory
-                  ? 'Verificando atendimento…'
-                  : !t.connected
-                  ? 'Seção desconectada. Consulte o WhatsApp da organização.'
-                  : t.status == 'closed'
-                  ? 'Conversa encerrada. Reabra para responder.'
-                  : !state.storageReady
-                  ? 'Verifique o histórico e a disponibilidade de armazenamento.'
-                  : !state.eligible
-                  ? 'Resposta disponível somente para conversa individual com mensagem recebida.'
-                  : 'Atualize antes de responder.',
-              style: const TextStyle(color: muted, fontSize: 11),
-            ),
-          ),
-        Row(
-          crossAxisAlignment: CrossAxisAlignment.end,
-          children: [
-            Expanded(
-              child: TextField(
-                key: const Key('inbox-compose'),
-                controller: composer,
-                enabled: state.canSend,
-                maxLines: 4,
-                minLines: 1,
-                maxLength: 4096,
-                buildCounter:
-                    (
-                      _, {
-                      required currentLength,
-                      required isFocused,
-                      maxLength,
-                    }) => null,
-                onChanged: (v) => state.drafts[state.draftKey] = v,
-                decoration: const InputDecoration(
-                  hintText: 'Escreva uma resposta…',
-                  isDense: true,
-                  contentPadding: EdgeInsets.symmetric(
-                    horizontal: 14,
-                    vertical: 14,
-                  ),
-                  filled: true,
-                  fillColor: _paper,
-                ),
-              ),
-            ),
-            const SizedBox(width: 8),
-            SizedBox(
-              width: 48,
-              height: 48,
-              child: FilledButton(
-                onPressed: state.canSend ? send : null,
-                style: FilledButton.styleFrom(
-                  minimumSize: Size.zero,
-                  padding: EdgeInsets.zero,
-                  backgroundColor: _accent,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14),
-                  ),
-                ),
-                child: state.writing
-                    ? const SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: Colors.white,
-                        ),
-                      )
-                    : const Tooltip(
-                        message: 'Revisar e enviar',
-                        child: Icon(Icons.send_rounded, size: 20),
-                      ),
-              ),
-            ),
-          ],
-        ),
-        const SizedBox(height: 7),
-        Row(
-          children: [
-            const Icon(Icons.lock_outline, size: 12, color: muted),
-            const SizedBox(width: 5),
-            const Expanded(
+  Widget _compose(InboxThread t, bool small) {
+    final activeBrand = state.brand!.id;
+    return Container(
+      color: Colors.white,
+      padding: EdgeInsets.fromLTRB(small ? 12 : 18, 10, small ? 12 : 18, 13),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (!state.canSend &&
+              !state.writing &&
+              state.pending == null &&
+              state.marker == null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 7),
               child: Text(
-                'Resposta individual · sem envio automático',
-                style: TextStyle(fontSize: 10, color: muted),
+                state.loadingHistory
+                    ? 'Verificando atendimento…'
+                    : !t.connected
+                    ? 'Seção desconectada. Consulte o WhatsApp da organização.'
+                    : t.status == 'closed'
+                    ? 'Conversa encerrada. Reabra para responder.'
+                    : !state.storageReady
+                    ? 'Verifique o histórico e a disponibilidade de armazenamento.'
+                    : !state.eligible
+                    ? 'Resposta disponível somente para conversa individual com mensagem recebida.'
+                    : 'Atualize antes de responder.',
+                style: const TextStyle(color: muted, fontSize: 11),
               ),
             ),
-            TextButton(
-              onPressed: state.canSend ? () => _quickReplies() : null,
-              style: TextButton.styleFrom(
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: Size.zero,
-                tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              NativeAttachmentButton(
+                key: ValueKey('$activeBrand/${t.id}'),
+                enabled: state.canSend,
+                recipient: t.name,
+                organization: state.brand!.name,
+                onConfirm: (draft) => state.sendAttachment(
+                  draft,
+                  expectedBrand: activeBrand,
+                  expectedConversation: t.id,
+                ),
               ),
-              child: const Text(
-                'Respostas rápidas',
-                style: TextStyle(fontSize: 11, color: _accent),
+              const SizedBox(width: 6),
+              Expanded(
+                child: TextField(
+                  key: const Key('inbox-compose'),
+                  controller: composer,
+                  enabled: state.canSend,
+                  maxLines: 4,
+                  minLines: 1,
+                  maxLength: 4096,
+                  buildCounter:
+                      (
+                        _, {
+                        required currentLength,
+                        required isFocused,
+                        maxLength,
+                      }) => null,
+                  onChanged: (v) => state.drafts[state.draftKey] = v,
+                  decoration: const InputDecoration(
+                    hintText: 'Escreva uma resposta…',
+                    isDense: true,
+                    contentPadding: EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 14,
+                    ),
+                    filled: true,
+                    fillColor: _paper,
+                  ),
+                ),
               ),
-            ),
-          ],
-        ),
-      ],
-    ),
-  );
+              const SizedBox(width: 8),
+              SizedBox(
+                width: 48,
+                height: 48,
+                child: FilledButton(
+                  onPressed: state.canSend ? send : null,
+                  style: FilledButton.styleFrom(
+                    minimumSize: Size.zero,
+                    padding: EdgeInsets.zero,
+                    backgroundColor: _accent,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                  ),
+                  child: state.writing
+                      ? const SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: Colors.white,
+                          ),
+                        )
+                      : const Tooltip(
+                          message: 'Revisar e enviar',
+                          child: Icon(Icons.send_rounded, size: 20),
+                        ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Row(
+            children: [
+              const Icon(Icons.lock_outline, size: 12, color: muted),
+              const SizedBox(width: 5),
+              const Expanded(
+                child: Text(
+                  'Resposta individual · sem envio automático',
+                  style: TextStyle(fontSize: 10, color: muted),
+                ),
+              ),
+              TextButton(
+                onPressed: state.canSend ? () => _quickReplies() : null,
+                style: TextButton.styleFrom(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: Size.zero,
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
+                child: const Text(
+                  'Respostas rápidas',
+                  style: TextStyle(fontSize: 11, color: _accent),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _quickReplies() async {
     final t = state.selected?.id;
     final text = await showModalBottomSheet<String>(
@@ -1342,6 +1393,49 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
       composer.text = composer.text.isEmpty ? text : '${composer.text}\n$text';
       state.drafts[state.draftKey] = composer.text;
     }
+  }
+
+  Future<void> _aiControls() async {
+    final t = state.selected, b = state.brand;
+    if (t == null || b == null || state.writing || !state.ready) return;
+    bool sameThread() =>
+        mounted &&
+        state.ready &&
+        state.brand?.id == b.id &&
+        state.selected?.id == t.id;
+    await showNativeAiControls(
+      context,
+      session: widget.session,
+      brandId: b.id,
+      conversationId: t.id,
+      displayName: t.name,
+      onChanged: () {
+        if (!sameThread()) return;
+        unawaited(state.load(quiet: true));
+        unawaited(state.refresh(quiet: true));
+      },
+      onUseDraft: state.canSend
+          ? (draft) {
+              if (!sameThread() || !state.canSend) {
+                if (mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(
+                      content: Text(
+                        'A conversa não está disponível para editar a resposta.',
+                      ),
+                    ),
+                  );
+                }
+                return false;
+              }
+              composer.text = composer.text.isEmpty
+                  ? draft
+                  : '${composer.text}\n$draft';
+              state.drafts[state.draftKey] = composer.text;
+              return true;
+            }
+          : null,
+    );
   }
 
   Widget _details({VoidCallback? close}) {
@@ -1475,11 +1569,26 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             ),
           ),
           _DetailRow('Canal', t.instance, Icons.chat_outlined),
-          _DetailRow('Assistência IA', switch (t.mode) {
-            'supervised' => 'Supervisionada',
-            'autonomous' => 'Automática',
-            _ => 'Manual',
-          }, Icons.smart_toy_outlined),
+          InkWell(
+            onTap: state.writing
+                ? null
+                : () {
+                    close?.call();
+                    _aiControls();
+                  },
+            child: Row(
+              children: [
+                Expanded(
+                  child: _DetailRow('Assistência IA', switch (t.mode) {
+                    'supervised' => 'Supervisionada legada',
+                    'autonomous' => 'Automática legada',
+                    _ => 'Manual / revisar controles',
+                  }, Icons.smart_toy_outlined),
+                ),
+                const Icon(Icons.tune_rounded, color: _accent, size: 17),
+              ],
+            ),
+          ),
           const SizedBox(height: 9),
           Row(
             children: [
@@ -1578,7 +1687,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
                       builder: (c) => AlertDialog(
                         title: const Text('Abrir mensagens no web?'),
                         content: const Text(
-                          'Anexos, mensagens interativas e configuração da IA permanecem no painel web. Confirme a organização antes de usar essas funções.',
+                          'Enquetes, produtos, automações, campanhas e demais ferramentas ainda não migradas permanecem no painel web. Confirme a organização antes de usar essas funções.',
                         ),
                         actions: [
                           TextButton(
@@ -1599,6 +1708,19 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             icon: const Icon(Icons.open_in_new, size: 15),
             label: const Text(
               'Ferramentas avançadas',
+              style: TextStyle(fontSize: 12),
+            ),
+          ),
+          TextButton.icon(
+            onPressed: state.writing
+                ? null
+                : () {
+                    close?.call();
+                    path('/whatsapp');
+                  },
+            icon: const Icon(Icons.link_rounded, size: 16),
+            label: const Text(
+              'Gerenciar conexões',
               style: TextStyle(fontSize: 12),
             ),
           ),
@@ -1659,8 +1781,9 @@ class _Avatar extends StatelessWidget {
 }
 
 class _Bubble extends StatelessWidget {
-  const _Bubble(this.m);
+  const _Bubble(this.m, {this.attachment});
   final InboxMessage m;
+  final Widget? attachment;
   @override
   Widget build(BuildContext c) => Align(
     alignment: m.outgoing ? Alignment.centerRight : Alignment.centerLeft,
@@ -1688,7 +1811,9 @@ class _Bubble extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (m.type != 'text')
+              if (attachment != null)
+                attachment!
+              else if (m.type != 'text')
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -1722,9 +1847,9 @@ class _Bubble extends StatelessWidget {
                     ),
                   ],
                 ),
-              if (m.body.isNotEmpty)
+              if (nativeMediaCaption(m).isNotEmpty)
                 SelectableText(
-                  m.body,
+                  nativeMediaCaption(m),
                   style: const TextStyle(fontSize: 14, height: 1.45),
                 ),
               if (m.body.isEmpty && m.type == 'text')

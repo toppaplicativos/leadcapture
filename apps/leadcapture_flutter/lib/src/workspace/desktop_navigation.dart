@@ -236,6 +236,12 @@ const desktopPrimaryTools = [
     module: 'whatsapp',
   ),
   WorkspaceTool(
+    'Conexões',
+    Icons.link_rounded,
+    '/whatsapp',
+    module: 'whatsapp',
+  ),
+  WorkspaceTool(
     'Produtos',
     Icons.inventory_2_outlined,
     '/produtos',
@@ -261,7 +267,8 @@ bool isNativeWorkspacePath(String path) =>
     path == '/assistente' ||
     path == '/leads' ||
     path == '/busca' ||
-    path == '/mensagens';
+    path == '/mensagens' ||
+    path == '/whatsapp';
 
 /// Direct navigation never sends an AI command, and an unmigrated route
 /// always opens the existing web app only after an explicit click.

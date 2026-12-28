@@ -21,6 +21,7 @@ import { config } from "../config";
 import { logger } from "../utils/logger";
 import { getPool, queryOne } from "../config/database";
 import { lgpdOptoutService } from "../services/lgpdOptout";
+import { isNativeConnectionStopped, nativeStopPredicate, setNativeConnectionStopped } from "../services/nativeConnectionStop";
 import pino from "pino";
 import {
   getWaSendContext,
@@ -92,6 +93,8 @@ export class InstanceManager {
   private static readonly ZOMBIE_COOLDOWN_MS = 10 * 60 * 1000;
   private static readonly ZOMBIE_MIN_UPTIME_MS = 90_000;
   private intentionalDisconnects: Set<string> = new Set();
+  private nativeStopped: Set<string> = new Set();
+  private nativeLogoutPending: Set<string> = new Set();
   /* Sessoes aguardando usuario digitar o codigo no celular — bloqueia reconnect/QR dessa sessão. */
   private pairingSessions: Set<string> = new Set();
   private pairingSessionTimers: Map<string, NodeJS.Timeout> = new Map();
@@ -118,7 +121,7 @@ export class InstanceManager {
     try {
       const pool = getPool();
       const [rows] = await pool.execute<any[]>(
-        "SELECT id, name, phone, status, created_by, owner_type, owner_actor_id, created_at FROM whatsapp_instances WHERE id = ? LIMIT 1",
+        "SELECT id, name, phone, status, created_by, brand_id, owner_type, owner_actor_id, created_at FROM whatsapp_instances WHERE id = ? LIMIT 1",
         [id]
       );
 
@@ -136,6 +139,7 @@ export class InstanceManager {
       };
 
       this.instanceOwners.set(row.id, row.created_by || null);
+      this.instanceBrands.set(row.id, row.brand_id || null);
       this.instanceOwnerTypes.set(row.id, row.owner_type === "affiliate" ? "affiliate" : "admin");
       this.instanceOwnerActors.set(row.id, row.owner_actor_id || row.created_by || null);
       this.instances.set(id, loaded);
@@ -194,7 +198,7 @@ export class InstanceManager {
     try {
       const pool = getPool();
       const [rows] = await pool.execute<any[]>(
-        "SELECT id, name, phone, status, created_by, owner_type, owner_actor_id FROM whatsapp_instances WHERE status IN ('connected', 'connecting', 'qr_ready')"
+        `SELECT id, name, phone, status, created_by, brand_id, owner_type, owner_actor_id FROM whatsapp_instances WHERE status IN ('connected', 'connecting', 'qr_ready') AND NOT ${nativeStopPredicate}`
       );
 
       if (rows.length === 0) {
@@ -210,7 +214,7 @@ export class InstanceManager {
           // Check if these exist in DB at all (even disconnected)
           for (const dirId of authDirs) {
             const [dbRows] = await pool.execute<any[]>(
-              "SELECT id, name, phone, status, created_by, owner_type, owner_actor_id FROM whatsapp_instances WHERE id = ?",
+              `SELECT id, name, phone, status, created_by, brand_id, owner_type, owner_actor_id FROM whatsapp_instances WHERE id = ? AND NOT ${nativeStopPredicate}`,
               [dirId]
             );
             if (dbRows.length > 0) {
@@ -227,6 +231,7 @@ export class InstanceManager {
                 continue;
               }
               this.instanceOwners.set(inst.id, inst.created_by || null);
+              this.instanceBrands.set(inst.id, inst.brand_id || null);
               this.instanceOwnerTypes.set(inst.id, inst.owner_type === "affiliate" ? "affiliate" : "admin");
               this.instanceOwnerActors.set(inst.id, inst.owner_actor_id || inst.created_by || null);
               logger.info(`Restoring orphaned instance: ${inst.name} (${inst.id})`);
@@ -261,6 +266,7 @@ export class InstanceManager {
 
         // Load into memory
         this.instanceOwners.set(row.id, row.created_by || null);
+        this.instanceBrands.set(row.id, row.brand_id || null);
         this.instanceOwnerTypes.set(row.id, row.owner_type === "affiliate" ? "affiliate" : "admin");
         this.instanceOwnerActors.set(row.id, row.owner_actor_id || row.created_by || null);
         this.instances.set(row.id, {
@@ -327,6 +333,7 @@ export class InstanceManager {
    * Público para o monitor whatsappHealth.
    */
   async ensureStableConnection(id: string): Promise<"connected" | "connecting" | "skipped" | "no_creds"> {
+    if (this.nativeStopped.has(id) || await isNativeConnectionStopped(id) || this.nativeStopped.has(id)) return "skipped";
     if (this.pairingSessions.has(id)) return "skipped";
     const instance = (await this.ensureInstanceLoaded(id)) || this.instances.get(id);
     if (!instance) return "skipped";
@@ -361,6 +368,7 @@ export class InstanceManager {
   }
 
   getRuntimeStatus(id: string): "connected" | "disconnected" | "connecting" | "pairing" {
+    if (this.nativeStopped.has(id)) return "disconnected";
     if (this.pairingSessions.has(id)) return "pairing";
     const inst = this.instances.get(id);
     const sock = this.sockets.get(id);
@@ -382,6 +390,7 @@ export class InstanceManager {
     instance: WhatsAppInstance,
     sock?: WASocket | null,
   ): Promise<void> {
+    if (this.nativeStopped.has(id) || await isNativeConnectionStopped(id) || this.nativeStopped.has(id)) return;
     const user = sock?.user;
     instance.status = "connected";
     if (user) {
@@ -403,7 +412,7 @@ export class InstanceManager {
              phone = COALESCE(?, phone),
              last_connected_at = NOW(),
              updated_at = NOW()
-         WHERE id = ?`,
+         WHERE id = ? AND NOT ${nativeStopPredicate}`,
         [instance.phone || null, id],
       );
     } catch (e: any) {
@@ -436,7 +445,7 @@ export class InstanceManager {
        'connecting' é um estado in-process: escrever no DB causa drift oscilante
        (restoreAllSessions lê 'connecting' como "not connected" → orphaned path).
        Só persistimos 'connected', 'disconnected', 'qr_ready' e similares. */
-    if (instance.status === "connecting") return;
+    if (instance.status === "connecting" || (this.nativeStopped.has(instance.id) && instance.status !== "disconnected")) return;
 
     try {
       const pool = getPool();
@@ -459,8 +468,8 @@ export class InstanceManager {
            owner_type = COALESCE(owner_type, ?),
            owner_actor_id = COALESCE(owner_actor_id, ?),
            last_connected_at = CASE WHEN ? = 'connected' THEN NOW() ELSE last_connected_at END,
-           updated_at = NOW() WHERE id = ?`,
-          [instance.name, instance.phone || null, instance.status, ownerUserId, brandId, ownerType, ownerActorId, instance.status, instance.id]
+           updated_at = NOW() WHERE id = ? AND (NOT ${nativeStopPredicate} OR ? = 'disconnected')`,
+          [instance.name, instance.phone || null, instance.status, ownerUserId, brandId, ownerType, ownerActorId, instance.status, instance.id, instance.status]
         );
       } else {
         await pool.execute(
@@ -505,6 +514,7 @@ export class InstanceManager {
   }
 
   async connectInstance(id: string): Promise<string | null> {
+    if (this.nativeStopped.has(id) || await isNativeConnectionStopped(id) || this.nativeStopped.has(id)) throw new Error("native_connection_stopped");
     const pendingConnect = this.connectPromises.get(id);
     if (pendingConnect) {
       return pendingConnect;
@@ -598,7 +608,7 @@ export class InstanceManager {
     if (this.pairingSessions.size > 0) return;
     let n = 0;
     for (const [instId, inst] of this.instances) {
-      if (this.pairingSessions.has(instId)) continue;
+      if (this.nativeStopped.has(instId) || this.pairingSessions.has(instId)) continue;
       if (inst.status === "connected" && this.isSocketAlive(this.sockets.get(instId))) continue;
       if (this.reconnectTimers.has(instId) || this.connectPromises.has(instId)) continue;
       const credsPath = path.join(config.authDir, instId, "creds.json");
@@ -731,10 +741,12 @@ export class InstanceManager {
     }
 
     const { state, saveCreds } = await useMultiFileAuthState(authPath);
+    if (this.nativeStopped.has(id) || await isNativeConnectionStopped(id) || this.nativeStopped.has(id)) throw new Error("native_connection_stopped");
 
     instance.status = "connecting";
     this.instances.set(id, instance);
     await this.syncInstanceToDB(instance);
+    if (this.nativeStopped.has(id)) throw new Error("native_connection_stopped");
 
     return new Promise((resolve, reject) => {
       let resolved = false;
@@ -747,10 +759,12 @@ export class InstanceManager {
 
       sock.ev.on("connection.update", async (update) => {
         const { connection, lastDisconnect, qr } = update;
+        if (this.nativeStopped.has(id)) return;
 
         if (qr) {
           try {
             const qrDataUrl = await QRCode.toDataURL(qr, { width: 300 });
+            if (this.nativeStopped.has(id)) return;
             instance.qrCode = qrDataUrl;
             instance.status = "qr_ready";
             this.instances.set(id, instance);
@@ -793,7 +807,7 @@ export class InstanceManager {
              pode marcar como failed_dropped. */
           this.rejectPendingAcksForInstance(id, `disconnect status=${statusCode}`);
 
-          if (this.intentionalDisconnects.has(id) || this.pairingSessions.has(id)) {
+          if (this.nativeStopped.has(id) || this.intentionalDisconnects.has(id) || this.pairingSessions.has(id)) {
             logger.info(`Intentional disconnect or pairing in progress for ${instance.name}. Skipping reconnect.`);
             this.retryCount.delete(id);
             this.preconditionCloseCount.delete(id);
@@ -997,6 +1011,7 @@ export class InstanceManager {
   }
 
   async connectWithPairingCode(id: string, phoneNumber: string): Promise<PairingCodeResult> {
+    if (this.nativeStopped.has(id) || await isNativeConnectionStopped(id) || this.nativeStopped.has(id)) throw new Error("native_connection_stopped");
     const pending = this.pairingLocks.get(id);
     if (pending) return pending;
 
@@ -1119,6 +1134,7 @@ export class InstanceManager {
       ({ state, saveCreds } = await useMultiFileAuthState(authPath));
     }
 
+    if (this.nativeStopped.has(id) || await isNativeConnectionStopped(id) || this.nativeStopped.has(id)) throw new Error("native_connection_stopped");
     const sock = this.makePairingSocket(state);
     this.sockets.set(id, sock);
     sock.ev.on("creds.update", saveCreds);
@@ -1182,6 +1198,7 @@ export class InstanceManager {
 
   /** Após o usuário digitar o código, WhatsApp envia restartRequired — reconecta com creds salvas. */
   private async completePairingReconnect(id: string, instance: WhatsAppInstance): Promise<void> {
+    if (this.nativeStopped.has(id) || await isNativeConnectionStopped(id) || this.nativeStopped.has(id)) return;
     if (this.pairingReconnecting.has(id)) return;
     this.pairingReconnecting.add(id);
     const authPath = path.join(config.authDir, id);
@@ -1225,6 +1242,7 @@ export class InstanceManager {
         return;
       }
 
+      if (this.nativeStopped.has(id) || await isNativeConnectionStopped(id) || this.nativeStopped.has(id)) return;
       const sock = this.makePairingSocket(state);
       this.sockets.set(id, sock);
       sock.ev.on("creds.update", saveCreds);
@@ -1913,6 +1931,10 @@ export class InstanceManager {
     message?: string,
     purposeHint?: WaSendPurpose
   ): Promise<{ allowed: boolean; message?: string; phone: string }> {
+    // User-initiated durable stop is authoritative for every outgoing path.
+    if (this.nativeStopped.has(instanceId) || await isNativeConnectionStopped(instanceId) || this.nativeStopped.has(instanceId)) {
+      return { allowed: false, phone: target.phone || "" };
+    }
     const ctx = getWaSendContext();
     const ownerUserId = this.instanceOwners.get(instanceId) || ctx.userId || null;
     const brandId = this.instanceBrands.get(instanceId) || ctx.brandId || null;
@@ -2037,8 +2059,7 @@ export class InstanceManager {
   // reinterpret the JID. Failure after dispatch is ambiguous, not retryable.
   async sendNativeInboxReply(instanceId: string, jid: string, message: string, owner: string, brand: string): Promise<string | null> {
     const sock = this.sockets.get(instanceId), instance = this.instances.get(instanceId);
-    if (!sock || !instance || instance.status !== "connected" || this.instanceOwners.get(instanceId) !== owner ||
-        (this.instanceBrands.get(instanceId) && this.instanceBrands.get(instanceId) !== brand) ||
+    if (!sock || !instance || this.nativeStopped.has(instanceId) || instance.status !== "connected" || !this.nativeConnectionScopeMatches(instanceId,owner,brand) ||
         !/^[1-9][0-9]{9,14}@s\.whatsapp\.net$/.test(jid)) return null;
     const phone = jid.split("@")[0];
     // Existing service gate plus strict preflight in route; no automatic retries.
@@ -2048,7 +2069,8 @@ export class InstanceManager {
     const stillOwned = await queryOne<any>(`SELECT id FROM whatsapp_instances WHERE id=? AND created_by=? AND brand_id=? AND owner_type='admin' AND status='connected'`,[instanceId,owner,brand]);
     if (!stillOwned || await lgpdOptoutService.isOptedOut(phone,null,true) ||
         (await whatsappSendEligibility.isBlocked(phone,{userId:owner,brandId:brand})).blocked ||
-        this.sockets.get(instanceId) !== sock || this.instanceOwners.get(instanceId)!==owner) return null;
+        this.sockets.get(instanceId) !== sock || !this.nativeConnectionScopeMatches(instanceId,owner,brand) ||
+        this.nativeStopped.has(instanceId) || instance.status !== "connected") return null;
     const userJid = sock.user?.id || sock.authState?.creds?.me?.id;
     if (!userJid) return null;
     const id = generateMessageIDV2(userJid);
@@ -2067,6 +2089,52 @@ export class InstanceManager {
     instance.messagessSent++;
     this.instances.set(instanceId, instance);
     await whatsappSendEligibility.markSent({phone, instanceId, content: message}).catch(() => undefined);
+    return id;
+  }
+
+  /** Native inbox attachment: exact direct recipient and provider ACK.
+   * Buffer-only (never an external path or URL), with no rotation/fallback. */
+  async sendNativeInboxMedia(instanceId: string, jid: string, media: {
+    kind: "image"|"video"|"audio"|"document"; mime: string; filename: string; bytes: Buffer; caption: string;
+  }, owner: string, brand: string): Promise<string | null> {
+    const sock = this.sockets.get(instanceId), instance = this.instances.get(instanceId);
+    if (!sock || !instance || this.nativeStopped.has(instanceId) || instance.status !== "connected" ||
+        !this.nativeConnectionScopeMatches(instanceId,owner,brand) ||
+        !/^[1-9][0-9]{9,14}@s\.whatsapp\.net$/.test(jid) ||
+        !Buffer.isBuffer(media.bytes) || media.bytes.length < 12 || media.bytes.length > 8*1024*1024 ||
+        (media.kind === "audio" && media.caption)) return null;
+    const phone = jid.split("@")[0];
+    const content = media.caption || "[Anexo]";
+    const gate = await this.applySendEligibility(instanceId, {phone,jid}, content, "human_reply");
+    if (!gate.allowed) return null;
+    const stillOwned = await queryOne<any>(`SELECT id FROM whatsapp_instances WHERE id=? AND created_by=? AND brand_id=? AND owner_type='admin' AND status='connected'`,[instanceId,owner,brand]);
+    if (!stillOwned || await lgpdOptoutService.isOptedOut(phone,null,true) ||
+        (await whatsappSendEligibility.isBlocked(phone,{userId:owner,brandId:brand})).blocked ||
+        this.sockets.get(instanceId) !== sock || !this.nativeConnectionScopeMatches(instanceId,owner,brand) ||
+        this.nativeStopped.has(instanceId) || instance.status !== "connected") return null;
+    const userJid = sock.user?.id || sock.authState?.creds?.me?.id;
+    if (!userJid) return null;
+    const id = generateMessageIDV2(userJid);
+    const payload: Record<string, unknown> = {mimetype:media.mime};
+    if(media.kind==="image")payload.image=media.bytes;
+    else if(media.kind==="video")payload.video=media.bytes;
+    else if(media.kind==="audio"){payload.audio=media.bytes;payload.ptt=false;}
+    else if(media.kind==="document"){payload.document=media.bytes;payload.fileName=media.filename;}
+    else return null;
+    if(media.caption && media.kind!=="audio")payload.caption=media.caption;
+    // Register exact outbound ACK before media upload. Uploading can take
+    // longer than text, so allow 60 seconds; expiration remains uncertain.
+    const ack = this.waitForAck(id, instanceId, 60_000, jid);
+    try{
+      const result:any = await sock.sendMessage(jid,payload as any,{messageId:id});
+      if(result?.key?.id!==id || !await ack)return null;
+    }finally{
+      const pending=this.pendingAcks.get(id);
+      if(pending?.instanceId===instanceId){clearTimeout(pending.timer);this.pendingAcks.delete(id);pending.resolve(false);}
+    }
+    instance.messagessSent++;
+    this.instances.set(instanceId,instance);
+    await whatsappSendEligibility.markSent({phone,instanceId,content}).catch(()=>undefined);
     return id;
   }
 
@@ -2843,6 +2911,71 @@ export class InstanceManager {
     }
   }
 
+  /** Scope-check in-memory runtime before exposing link credentials or status.
+   * The route must still independently authorize the persisted row. */
+  nativeConnectionScopeMatches(id: string, owner: string, brand: string): boolean {
+    return this.instanceOwners.get(id) === owner &&
+      this.instanceBrands.get(id) === brand &&
+      this.instanceOwnerTypes.get(id) === "admin";
+  }
+
+  /** Clear the stop fence only after explicit authenticated native action.
+   * Route serializes actions for this exact owner/brand/section. */
+  async prepareNativeConnection(id: string, owner: string, brand: string): Promise<void> {
+    if (this.nativeLogoutPending.has(id) || (this.nativeStopped.has(id) && (this.connectPromises.has(id) || this.pairingLocks.has(id) || this.pairingReconnecting.has(id)))) {
+      throw new Error("native_connection_action_pending");
+    }
+    if (this.sockets.has(id) && !this.nativeConnectionScopeMatches(id, owner, brand)) throw new Error("native_connection_scope_changed");
+    await setNativeConnectionStopped(id, owner, brand, false);
+    this.nativeStopped.delete(id);
+    this.instanceOwners.set(id, owner);
+    this.instanceBrands.set(id, brand);
+    this.instanceOwnerTypes.set(id, "admin");
+    this.instanceOwnerActors.set(id, owner);
+  }
+
+  /** Stop the local section even when provider-side logout is unconfirmed.
+   * Persist the fence BEFORE disconnect; restoration cannot revive it. */
+  async disconnectNativeConnection(id: string, owner: string, brand: string): Promise<{ localStopped: boolean; remoteLogoutConfirmed: boolean }> {
+    // No socket action is allowed if the scope has changed.
+    if (this.sockets.has(id) && !this.nativeConnectionScopeMatches(id, owner, brand)) throw new Error("native_connection_scope_changed");
+    if (this.nativeLogoutPending.has(id)) throw new Error("native_connection_action_pending");
+    await setNativeConnectionStopped(id, owner, brand, true);
+    this.nativeStopped.add(id);
+    this.intentionalDisconnects.add(id);
+    this.rejectPendingAcksForInstance(id, "native-manual-stop");
+    this.clearPairingSessionGuard(id);
+    const socket = this.sockets.get(id);
+    const instance = this.instances.get(id);
+    if (instance) {
+      instance.status = "disconnected";
+      instance.qrCode = undefined;
+      this.instances.set(id, instance);
+    }
+    let remoteLogoutConfirmed = false;
+    try {
+      if (socket) {
+        // A rejected or timed-out logout is not terminal proof that the
+        // remote linked device was removed. The local socket still stops.
+        this.nativeLogoutPending.add(id);
+        let timeout: NodeJS.Timeout | undefined;
+        const request = socket.logout().then(() => true).catch(() => false)
+          .finally(() => this.nativeLogoutPending.delete(id));
+        remoteLogoutConfirmed = await Promise.race([
+          request,
+          new Promise<boolean>(resolve => { timeout = setTimeout(() => resolve(false), 12000); }),
+        ]);
+        if (timeout) clearTimeout(timeout);
+      }
+    } finally {
+      await this.cleanupSocket(id);
+      this.intentionalDisconnects.delete(id);
+      this.retryCount.delete(id);
+      this.preconditionCloseCount.delete(id);
+    }
+    return { localStopped: true, remoteLogoutConfirmed };
+  }
+
   async disconnectInstance(id: string): Promise<void> {
     const sock = this.sockets.get(id);
     const instance = this.instances.get(id);
@@ -2868,6 +3001,9 @@ export class InstanceManager {
     await this.disconnectInstance(id);
     this.instances.delete(id);
     this.instanceOwners.delete(id);
+    this.instanceBrands.delete(id);
+    this.nativeStopped.delete(id);
+    this.nativeLogoutPending.delete(id);
     this.messageHandlers.delete(id);
     this.retryCount.delete(id);
     

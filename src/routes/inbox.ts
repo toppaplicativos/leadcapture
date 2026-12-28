@@ -9,6 +9,7 @@ import { logger } from "../utils/logger";
 import { RowDataPacket } from "mysql2";
 import { ProductsService } from "../services/products";
 import { WhatsAppAgentService } from "../services/whatsappAgent";
+import { legacyAiDispatchRevision, legacyAiMayDispatch, LegacyAiTarget } from "../services/legacyAiDispatchGuard";
 import { CampaignEngineService } from "../services/campaignEngine";
 import { buildInboxInstanceClause, resolveInstanceAuthScope } from "../services/instanceOwnership";
 
@@ -1963,13 +1964,22 @@ router.post("/conversations/:id/ai-respond", async (req: BrandRequest, res: Resp
       return res.status(409).json({ error: "Conversation is in manual mode", code: "AI_MODE_MANUAL" });
     }
 
+    const dispatchTarget: LegacyAiTarget = {
+      userId,brandId:String(req.brandId||""),conversationId:String(conv.id),
+      instanceId:String(conv.instance_id),remoteJid:String(conv.remote_jid),mode,
+    };
+    const dispatchRevision = await legacyAiDispatchRevision(pool, dispatchTarget);
+    if (dispatchRevision === null) return res.status(409).json({error:"AI dispatch context unavailable",code:"AI_CONTEXT_CHANGED"});
+
     const [messagesRows] = await pool.query<RowDataPacket[]>(
-      `SELECT id, body, from_me, message_timestamp
-       FROM whatsapp_messages
-       WHERE conversation_id = ?
-       ORDER BY message_timestamp DESC, created_at DESC, id DESC
+      `SELECT m.id, m.body, m.from_me, m.message_timestamp
+       FROM whatsapp_messages m JOIN whatsapp_conversations c ON c.id=m.conversation_id
+       JOIN whatsapp_instances i ON i.id=c.instance_id
+       WHERE c.id=? AND m.instance_id=c.instance_id AND m.remote_jid=c.remote_jid
+         AND c.instance_id=? AND c.remote_jid=? AND i.created_by=? AND i.brand_id=?
+       ORDER BY m.message_timestamp DESC, m.created_at DESC, m.id DESC
        LIMIT 20`,
-      [String(req.params.id)]
+      [dispatchTarget.conversationId,dispatchTarget.instanceId,dispatchTarget.remoteJid,userId,dispatchTarget.brandId]
     );
 
     const recent = (messagesRows as any[]).reverse();
@@ -2012,6 +2022,9 @@ router.post("/conversations/:id/ai-respond", async (req: BrandRequest, res: Resp
     const instanceManager = req.app.get("instanceManager");
     if (!instanceManager) return res.status(500).json({ error: "Instance manager not available" });
 
+    if (!await legacyAiMayDispatch(pool,dispatchTarget,dispatchRevision)) {
+      return res.status(409).json({error:"AI state changed while preparing reply",code:"AI_CONTEXT_CHANGED"});
+    }
     const sent = await instanceManager.sendMessageByJid(conv.instance_id, conv.remote_jid, finalText);
     if (!sent) return res.status(500).json({ error: "Failed to send autonomous reply" });
 
@@ -2046,14 +2059,17 @@ router.post("/conversations/:id/ai-respond", async (req: BrandRequest, res: Resp
            ai_updated_at = NOW(),
            ai_updated_by = ?,
            updated_at = NOW()
-       WHERE id = ?`,
+       WHERE id = ? AND instance_id=? AND remote_jid=? AND ai_mode=?
+         AND COALESCE(to_jsonb(whatsapp_conversations)->>'ai_updated_at','')=?
+         AND EXISTS (SELECT 1 FROM whatsapp_instances wi WHERE wi.id=whatsapp_conversations.instance_id
+           AND wi.created_by=? AND wi.brand_id=?)`,
       [
         finalText.slice(0, 500),
         String(latestIncoming.id),
         msgId,
         JSON.stringify(decisionPayload),
         userId,
-        conv.id,
+        conv.id,dispatchTarget.instanceId,dispatchTarget.remoteJid,mode,dispatchRevision,userId,dispatchTarget.brandId,
       ]
     );
 

@@ -9,6 +9,7 @@ import 'api.dart';
 import 'controller.dart';
 import 'components.dart';
 import 'navigation.dart';
+import 'desktop_navigation.dart';
 
 class WorkspaceEntry extends StatefulWidget {
   const WorkspaceEntry({
@@ -236,6 +237,17 @@ class _WorkspacePageState extends State<WorkspacePage> {
     _bottom();
     await result;
     _bottom();
+  }
+
+  void _desktopPath(String path) {
+    openDesktopDestination(
+      context,
+      path: path,
+      currentPath: '/assistente',
+      session: widget.session,
+      access: state.access,
+      enabled: !state.busy && !state.sending && !state.expired,
+    );
   }
 
   Future<void> _path(String path) async {
@@ -477,6 +489,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
       final width = MediaQuery.sizeOf(context).width,
           desktop = width >= 1160,
           tablet = width >= 700 && !desktop;
+      final classic = desktop && DesktopMenuScope.icons(context);
+      final turn = lastTurn;
+      final resultsPanel =
+          desktop &&
+          (!classic ||
+              (turn != null &&
+                  (turn.components.isNotEmpty || turn.canvasRoute != null)));
       final title = state.brand?.name ?? 'LeadCapture';
       if (state.expired) {
         return Scaffold(
@@ -537,13 +556,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
                       Expanded(
                         child: tablet && _canvas
                             ? _rightPanel()
-                            : _conversation(desktop),
+                            : _conversation(resultsPanel),
                       ),
                       if (!tablet || !_canvas) _composer(),
                     ],
                   ),
                 ),
-                if (desktop) ...[
+                if (resultsPanel) ...[
                   const VerticalDivider(width: 1, color: line),
                   SizedBox(
                     width: (width * .27).clamp(300, 410),
@@ -609,6 +628,10 @@ class _WorkspacePageState extends State<WorkspacePage> {
                           onPressed: state.ready ? _new : null,
                           icon: const Icon(Icons.add_comment_outlined),
                         ),
+                      if (desktop) ...[
+                        const DesktopMenuSwitch(),
+                        const SizedBox(width: 12),
+                      ],
                       if (desktop)
                         TextButton.icon(
                           onPressed: _account,
@@ -628,7 +651,15 @@ class _WorkspacePageState extends State<WorkspacePage> {
                   ),
                 ),
               ),
-              Expanded(child: body),
+              Expanded(
+                child: DesktopMenuFrame(
+                  currentPath: '/assistente',
+                  access: state.access,
+                  enabled: !state.busy && !state.sending && !state.expired,
+                  onPath: _desktopPath,
+                  child: body,
+                ),
+              ),
               if (!desktop && state.access?.canChat == true)
                 Container(
                   decoration: const BoxDecoration(

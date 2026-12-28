@@ -7,6 +7,7 @@ import 'src/login.dart';
 import 'src/workspace/api.dart';
 import 'src/crm/api.dart';
 import 'src/workspace/page.dart';
+import 'src/workspace/desktop_navigation.dart';
 
 void main() {
   usePathUrlStrategy();
@@ -27,56 +28,61 @@ class LeadCaptureApp extends StatelessWidget {
     required this.store,
     required this.workspace,
     this.crm,
+    this.desktopMenuStore = const SecureDesktopMenuStore(),
   });
   final LeadBackend backend;
   final SessionStore store;
   final WorkspaceBackend workspace;
   final CrmBackend? crm;
+  final DesktopMenuStore desktopMenuStore;
   @override
-  Widget build(BuildContext context) => MaterialApp(
-    title: 'LeadCapture',
-    debugShowCheckedModeBanner: false,
-    theme: leadTheme(),
-    routes: {
-      '/': (c) => LandingPage(
-        backend: backend,
-        onLogin: () => Navigator.pushNamed(c, '/login'),
-      ),
-      '/inicio': (c) => LandingPage(
-        backend: backend,
-        onLogin: () => Navigator.pushNamed(c, '/login'),
-      ),
-      '/planos': (c) => LandingPage(
-        backend: backend,
-        showPlans: true,
-        onLogin: () => Navigator.pushNamed(c, '/login'),
-      ),
-      '/login': (c) => LoginPage(
-        backend: backend,
-        store: store,
-        returnPath: ModalRoute.of(c)?.settings.arguments == '/leads'
-            ? '/leads'
-            : '/assistente',
-      ),
-      '/leads': (c) {
-        final args = ModalRoute.of(c)?.settings.arguments;
-        return WorkspaceEntry(
-          auth: backend,
+  Widget build(BuildContext context) => DesktopMenuHost(
+    store: desktopMenuStore,
+    child: MaterialApp(
+      title: 'LeadCapture',
+      debugShowCheckedModeBanner: false,
+      theme: leadTheme(),
+      routes: {
+        '/': (c) => LandingPage(
+          backend: backend,
+          onLogin: () => Navigator.pushNamed(c, '/login'),
+        ),
+        '/inicio': (c) => LandingPage(
+          backend: backend,
+          onLogin: () => Navigator.pushNamed(c, '/login'),
+        ),
+        '/planos': (c) => LandingPage(
+          backend: backend,
+          showPlans: true,
+          onLogin: () => Navigator.pushNamed(c, '/login'),
+        ),
+        '/login': (c) => LoginPage(
+          backend: backend,
           store: store,
-          backend: workspace,
-          crm: crm ?? HttpCrmBackend(),
-          verified: args is Session ? args : null,
-        );
+          returnPath: ModalRoute.of(c)?.settings.arguments == '/leads'
+              ? '/leads'
+              : '/assistente',
+        ),
+        '/leads': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            crm: crm ?? HttpCrmBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
+        '/assistente': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            verified: args is Session ? args : null,
+          );
+        },
       },
-      '/assistente': (c) {
-        final args = ModalRoute.of(c)?.settings.arguments;
-        return WorkspaceEntry(
-          auth: backend,
-          store: store,
-          backend: workspace,
-          verified: args is Session ? args : null,
-        );
-      },
-    },
+    ),
   );
 }

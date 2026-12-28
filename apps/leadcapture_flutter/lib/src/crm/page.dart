@@ -5,6 +5,7 @@ import '../backend.dart';
 import '../design.dart';
 import '../landing.dart';
 import '../workspace/api.dart';
+import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
 
@@ -53,6 +54,17 @@ class _CrmPageState extends State<CrmPage> {
       context,
       '/assistente',
       arguments: widget.session,
+    );
+  }
+
+  void _desktopPath(String path) {
+    openDesktopDestination(
+      context,
+      path: path,
+      currentPath: '/leads',
+      session: widget.session,
+      access: state.access,
+      enabled: !state.writing && !state.connecting && !state.expired,
     );
   }
 
@@ -380,6 +392,10 @@ class _CrmPageState extends State<CrmPage> {
                           : null,
                       icon: const Icon(Icons.refresh),
                     ),
+                    if (desktop) ...[
+                      const DesktopMenuSwitch(),
+                      const SizedBox(width: 12),
+                    ],
                     if (desktop)
                       TextButton.icon(
                         onPressed: state.writing ? null : _assistant,
@@ -392,54 +408,62 @@ class _CrmPageState extends State<CrmPage> {
               if (state.writing)
                 const LinearProgressIndicator(minHeight: 2, color: emerald),
               Expanded(
-                child: state.expired
-                    ? _empty(
-                        'Sessão expirada',
-                        'Entre novamente para acessar seus contatos.',
-                        action: FilledButton(
-                          onPressed: widget.onLogout,
-                          child: const Text('Entrar'),
-                        ),
-                      )
-                    : !state.allowed
-                    ? (state.connecting
-                          ? const _Skeleton()
-                          : _empty(
-                              'CRM de leads',
-                              state.error ??
-                                  (state.brand == null
-                                      ? 'Escolha a organização para continuar.'
-                                      : 'O CRM não está disponível nesta organização.'),
-                              action: FilledButton(
-                                onPressed:
+                child: DesktopMenuFrame(
+                  currentPath: '/leads',
+                  access: state.access,
+                  enabled:
+                      !state.writing && !state.connecting && !state.expired,
+                  onPath: _desktopPath,
+                  child: state.expired
+                      ? _empty(
+                          'Sessão expirada',
+                          'Entre novamente para acessar seus contatos.',
+                          action: FilledButton(
+                            onPressed: widget.onLogout,
+                            child: const Text('Entrar'),
+                          ),
+                        )
+                      : !state.allowed
+                      ? (state.connecting
+                            ? const _Skeleton()
+                            : _empty(
+                                'CRM de leads',
+                                state.error ??
+                                    (state.brand == null
+                                        ? 'Escolha a organização para continuar.'
+                                        : 'O CRM não está disponível nesta organização.'),
+                                action: FilledButton(
+                                  onPressed:
+                                      state.brand == null &&
+                                          state.brands.isNotEmpty
+                                      ? _brand
+                                      : () => state.initialize(),
+                                  child: Text(
                                     state.brand == null &&
-                                        state.brands.isNotEmpty
-                                    ? _brand
-                                    : () => state.initialize(),
-                                child: Text(
-                                  state.brand == null && state.brands.isNotEmpty
-                                      ? 'Escolher organização'
-                                      : 'Tentar novamente',
+                                            state.brands.isNotEmpty
+                                        ? 'Escolher organização'
+                                        : 'Tentar novamente',
+                                  ),
                                 ),
+                              ))
+                      : desktop
+                      ? Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(child: _list()),
+                            if (isDetail) ...[
+                              const VerticalDivider(width: 1, color: line),
+                              SizedBox(
+                                width: (width * .29).clamp(365, 455),
+                                child: _details(),
                               ),
-                            ))
-                    : desktop
-                    ? Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          Expanded(child: _list()),
-                          if (isDetail) ...[
-                            const VerticalDivider(width: 1, color: line),
-                            SizedBox(
-                              width: (width * .29).clamp(365, 455),
-                              child: _details(),
-                            ),
+                            ],
                           ],
-                        ],
-                      )
-                    : isDetail
-                    ? _details()
-                    : _list(),
+                        )
+                      : isDetail
+                      ? _details()
+                      : _list(),
+                ),
               ),
               if (!desktop && state.allowed && !isDetail)
                 Container(

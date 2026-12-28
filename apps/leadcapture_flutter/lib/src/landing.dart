@@ -162,17 +162,30 @@ class _LandingPageState extends State<LandingPage> {
                         child: LayoutBuilder(
                           builder: (c, b) {
                             final desktop = b.maxWidth >= 840;
+                            final mobile = width < 600;
                             final copy = Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+                              crossAxisAlignment: mobile
+                                  ? CrossAxisAlignment.center
+                                  : CrossAxisAlignment.start,
                               children: [
-                                const Row(
+                                Row(
+                                  mainAxisAlignment: mobile
+                                      ? MainAxisAlignment.center
+                                      : MainAxisAlignment.start,
                                   children: [
-                                    Icon(Icons.circle, color: green, size: 9),
-                                    SizedBox(width: 8),
+                                    const Icon(
+                                      Icons.circle,
+                                      color: green,
+                                      size: 9,
+                                    ),
+                                    const SizedBox(width: 8),
                                     Flexible(
                                       child: Text(
                                         'Sistema operacional de crescimento',
-                                        style: TextStyle(
+                                        textAlign: mobile
+                                            ? TextAlign.center
+                                            : TextAlign.start,
+                                        style: const TextStyle(
                                           color: green,
                                           fontSize: 13,
                                           fontWeight: FontWeight.w600,
@@ -184,6 +197,9 @@ class _LandingPageState extends State<LandingPage> {
                                 const SizedBox(height: 24),
                                 Text(
                                   'O mundo inteiro pode ser sua próxima fonte de clientes.',
+                                  textAlign: mobile
+                                      ? TextAlign.center
+                                      : TextAlign.start,
                                   style: TextStyle(
                                     color: Colors.white,
                                     fontWeight: FontWeight.w700,
@@ -196,17 +212,25 @@ class _LandingPageState extends State<LandingPage> {
                                     height: 1.045,
                                   ),
                                 ),
-                                const SizedBox(height: 22),
-                                const Text(
-                                  'Encontre oportunidades em qualquer mercado. Transforme captação em relacionamento, negociação e venda, num só sistema.',
-                                  style: TextStyle(
+                                SizedBox(height: mobile ? 16 : 22),
+                                Text(
+                                  mobile
+                                      ? 'Encontre clientes, organize contatos e venda em uma só operação.'
+                                      : 'Encontre oportunidades em qualquer mercado. Transforme captação em relacionamento, negociação e venda, num só sistema.',
+                                  textAlign: mobile
+                                      ? TextAlign.center
+                                      : TextAlign.start,
+                                  style: const TextStyle(
                                     color: Color(0xffc9ccca),
                                     fontSize: 16,
                                     height: 1.6,
                                   ),
                                 ),
-                                const SizedBox(height: 30),
+                                SizedBox(height: mobile ? 23 : 30),
                                 Wrap(
+                                  alignment: mobile
+                                      ? WrapAlignment.center
+                                      : WrapAlignment.start,
                                   spacing: 12,
                                   runSpacing: 12,
                                   children: [
@@ -218,26 +242,27 @@ class _LandingPageState extends State<LandingPage> {
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 24),
-                                const Row(
-                                  children: [
-                                    Icon(
-                                      Icons.check_circle_outline,
-                                      color: green,
-                                      size: 18,
-                                    ),
-                                    SizedBox(width: 9),
-                                    Expanded(
-                                      child: Text(
-                                        'Da prospecção à venda, em uma única operação.',
-                                        style: TextStyle(
-                                          color: Color(0xffa7b0aa),
-                                          fontSize: 13,
+                                if (!mobile) const SizedBox(height: 24),
+                                if (!mobile)
+                                  const Row(
+                                    children: [
+                                      Icon(
+                                        Icons.check_circle_outline,
+                                        color: green,
+                                        size: 18,
+                                      ),
+                                      SizedBox(width: 9),
+                                      Expanded(
+                                        child: Text(
+                                          'Da prospecção à venda, em uma única operação.',
+                                          style: TextStyle(
+                                            color: Color(0xffa7b0aa),
+                                            fontSize: 13,
+                                          ),
                                         ),
                                       ),
-                                    ),
-                                  ],
-                                ),
+                                    ],
+                                  ),
                               ],
                             );
                             final visual = AspectRatio(

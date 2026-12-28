@@ -123,10 +123,256 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  void _openPlans() => Navigator.of(
+    context,
+  ).pushNamedAndRemoveUntil('/planos', (route) => false);
+  void _openPublic() =>
+      Navigator.of(context).pushNamedAndRemoveUntil('/', (route) => false);
+
+  Future<void> _chooseAccess() async {
+    FocusScope.of(context).unfocus();
+    final compact = MediaQuery.sizeOf(context).width < 600;
+    final selection = compact
+        ? showModalBottomSheet<String>(
+            context: context,
+            showDragHandle: true,
+            useSafeArea: true,
+            isScrollControlled: true,
+            backgroundColor: Colors.white,
+            constraints: const BoxConstraints(maxWidth: 480),
+            builder: (context) => const _AccessPicker(),
+          )
+        : showDialog<String>(
+            context: context,
+            builder: (context) => Dialog(
+              backgroundColor: Colors.white,
+              insetPadding: const EdgeInsets.all(24),
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 460),
+                child: const _AccessPicker(),
+              ),
+            ),
+          );
+    final path = await selection;
+    if (path != null && mounted) await openExisting(context, path);
+  }
+
+  Widget _entryForm() => Form(
+    key: _form,
+    child: AutofillGroup(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextFormField(
+            controller: _email,
+            enabled: !_busy,
+            keyboardType: TextInputType.emailAddress,
+            textInputAction: TextInputAction.next,
+            autofillHints: const [AutofillHints.email],
+            decoration: const InputDecoration(
+              labelText: 'E-mail',
+              hintText: 'voce@suaempresa.com',
+              prefixIcon: Icon(Icons.mail_outline),
+            ),
+            validator: (v) =>
+                v == null ||
+                    !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(v.trim())
+                ? 'Informe um e-mail válido.'
+                : null,
+          ),
+          const SizedBox(height: 13),
+          TextFormField(
+            controller: _password,
+            enabled: !_busy,
+            obscureText: !_show,
+            textInputAction: TextInputAction.done,
+            autofillHints: const [AutofillHints.password],
+            decoration: InputDecoration(
+              labelText: 'Senha',
+              prefixIcon: const Icon(Icons.lock_outline),
+              suffixIcon: IconButton(
+                tooltip: _show ? 'Ocultar senha' : 'Mostrar senha',
+                onPressed: () => setState(() => _show = !_show),
+                icon: Icon(
+                  _show
+                      ? Icons.visibility_off_outlined
+                      : Icons.visibility_outlined,
+                ),
+              ),
+            ),
+            validator: (v) =>
+                v == null || v.isEmpty ? 'Informe sua senha.' : null,
+            onFieldSubmitted: (_) => _login(),
+          ),
+          const SizedBox(height: 19),
+          FilledButton(
+            onPressed: _busy ? null : _login,
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                if (_busy) ...[
+                  const SizedBox(
+                    width: 18,
+                    height: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
+                  const SizedBox(width: 10),
+                ],
+                Flexible(
+                  child: Text(
+                    _busy ? 'Entrando…' : 'Entrar na organização',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      fontFamily: 'Inter',
+                      fontWeight: FontWeight.w600,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+                if (!_busy) ...[
+                  const SizedBox(width: 12),
+                  const Icon(Icons.arrow_forward_rounded, size: 19),
+                ],
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _loginContent(bool mobile, bool tablet) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      if (tablet) ...[
+        const SizedBox(height: 166, child: _LoginVisual(compact: true)),
+        const SizedBox(height: 30),
+      ],
+      Align(
+        alignment: Alignment.center,
+        child: Container(
+          width: 54,
+          height: 54,
+          decoration: BoxDecoration(
+            color: const Color(0xffedf5ef),
+            border: Border.all(color: const Color(0xffd8e8dc)),
+            borderRadius: BorderRadius.circular(18),
+          ),
+          child: const Icon(Icons.business_outlined, size: 26, color: emerald),
+        ),
+      ),
+      const SizedBox(height: 17),
+      const Text(
+        'Organização',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          color: emerald,
+          fontWeight: FontWeight.w600,
+          fontSize: 13,
+        ),
+      ),
+      const SizedBox(height: 7),
+      Text(
+        'Entrar no painel',
+        textAlign: TextAlign.center,
+        style: TextStyle(
+          fontSize: mobile ? 32 : 36,
+          fontWeight: FontWeight.w700,
+          letterSpacing: -1.4,
+          height: 1.12,
+        ),
+      ),
+      if (!mobile) ...[
+        const SizedBox(height: 10),
+        const Text(
+          'Acesse sua conta LeadCapture.',
+          textAlign: TextAlign.center,
+          style: TextStyle(color: muted, fontSize: 15),
+        ),
+      ],
+      const SizedBox(height: 25),
+      if (_checking)
+        const _LoginSkeleton()
+      else ...[
+        if (_retained != null && _error != null) ...[
+          Center(
+            child: TextButton(
+              onPressed: _restore,
+              child: const Text('Verificar sessão novamente'),
+            ),
+          ),
+          const SizedBox(height: 8),
+        ],
+        if (_error != null) ...[
+          Semantics(
+            liveRegion: true,
+            child: Container(
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xfffff0ed),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: const Color(0xffe8b7ae)),
+              ),
+              child: Text(
+                _error!,
+                style: const TextStyle(color: Color(0xff982d24)),
+              ),
+            ),
+          ),
+          const SizedBox(height: 16),
+        ],
+        _entryForm(),
+      ],
+      const SizedBox(height: 15),
+      const Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.verified_user_outlined, size: 16, color: emerald),
+          SizedBox(width: 7),
+          Flexible(
+            child: Text(
+              'Acesso protegido',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: muted, fontSize: 12),
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 23),
+      const Divider(color: line, height: 1),
+      const SizedBox(height: 13),
+      Center(
+        child: TextButton.icon(
+          onPressed: _busy ? null : _chooseAccess,
+          icon: const Icon(Icons.expand_more_rounded, size: 21),
+          iconAlignment: IconAlignment.end,
+          label: const Text('Outros acessos'),
+          style: TextButton.styleFrom(
+            foregroundColor: ink,
+            minimumSize: const Size(44, 48),
+            textStyle: const TextStyle(
+              fontFamily: 'Inter',
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ),
+      ),
+      Center(
+        child: TextButton(
+          onPressed: _openPlans,
+          child: const Text('Conhecer os planos'),
+        ),
+      ),
+    ],
+  );
+
   @override
   Widget build(BuildContext context) {
     final width = MediaQuery.sizeOf(context).width;
     final desktop = width >= 1000;
+    final mobile = width < 600;
     if (_session != null) {
       return _SessionPage(session: _session!, onLogout: _logout);
     }
@@ -137,11 +383,11 @@ class _LoginPageState extends State<LoginPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (desktop)
-              Expanded(
+              const Expanded(
                 flex: 46,
                 child: Padding(
-                  padding: const EdgeInsets.all(18),
-                  child: const _LoginVisual(),
+                  padding: EdgeInsets.all(18),
+                  child: _LoginVisual(),
                 ),
               ),
             Expanded(
@@ -149,298 +395,74 @@ class _LoginPageState extends State<LoginPage> {
               child: Column(
                 children: [
                   Padding(
-                    padding: EdgeInsets.fromLTRB(
-                      width < 600 ? 20 : 36,
-                      18,
-                      width < 600 ? 20 : 36,
-                      10,
+                    padding: EdgeInsets.symmetric(
+                      horizontal: mobile ? 20 : 36,
+                      vertical: 12,
                     ),
-                    child: Row(
-                      children: [
-                        const Expanded(child: Wordmark()),
-                        TextButton(
-                          onPressed: () => Navigator.of(
-                            context,
-                          ).pushNamedAndRemoveUntil('/planos', (r) => false),
-                          style: TextButton.styleFrom(
-                            minimumSize: const Size(44, 44),
-                          ),
-                          child: const Text('Ver planos'),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Expanded(
-                    child: SingleChildScrollView(
-                      padding: EdgeInsets.symmetric(
-                        horizontal: width < 600 ? 22 : 32,
-                        vertical: width < 600 ? 18 : 38,
-                      ),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 470),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                    child: mobile
+                        ? Row(
                             children: [
-                              if (width >= 600 && !desktop) ...[
-                                const SizedBox(
-                                  height: 180,
-                                  child: _LoginVisual(compact: true),
-                                ),
-                                const SizedBox(height: 26),
-                              ],
-                              const Row(
-                                children: [
-                                  Icon(
-                                    Icons.business_outlined,
-                                    color: emerald,
-                                    size: 20,
-                                  ),
-                                  SizedBox(width: 8),
-                                  Text(
-                                    'Organização',
-                                    style: TextStyle(
-                                      color: emerald,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
+                              IconButton(
+                                tooltip: 'Voltar à página pública',
+                                onPressed: _openPublic,
+                                icon: const Icon(Icons.arrow_back_rounded),
                               ),
-                              const SizedBox(height: 14),
-                              Text(
-                                'Entrar no painel',
-                                style: TextStyle(
-                                  fontSize: width < 600 ? 33 : 38,
-                                  fontWeight: FontWeight.w700,
-                                  letterSpacing: -1.4,
-                                  height: 1.12,
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              const Text(
-                                'Use a mesma conta da sua organização LeadCapture.',
-                                style: TextStyle(
-                                  color: muted,
-                                  fontSize: 15,
-                                  height: 1.45,
-                                ),
-                              ),
-                              SizedBox(height: width < 600 ? 20 : 28),
-                              if (_checking)
-                                const _LoginSkeleton()
-                              else ...[
-                                if (_retained != null && _error != null) ...[
-                                  TextButton(
-                                    onPressed: _restore,
-                                    child: const Text(
-                                      'Verificar sessão novamente',
-                                    ),
-                                  ),
-                                  const SizedBox(height: 8),
-                                ],
-                                if (_error != null) ...[
-                                  Semantics(
-                                    liveRegion: true,
-                                    child: Container(
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.all(12),
-                                      decoration: BoxDecoration(
-                                        color: const Color(0xfffff0ed),
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
-                                          color: const Color(0xffe8b7ae),
-                                        ),
-                                      ),
-                                      child: Text(
-                                        _error!,
-                                        style: const TextStyle(
-                                          color: Color(0xff982d24),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(height: 16),
-                                ],
-                                Form(
-                                  key: _form,
-                                  child: AutofillGroup(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.stretch,
-                                      children: [
-                                        TextFormField(
-                                          controller: _email,
-                                          enabled: !_busy,
-                                          keyboardType:
-                                              TextInputType.emailAddress,
-                                          textInputAction: TextInputAction.next,
-                                          autofillHints: const [
-                                            AutofillHints.email,
-                                          ],
-                                          decoration: const InputDecoration(
-                                            labelText: 'E-mail',
-                                            hintText: 'voce@suaempresa.com',
-                                            prefixIcon: Icon(
-                                              Icons.mail_outline,
-                                            ),
-                                          ),
-                                          validator: (v) =>
-                                              v == null ||
-                                                  !RegExp(
-                                                    r'^[^\s@]+@[^\s@]+\.[^\s@]+$',
-                                                  ).hasMatch(v.trim())
-                                              ? 'Informe um e-mail válido.'
-                                              : null,
-                                        ),
-                                        const SizedBox(height: 16),
-                                        TextFormField(
-                                          controller: _password,
-                                          enabled: !_busy,
-                                          obscureText: !_show,
-                                          textInputAction: TextInputAction.done,
-                                          autofillHints: const [
-                                            AutofillHints.password,
-                                          ],
-                                          decoration: InputDecoration(
-                                            labelText: 'Senha',
-                                            hintText: 'Sua senha',
-                                            prefixIcon: const Icon(
-                                              Icons.lock_outline,
-                                            ),
-                                            suffixIcon: IconButton(
-                                              tooltip: _show
-                                                  ? 'Ocultar senha'
-                                                  : 'Mostrar senha',
-                                              onPressed: () => setState(
-                                                () => _show = !_show,
-                                              ),
-                                              icon: Icon(
-                                                _show
-                                                    ? Icons
-                                                          .visibility_off_outlined
-                                                    : Icons.visibility_outlined,
-                                              ),
-                                            ),
-                                          ),
-                                          validator: (v) =>
-                                              v == null || v.isEmpty
-                                              ? 'Informe sua senha.'
-                                              : null,
-                                          onFieldSubmitted: (_) => _login(),
-                                        ),
-                                        const SizedBox(height: 22),
-                                        FilledButton(
-                                          onPressed: _busy ? null : _login,
-                                          child: Row(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.center,
-                                            children: [
-                                              if (_busy) ...[
-                                                const SizedBox(
-                                                  width: 18,
-                                                  height: 18,
-                                                  child:
-                                                      CircularProgressIndicator(
-                                                        strokeWidth: 2,
-                                                      ),
-                                                ),
-                                                const SizedBox(width: 10),
-                                              ],
-                                              Flexible(
-                                                child: Text(
-                                                  _busy
-                                                      ? 'Entrando…'
-                                                      : 'Entrar na organização',
-                                                  textAlign: TextAlign.center,
-                                                  style: const TextStyle(
-                                                    fontFamily: 'Inter',
-                                                    fontWeight: FontWeight.w600,
-                                                    color: Colors.white,
-                                                  ),
-                                                ),
-                                              ),
-                                              if (!_busy) ...[
-                                                const SizedBox(width: 12),
-                                                const Icon(
-                                                  Icons.arrow_forward_rounded,
-                                                  size: 19,
-                                                ),
-                                              ],
-                                            ],
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                              const SizedBox(height: 18),
-                              const Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Icon(
-                                    Icons.verified_user_outlined,
-                                    size: 18,
-                                    color: emerald,
-                                  ),
-                                  SizedBox(width: 9),
-                                  Expanded(
-                                    child: Text(
-                                      'Sessão segura · Dados isolados por organização',
-                                      style: TextStyle(
-                                        color: muted,
-                                        fontSize: 12,
-                                      ),
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 18),
-                              Wrap(
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  const Text(
-                                    'Ainda não tem conta?',
-                                    style: TextStyle(color: muted),
-                                  ),
-                                  TextButton(
-                                    onPressed: () => Navigator.of(context)
-                                        .pushNamedAndRemoveUntil(
-                                          '/planos',
-                                          (r) => false,
-                                        ),
-                                    child: const Text('Conhecer os planos'),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 20),
-                              const Divider(color: line),
-                              const SizedBox(height: 18),
-                              const Text(
-                                'Outros acessos',
-                                style: TextStyle(
-                                  fontSize: 16,
-                                  fontWeight: FontWeight.w700,
-                                ),
-                              ),
-                              const SizedBox(height: 6),
-                              const Text(
-                                'Entre no ambiente específico da sua função.',
-                                style: TextStyle(color: muted, fontSize: 13),
-                              ),
-                              const SizedBox(height: 14),
-                              const _AccessGrid(),
-                              const SizedBox(height: 22),
-                              const Text(
-                                'Painel administrativo · LeadCapture',
-                                style: TextStyle(color: muted, fontSize: 12),
+                              const Expanded(child: Center(child: Wordmark())),
+                              const SizedBox(width: 48),
+                            ],
+                          )
+                        : Row(
+                            children: [
+                              const Expanded(child: Wordmark()),
+                              TextButton(
+                                onPressed: _openPublic,
+                                child: const Text('Página pública'),
                               ),
                             ],
                           ),
-                        ),
-                      ),
+                  ),
+                  Expanded(
+                    child: LayoutBuilder(
+                      builder: (context, bounds) {
+                        final inset = mobile ? 24.0 : 36.0;
+                        return SingleChildScrollView(
+                          keyboardDismissBehavior:
+                              ScrollViewKeyboardDismissBehavior.onDrag,
+                          padding: EdgeInsets.symmetric(
+                            horizontal: inset,
+                            vertical: 20,
+                          ),
+                          child: ConstrainedBox(
+                            constraints: BoxConstraints(
+                              minHeight: (bounds.maxHeight - 40).clamp(
+                                0.0,
+                                double.infinity,
+                              ),
+                            ),
+                            child: Center(
+                              child: ConstrainedBox(
+                                constraints: const BoxConstraints(
+                                  maxWidth: 430,
+                                ),
+                                child: _loginContent(
+                                  mobile,
+                                  !mobile && !desktop,
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
+                  if (!mobile)
+                    const Padding(
+                      padding: EdgeInsets.only(bottom: 17),
+                      child: Text(
+                        'LeadCapture · Organização',
+                        style: TextStyle(color: muted, fontSize: 12),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -559,100 +581,93 @@ class _LoginSkeleton extends StatelessWidget {
   );
 }
 
-class _AccessGrid extends StatelessWidget {
-  const _AccessGrid();
+class _AccessPicker extends StatelessWidget {
+  const _AccessPicker();
+  static const items = [
+    (
+      Icons.business_outlined,
+      'Administrativo',
+      'Financeiro e aprovações',
+      '/app-administrativo/painel',
+    ),
+    (
+      Icons.handshake_outlined,
+      'Afiliado',
+      'Programas e vendas',
+      '/parceiros/entrar',
+    ),
+    (Icons.inventory_2_outlined, 'Estoque', 'Operação da loja', '/app-estoque'),
+    (
+      Icons.delivery_dining_outlined,
+      'Entregador',
+      'Rotas e entregas',
+      '/mob/entrar',
+    ),
+    (
+      Icons.local_shipping_outlined,
+      'Cliente',
+      'Acompanhar pedido',
+      '/rastreio',
+    ),
+  ];
   @override
-  Widget build(BuildContext context) => LayoutBuilder(
-    builder: (c, b) {
-      final cols = b.maxWidth >= 340 ? 2 : 1,
-          w = (b.maxWidth - 10 * (cols - 1)) / cols;
-      const items = [
-        (
-          Icons.business_outlined,
-          'Administrativo',
-          'Financeiro e aprovações',
-          '/app-administrativo/painel',
-        ),
-        (
-          Icons.handshake_outlined,
-          'Afiliado',
-          'Programas e vendas',
-          '/parceiros/entrar',
-        ),
-        (
-          Icons.inventory_2_outlined,
-          'Estoque',
-          'Operação da loja',
-          '/app-estoque',
-        ),
-        (
-          Icons.delivery_dining_outlined,
-          'Entregador',
-          'Rotas e entregas',
-          '/mob/entrar',
-        ),
-        (
-          Icons.local_shipping_outlined,
-          'Cliente',
-          'Acompanhar pedido',
-          '/rastreio',
-        ),
-      ];
-      return Wrap(
-        spacing: 10,
-        runSpacing: 10,
-        children: items
-            .map(
-              (i) => SizedBox(
-                width: w,
-                child: Material(
-                  color: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                    side: const BorderSide(color: line),
-                  ),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(12),
-                    onTap: () => openExisting(context, i.$4),
-                    child: Padding(
-                      padding: const EdgeInsets.all(12),
-                      child: Row(
-                        children: [
-                          Icon(i.$1, size: 22, color: emerald),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  i.$2,
-                                  style: const TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 13,
-                                  ),
-                                ),
-                                Text(
-                                  i.$3,
-                                  style: const TextStyle(
-                                    color: muted,
-                                    fontSize: 11,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 5),
-                          const Icon(Icons.north_east, size: 14, color: muted),
-                        ],
-                      ),
-                    ),
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(24, 12, 24, 24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Escolha seu acesso',
+                  style: TextStyle(
+                    fontSize: 24,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -.7,
                   ),
                 ),
               ),
-            )
-            .toList(),
-      );
-    },
+              IconButton(
+                tooltip: 'Fechar acessos',
+                onPressed: () => Navigator.pop(context),
+                icon: const Icon(Icons.close),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          const Text(
+            'Entre no ambiente da sua função.',
+            style: TextStyle(color: muted, fontSize: 14),
+          ),
+          const SizedBox(height: 14),
+          for (final item in items)
+            ListTile(
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 4,
+              ),
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(12),
+              ),
+              leading: Icon(item.$1, color: emerald, size: 23),
+              title: Text(
+                item.$2,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+              subtitle: Text(
+                item.$3,
+                style: const TextStyle(color: muted, fontSize: 12),
+              ),
+              trailing: const Icon(Icons.chevron_right, color: muted),
+              onTap: () => Navigator.pop(context, item.$4),
+            ),
+        ],
+      ),
+    ),
   );
 }
 

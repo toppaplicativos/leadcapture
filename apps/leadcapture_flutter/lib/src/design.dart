@@ -131,10 +131,15 @@ class SectionTitle extends StatelessWidget {
   final bool dark;
   @override
   Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
+    crossAxisAlignment: MediaQuery.sizeOf(context).width < 600
+        ? CrossAxisAlignment.center
+        : CrossAxisAlignment.start,
     children: [
       Text(
         title,
+        textAlign: MediaQuery.sizeOf(context).width < 600
+            ? TextAlign.center
+            : TextAlign.start,
         style: TextStyle(
           fontSize: MediaQuery.sizeOf(context).width < 600 ? 32 : 42,
           fontWeight: FontWeight.w700,
@@ -146,6 +151,9 @@ class SectionTitle extends StatelessWidget {
       const SizedBox(height: 14),
       Text(
         description,
+        textAlign: MediaQuery.sizeOf(context).width < 600
+            ? TextAlign.center
+            : TextAlign.start,
         style: TextStyle(
           fontSize: 16,
           height: 1.55,

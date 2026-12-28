@@ -146,6 +146,26 @@ void main() {
       expect(find.text('Entrar no painel'), findsOneWidget);
       expect(find.byType(TextFormField), findsNWidgets(2));
       expect(tester.takeException(), isNull);
+      expect(find.text('Administrativo'), findsNothing);
+      expect(find.text('Afiliado'), findsNothing);
+      await tester.ensureVisible(find.text('Outros acessos'));
+      await tester.tap(find.text('Outros acessos'));
+      await tester.pumpAndSettle();
+      expect(find.text('Escolha seu acesso'), findsOneWidget);
+      for (final role in [
+        'Administrativo',
+        'Afiliado',
+        'Estoque',
+        'Entregador',
+        'Cliente',
+      ]) {
+        expect(find.text(role), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byTooltip('Fechar acessos'));
+      await tester.pumpAndSettle();
+      expect(find.text('Administrativo'), findsNothing);
+      expect(api.loginCalls, 0);
       await tester.enterText(
         find.byType(TextFormField).first,
         'qa@example.invalid',
@@ -194,5 +214,32 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Olá, Organização QA'), findsOneWidget);
     expect(api.loginCalls, 0);
+  });
+  testWidgets('mobile keyboard does not hide access to submit', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetViewInsets);
+    final backend = FakeBackend();
+    await tester.pumpWidget(
+      LeadCaptureApp(backend: backend, store: MemoryStore()),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Entrar').first);
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'qa@example.invalid',
+    );
+    await tester.enterText(find.byType(TextFormField).last, 'fixture');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 320);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Entrar na organização'));
+    await tester.tap(find.text('Entrar na organização'));
+    await tester.pumpAndSettle();
+    expect(backend.loginCalls, 1);
+    expect(find.text('Olá, Organização QA'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }

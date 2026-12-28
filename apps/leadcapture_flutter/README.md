@@ -18,3 +18,9 @@ O build JS é o primeiro alvo; WebAssembly ainda não está homologado devido à
 - Próxima rodada de PWA de lojas: manter links canônicos e SEO por marca/slug com metadados renderizados no servidor, navegação/deep links, instalação, tema e ícones dinâmicos de cada loja, catálogo/pedido, comportamento offline explícito e medição em rede móvel. Preservar a capa pública indexável e o backend antes de migrar cada rota. Sem alegar equivalência SEO apenas porque a tela Flutter abre.
 - Android/iOS e desktop têm scaffolds, ícones e identidade provisória; builds assinados/dispositivos físicos e requisitos de cobrança de lojas ainda pendentes. Não enviar versões às lojas sem homologação, política de pagamento, privacidade/remoção e identidade de pacote confirmadas. A ativação de planos paga abre exclusivamente o fluxo web existente; no nativo, CTA leva ao login até decisão de billing.
 - Próxima página interna: Assistente (`/assistente`) com navegação real, sessão e contrato já existentes. A tela pós-login desta rodada confirma sessão e permite retornar ao sistema web, não simula painel.
+
+### Refinamento 01.1 — login
+- Feedback de Bruna: organização visual centralizada no celular, menos texto e perfis secundários sem tomar a tela de login.
+- Formulário principal centralizado, links secundários discretos; acionando **Outros acessos** abre uma folha inferior no celular e um diálogo centrado em tablet/PC. Os cinco destinos existentes permanecem, sem solicitar credenciais alternativas ou mudar backend. Campos preservam a leitura à esquerda e a rolagem com teclado.
+- Hero público mobile centralizado, copy mais curto e CTAs alinhadas; tablet/PC mantêm a composição aprovada. A seção de produto usa títulos centralizados no celular.
+- Testes: três viewports verificam seletor fechado, lista sob demanda e cancelamento sem login; teste adicional simula teclado móvel e verifica envio do formulário.

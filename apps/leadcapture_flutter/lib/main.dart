@@ -20,6 +20,7 @@ import 'src/notifications/api.dart';
 import 'src/campaigns/api.dart';
 import 'src/automations/api.dart';
 import 'src/flows/api.dart';
+import 'src/affiliates/api.dart';
 import 'src/notifications/bell.dart';
 import 'src/storefront/page.dart';
 import 'src/storefront/tracking.dart';
@@ -65,6 +66,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.campaigns,
     this.automations,
     this.flows,
+    this.affiliates,
     this.notificationSummary,
     this.shoppingStore = const SecureShoppingStore(),
     this.desktopMenuStore = const SecureDesktopMenuStore(),
@@ -88,6 +90,7 @@ class LeadCaptureApp extends StatelessWidget {
   final CampaignBackend? campaigns;
   final AutomationBackend? automations;
   final FlowBackend? flows;
+  final AffiliateBackend? affiliates;
   final NotificationSummaryBackend? notificationSummary;
   final ShoppingStore shoppingStore;
   final DesktopMenuStore desktopMenuStore;
@@ -315,6 +318,16 @@ class LeadCaptureApp extends StatelessWidget {
             store: store,
             backend: workspace,
             dashboard: dashboard ?? HttpDashboardBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
+        '/afiliados': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            affiliates: affiliates ?? HttpAffiliateBackend(),
             verified: args is Session ? args : null,
           );
         },

@@ -25,6 +25,8 @@ import '../notifications/api.dart';
 import '../campaigns/api.dart';
 import '../automations/api.dart';
 import '../flows/api.dart';
+import '../affiliates/api.dart';
+import '../affiliates/page.dart';
 import '../flows/page.dart';
 import '../automations/page.dart';
 import '../campaigns/page.dart';
@@ -59,6 +61,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.campaigns,
     this.automations,
     this.flows,
+    this.affiliates,
     this.notificationSummary,
     this.storeSettingsTab = 0,
     this.openPos = false,
@@ -83,6 +86,7 @@ class WorkspaceEntry extends StatefulWidget {
   final CampaignBackend? campaigns;
   final AutomationBackend? automations;
   final FlowBackend? flows;
+  final AffiliateBackend? affiliates;
   final NotificationSummaryBackend? notificationSummary;
   final int storeSettingsTab;
   final bool openPos;
@@ -148,7 +152,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.flows != null
+    arguments: widget.affiliates != null
+        ? "/afiliados"
+        : widget.flows != null
         ? "/fluxos"
         : widget.automations != null
         ? "/automacoes"
@@ -202,6 +208,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.affiliates != null) {
+        return AffiliatesPage(
+          session: _session!,
+          workspace: widget.backend,
+          api: widget.affiliates!,
+          onLogout: _logout,
+        );
+      }
       if (widget.flows != null) {
         return FlowsPage(
           session: _session!,

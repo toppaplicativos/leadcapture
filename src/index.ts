@@ -160,6 +160,7 @@ import { FlowExecutorService } from "./services/flowExecutor";
 import notificationsRoutes from "./routes/notifications";
 import nativeNotificationsRoutes from "./routes/nativeNotifications";
 import nativePlatformActionsRoutes from "./routes/nativePlatformActions";
+import nativeAffiliateConsoleRoutes from "./routes/nativeAffiliateConsole";
 import nativeFlowPlanningRoutes from "./routes/nativeFlowPlanning";
 import nativeAutomationConsoleRoutes from "./routes/nativeAutomationConsole";
 import nativeCampaignPlanningRoutes from "./routes/nativeCampaignPlanning";
@@ -898,6 +899,7 @@ app.use("/api/notification-preferences-native", nativeNotificationPreferencesRou
 app.use("/api/campaigns-native", nativeCampaignPlanningRoutes);
 app.use("/api/automations-native", nativeAutomationConsoleRoutes);
 app.use("/api/flows-native", nativeFlowPlanningRoutes);
+app.use("/api/affiliates-native", nativeAffiliateConsoleRoutes);
 app.use("/api/actions", actionsRoutes);
 app.use("/api/support", supportRoutes);
 app.use("/api/integrations", authMiddleware, integrationsRoutes);

@@ -739,7 +739,7 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                                       child: LayoutBuilder(
                                         builder: (context, available) {
                                           if (immersive) return map;
-                                          if (wide && !listOnly)
+                                          if (wide && !listOnly) {
                                             return Row(
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.stretch,
@@ -752,13 +752,15 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                                                 ),
                                               ],
                                             );
+                                          }
                                           if (listOnly) return results;
                                           // On short mobile workspaces, avoid compressing the result card
                                           // below its readable height. The existing map/list toggle
                                           // still exposes the complete results and capture controls.
                                           if (compact &&
-                                              available.maxHeight < 330)
+                                              available.maxHeight < 330) {
                                             return map;
+                                          }
                                           return Column(
                                             children: [
                                               Expanded(

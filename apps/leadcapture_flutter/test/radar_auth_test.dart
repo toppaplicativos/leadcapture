@@ -66,11 +66,12 @@ class PilotFixture {
           'password': 'fixture-pass',
           'confirm': true,
         });
-        if (failLogin)
+        if (failLogin) {
           return http.Response(
             '{"success":false,"error":"radar_login_rate"}',
             429,
           );
+        }
         return http.Response(
           jsonEncode({
             ...base,

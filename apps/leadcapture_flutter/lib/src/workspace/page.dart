@@ -26,6 +26,8 @@ import '../campaigns/api.dart';
 import '../automations/api.dart';
 import '../flows/api.dart';
 import '../affiliates/api.dart';
+import '../account_settings/api.dart';
+import '../account_settings/page.dart';
 import '../affiliates/page.dart';
 import '../flows/page.dart';
 import '../automations/page.dart';
@@ -62,6 +64,8 @@ class WorkspaceEntry extends StatefulWidget {
     this.automations,
     this.flows,
     this.affiliates,
+    this.accountSettings,
+    this.accountPasswordMarker = const SecurePasswordMarker(),
     this.notificationSummary,
     this.storeSettingsTab = 0,
     this.openPos = false,
@@ -87,6 +91,8 @@ class WorkspaceEntry extends StatefulWidget {
   final AutomationBackend? automations;
   final FlowBackend? flows;
   final AffiliateBackend? affiliates;
+  final AccountSettingsBackend? accountSettings;
+  final PasswordMarker accountPasswordMarker;
   final NotificationSummaryBackend? notificationSummary;
   final int storeSettingsTab;
   final bool openPos;
@@ -172,7 +178,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
     Navigator.of(context).pushNamedAndRemoveUntil(
       '/login',
       (r) => false,
-      arguments: widget.affiliates != null
+      arguments: widget.accountSettings != null
+          ? "/configuracoes"
+          : widget.affiliates != null
           ? "/afiliados"
           : widget.flows != null
           ? "/fluxos"
@@ -239,6 +247,15 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.accountSettings != null) {
+        return AccountSettingsPage(
+          session: _session!,
+          workspace: widget.backend,
+          api: widget.accountSettings!,
+          marker: widget.accountPasswordMarker,
+          onLogout: _logout,
+        );
+      }
       if (widget.affiliates != null) {
         return AffiliatesPage(
           session: _session!,

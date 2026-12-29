@@ -1062,7 +1062,7 @@ class _ClientsPageState extends State<ClientsPage> {
                 )
               else if (state.conversations.isEmpty)
                 const Text(
-                  'Nenhuma conversa correspondente. O cadastro não inicia mensagens.',
+                  'Nenhuma conversa com número verificado nesta organização. O cadastro não inicia mensagens.',
                   style: TextStyle(color: muted),
                 )
               else

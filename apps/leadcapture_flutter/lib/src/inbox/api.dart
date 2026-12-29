@@ -28,14 +28,34 @@ class InboxThread {
   InboxThread(this.raw);
   final JsonMap raw;
   String get id => str(raw['id']);
-  String get name => str(raw['contact_push_name']).trim().isNotEmpty
-      ? str(raw['contact_push_name'])
-      : str(raw['contact_name']).trim().isNotEmpty
-      ? str(raw['contact_name'])
-      : phone.isNotEmpty
-      ? phone
-      : 'Contato';
-  String get phone => str(raw['contact_phone']);
+  String get name {
+    final jid = str(raw['remote_jid']);
+    final lid = jid.endsWith('@lid') ? jid.split('@').first : '';
+    for (final key in ['contact_push_name', 'contact_name']) {
+      final n = str(raw[key]).trim();
+      if (n.isNotEmpty &&
+          (lid.isEmpty || n.replaceAll(RegExp(r'\D'), '') != lid)) {
+        return n;
+      }
+    }
+    return phone.isNotEmpty ? phone : 'Contato sem número verificado';
+  }
+
+  String get phone {
+    final jid = RegExp(
+      r'^([1-9][0-9]{9,14})@s\.whatsapp\.net$',
+    ).firstMatch(str(raw['remote_jid']));
+    if (jid == null || group) return '';
+    final digits = jid.group(1)!;
+    final stored = str(raw['contact_phone']);
+    final normalized = stored.replaceAll(RegExp(r'\D'), '');
+    final self = str(raw['instance_phone']).replaceAll(RegExp(r'\D'), '');
+    if (self == digits || (normalized.isNotEmpty && normalized != digits)) {
+      return '';
+    }
+    return normalized.isEmpty ? digits : stored;
+  }
+
   String get preview => str(raw['last_message_text'], 'Sem mensagem');
   String get status => str(raw['status'], 'open');
   String get instance => str(raw['instance_name'], 'WhatsApp');

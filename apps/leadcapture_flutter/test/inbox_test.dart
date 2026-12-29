@@ -46,6 +46,7 @@ JsonMap thread(String brand, String id) => {
   'id': id,
   'contact_name': brand == 'brand-a' ? 'Café Aurora' : 'Outra marca',
   'contact_phone': '5585000000000',
+  'remote_jid': '5585000000000@s.whatsapp.net',
   'last_message_text': 'Gostaria de saber mais',
   'status': 'open',
   'instance_name': 'Seção QA',

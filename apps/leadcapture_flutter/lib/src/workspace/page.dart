@@ -11,6 +11,8 @@ import '../connections/api.dart';
 import '../connections/page.dart';
 import '../clients/api.dart';
 import '../clients/page.dart';
+import '../dashboard/api.dart';
+import '../dashboard/page.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -31,6 +33,8 @@ class WorkspaceEntry extends StatefulWidget {
     this.inbox,
     this.connections,
     this.clients,
+    this.dashboard,
+    this.analysisLaunch,
     this.inboxLaunch,
   });
   final LeadBackend auth;
@@ -42,6 +46,8 @@ class WorkspaceEntry extends StatefulWidget {
   final InboxBackend? inbox;
   final ConnectionsBackend? connections;
   final ClientsBackend? clients;
+  final DashboardBackend? dashboard;
+  final DashboardAnalysisLaunch? analysisLaunch;
   final InboxLaunch? inboxLaunch;
   @override
   State<WorkspaceEntry> createState() => _WorkspaceEntryState();
@@ -100,7 +106,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.clients != null
+    arguments: widget.dashboard != null
+        ? '/dashboard'
+        : widget.clients != null
         ? '/clientes'
         : widget.connections != null
         ? '/whatsapp'
@@ -130,6 +138,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.dashboard != null) {
+        return DashboardPage(
+          session: _session!,
+          workspace: widget.backend,
+          backend: widget.dashboard!,
+          onLogout: _logout,
+        );
+      }
       if (widget.clients != null) {
         return ClientsPage(
           session: _session!,
@@ -173,6 +189,7 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
       }
       return WorkspacePage(
         key: ValueKey(_session!.user['id']),
+        analysisLaunch: widget.analysisLaunch,
         session: _session!,
         backend: widget.backend,
         onLogout: _logout,
@@ -225,7 +242,9 @@ class WorkspacePage extends StatefulWidget {
     required this.session,
     required this.backend,
     required this.onLogout,
+    this.analysisLaunch,
   });
+  final DashboardAnalysisLaunch? analysisLaunch;
   final Session session;
   final WorkspaceBackend backend;
   final Future<void> Function() onLogout;
@@ -240,7 +259,20 @@ class _WorkspacePageState extends State<WorkspacePage> {
   @override
   void initState() {
     super.initState();
-    state = WorkspaceController(widget.session, widget.backend)..initialize();
+    state = WorkspaceController(widget.session, widget.backend);
+    _initialize();
+  }
+
+  Future<void> _initialize() async {
+    await state.initialize();
+    final launch = widget.analysisLaunch;
+    if (mounted &&
+        launch != null &&
+        state.brand?.id == launch.brand &&
+        state.ready) {
+      draft.text = launch.prompt;
+      setState(() {});
+    }
   }
 
   @override
@@ -327,6 +359,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
           '/mensagens',
           '/whatsapp',
           '/clientes',
+          '/dashboard',
         ].contains(safe) &&
         state.access?.brandActive == true &&
         state.access?.maintenance == false &&

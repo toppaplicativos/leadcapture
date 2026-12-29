@@ -10,6 +10,7 @@ import 'src/radar/api.dart';
 import 'src/inbox/api.dart';
 import 'src/connections/api.dart';
 import 'src/clients/api.dart';
+import 'src/dashboard/api.dart';
 import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
 
@@ -36,6 +37,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.inbox,
     this.connections,
     this.clients,
+    this.dashboard,
     this.desktopMenuStore = const SecureDesktopMenuStore(),
   });
   final LeadBackend backend;
@@ -46,6 +48,7 @@ class LeadCaptureApp extends StatelessWidget {
   final InboxBackend? inbox;
   final ConnectionsBackend? connections;
   final ClientsBackend? clients;
+  final DashboardBackend? dashboard;
   final DesktopMenuStore desktopMenuStore;
   @override
   Widget build(BuildContext context) => DesktopMenuHost(
@@ -78,6 +81,7 @@ class LeadCaptureApp extends StatelessWidget {
                 '/mensagens',
                 '/whatsapp',
                 '/clientes',
+                '/dashboard',
               ].contains(ModalRoute.of(c)?.settings.arguments)
               ? ModalRoute.of(c)!.settings.arguments as String
               : '/assistente',
@@ -99,6 +103,16 @@ class LeadCaptureApp extends StatelessWidget {
             store: store,
             backend: workspace,
             radar: radar ?? HttpRadarBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
+        '/dashboard': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            dashboard: dashboard ?? HttpDashboardBackend(),
             verified: args is Session ? args : null,
           );
         },
@@ -143,7 +157,12 @@ class LeadCaptureApp extends StatelessWidget {
             auth: backend,
             store: store,
             backend: workspace,
-            verified: args is Session ? args : null,
+            verified: args is DashboardAnalysisLaunch
+                ? args.session
+                : args is Session
+                ? args
+                : null,
+            analysisLaunch: args is DashboardAnalysisLaunch ? args : null,
           );
         },
       },

@@ -30,6 +30,7 @@ import messagesRoutes from "./routes/messages";
 import companiesRoutes from "./routes/companies";
 import clientsRoutes from "./routes/clients";
 import nativeClientsRoutes from "./routes/nativeClients";
+import nativeDashboardRoutes from "./routes/nativeDashboard";
 import { rateLimit } from "./middleware/rateLimit";
 import { lgpdPublicRoutes, lgpdAdminRoutes } from "./routes/lgpd";
 import agentSilencesRoutes from "./routes/agentSilences";
@@ -774,6 +775,7 @@ app.use("/api/admin-agent", authMiddleware, requireModuleAndPlan("agent_workspac
 app.use("/api/media", authMiddleware, mediaRoutes);
 app.use("/api/gallery", authMiddleware, galleryRoutes);
 app.use("/api/companies", authMiddleware, companiesRoutes);
+app.use("/api/dashboard-native", rateLimit({name:"dashboard_native",max:60,windowMs:60_000}),nativeDashboardRoutes);
 app.use("/api/clients-native", rateLimit({ name: "clients_native", max: 120, windowMs: 60_000 }), nativeClientsRoutes);
 app.use("/api/clients", authMiddleware, rateLimit({ name: "clients", max: 200, windowMs: 60_000 }), clientsRoutes);
 app.use(

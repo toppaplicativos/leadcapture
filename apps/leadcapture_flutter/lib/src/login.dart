@@ -110,6 +110,7 @@ class _LoginPageState extends State<LoginPage> {
           '/mensagens',
           '/whatsapp',
           '/clientes',
+          '/dashboard',
         ].contains(widget.returnPath)
         ? widget.returnPath
         : '/assistente',

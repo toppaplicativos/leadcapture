@@ -162,7 +162,6 @@ void main() {
       await tester.tap(find.byTooltip('Todas as ferramentas'));
       await tester.pumpAndSettle();
       expect(find.text('Todas as ferramentas'), findsOneWidget);
-      expect(find.text('Web'), findsWidgets);
       if (find.text('Galeria').evaluate().isEmpty) {
         await tester.scrollUntilVisible(
           find.text('Galeria'),
@@ -171,6 +170,16 @@ void main() {
         );
       }
       await tester.ensureVisible(find.text('Galeria').last);
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Galeria').last,
+            matching: find.byType(ListTile),
+          ),
+          matching: find.text('Web'),
+        ),
+        findsOneWidget,
+      );
       await tester.tap(find.text('Galeria').last);
       await tester.pumpAndSettle();
       expect(find.text('Abrir Galeria?'), findsOneWidget);

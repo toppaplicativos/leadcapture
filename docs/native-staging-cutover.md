@@ -89,3 +89,9 @@ pendentes e então desligar a integração/rota via configuração; não apagar
 tabelas ou repetir uma operação incerta. Provar saúde após mudança.
 A interface Flutter é incremental; a API e o sistema legado são preservados
 até cada função passar homologação com o mesmo contrato.
+
+### Trava de fornecedor (última revisão)
+A captação gerenciada está bloqueada no código até escolher fonte com direitos
+de CRM persistente/mapa/export e concluir teto de orçamento compartilhado.
+A evidência QA sintética continua válida. Ver radar-provider-readiness.md.
+Geoapify é uma candidata, sem troca ou chamadas reais efetuadas.

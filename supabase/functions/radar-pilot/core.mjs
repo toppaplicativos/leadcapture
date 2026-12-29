@@ -219,7 +219,7 @@ async function capture(db,u,b,body,k,now){
     VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12::jsonb) RETURNING *`,
     [u,b,op,fingerprint,crypto.randomUUID(),review?'review':'completed',JSON.stringify(ids),ids.length,auto?.runId??null,auto?.limit??null,sig,JSON.stringify(receipt)]);
 }
-export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabled=false,jobsEnabled=false,workerSecret='',authEnabled=false,sessionSecret='',origins=[],clock=Date.now}){
+export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabled=false,captureEnabled=false,jobsEnabled=false,workerSecret='',authEnabled=false,sessionSecret='',origins=[],clock=Date.now}){
   // Fail closed before requests if no separate strong ticket secret.
   let keys;
   const authReady=authEnabled&&typeof sessionSecret==='string'&&enc.encode(sessionSecret).length>=32&&![jwtSecret,ticketSecret,workerSecret].includes(sessionSecret);
@@ -237,6 +237,15 @@ export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabl
       keys??=Promise.all([key(jwtSecret),key(ticketSecret)]);
       const [jwt,tickets]=await keys,now=clock();
       const url=new URL(req.url),route=url.pathname.split('/').filter(Boolean).at(-1);
+      // A handler must explicitly admit capture. The managed Edge entry point
+      // does not: Google Places and the Google-shaped Rapid route have no
+      // verified rights for persistent CRM records and an external map.
+      // Block exploration, old tickets, new jobs, and workers before provider
+      // I/O, quota reservations, data changes or lease claims. Login, read and
+      // recovery/cancellation remain available for controlled QA.
+      if(!captureEnabled&&['radar-location','radar-explore','radar-capture-v2','radar-jobs-create','radar-worker'].includes(route)){
+        fail('provider_rights_unverified',503);
+      }
       if(req.method==='POST'&&route==='radar-worker'){
         if(!jobReady||origin)fail('radar_worker_disabled',503);
         // Cron sends a one-use signed ticket, never the persistent secret.

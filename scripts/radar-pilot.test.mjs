@@ -23,7 +23,7 @@ const transaction=work=>{
 const place=(id,lat= -3.73,phone='85999991111')=>({id,displayName:{text:'QA '+id},formattedAddress:'Rua QA, Fortaleza',internationalPhoneNumber:phone,location:{latitude:lat,longitude:-38.52},rating:4.8,userRatingCount:20,websiteUri:'https://example.test'});
 let calls=0, providerFails=false, supplied=[place('p1'),place('p2',-3.73,'85999992222'),place('p3',-3.73,'85999993333'),place('outside',-7,'85999994444'),place('optout',-3.73,'85999995555')];
 const provider=async()=>{calls++;if(providerFails)throw new Error('fixture provider lost reply');return supplied;};
-const make=(enabled=true)=>createHandler({transaction,provider,jwtSecret:secret,ticketSecret,enabled,origins:['https://qa.example.test']});
+const make=(enabled=true)=>createHandler({transaction,provider,captureEnabled:true,jwtSecret:secret,ticketSecret,enabled,origins:['https://qa.example.test']});
 let handler=make();
 const req=async(route,body,opts={})=>{
   const res=await (opts.handler||handler)(new Request('https://edge.qa.test/functions/v1/radar-pilot/'+route,{
@@ -62,6 +62,16 @@ test('disabled, unenrolled, wrong brand and invalid/expired/staff tokens fail be
  assert.equal((await req('radar-explore',explore)).status,403);assert.equal(calls,0);
  await db.exec("INSERT INTO radar_pilot_brands VALUES('owner','a',true,10,10)");
  assert.equal((await req('radar-explore',explore,{origin:'https://evil.test'})).status,403);
+});
+test('unreviewed live provider gate refuses search, old capture tickets, queue and worker; permits safe reads',async()=>{
+ const noCapture=createHandler({transaction,provider,jwtSecret:secret,ticketSecret,enabled:true,jobsEnabled:true,workerSecret:'fixture-worker-strong-secret-123456'});
+ const before=calls,existing=await count();
+ for(const [route,input] of [['radar-location?q=Fortaleza',undefined],['radar-explore',explore],['radar-capture-v2',{operationId:op(999),leads:[]}],['radar-jobs-create',{operationId:op(999)}],['radar-worker',{}]]){
+  const r=await req(route,input,{handler:noCapture});assert.equal(r.status,503,route);assert.equal(r.data.error,'provider_rights_unverified',route);
+ }
+ assert.equal(calls,before);assert.equal(await count(),existing);
+ assert.equal((await req('radar-context',undefined,{handler:noCapture,brand:''})).status,200);
+ assert.equal((await req('radar-operations',undefined,{handler:noCapture})).status,200);
 });
 test('stored session and active Radar context boot independently',async()=>{
  const r=await req('radar-context',undefined,{brand:''});
@@ -151,7 +161,7 @@ test('missing source RLS fails closed, no provider calls',async()=>{
 });
 
 const workerSecret='fixture-only-worker-secret-unique-long-enough';
-const jobHandler=createHandler({transaction,provider,jwtSecret:secret,ticketSecret,enabled:true,jobsEnabled:true,workerSecret});
+const jobHandler=createHandler({transaction,provider,captureEnabled:true,jwtSecret:secret,ticketSecret,enabled:true,jobsEnabled:true,workerSecret});
 const jobBody=n=>({jobId:op(n),query:'restaurante',location:'Fortaleza',latitude:-3.73,longitude:-38.52,radius:3000,maxResults:5,runAt:new Date(Date.now()+120000+n*1000).toISOString(),confirm:true});
 function workerTicket(key=workerSecret,ts=Math.floor(Date.now()/1000),nonce=randomBytes(16).toString('hex')){
  return ts+'.'+nonce+'.'+createHmac('sha256',key).update('radar-worker:'+ts+':'+nonce).digest('hex');

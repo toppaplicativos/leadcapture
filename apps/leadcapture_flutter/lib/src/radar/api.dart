@@ -402,6 +402,8 @@ class HttpRadarBackend implements RadarBackend {
                 : 'Conecte um WhatsApp desta organização ou desative a validação.',
           'radar_pilot_not_enrolled' =>
             'Organização não habilitada para o piloto.',
+          'provider_rights_unverified' =>
+            'Captação externa pausada até confirmar licença e limite de custos. Seu histórico continua disponível.',
           'provider_budget' =>
             'Limite de consultas do piloto atingido. Aguarde.',
           'invalid_prospect_ticket' =>

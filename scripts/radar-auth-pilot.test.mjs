@@ -9,7 +9,7 @@ let tail=Promise.resolve();
 const transaction=work=>{const p=tail.then(async()=>{await db.exec('BEGIN; SET LOCAL ROLE leadcapture_radar_edge');try{const v=await work(db);await db.exec('COMMIT');return v;}catch(e){await db.exec('ROLLBACK');throw e;}});tail=p.catch(()=>{});return p;};
 let providerCalls=0;
 const provider=async()=>{providerCalls++;return [{id:'qa-place',displayName:{text:'Loja fictícia'},formattedAddress:'Rua QA, Fortaleza',internationalPhoneNumber:'85999991111',location:{latitude:-3.73,longitude:-38.52},rating:4.8,userRatingCount:5}];};
-const make=(enabled=true,authEnabled=true,session=sessionSecret)=>createHandler({transaction,provider,jwtSecret:legacySecret,ticketSecret,sessionSecret:session,enabled,authEnabled,origins:['https://qa.example.test']});
+const make=(enabled=true,authEnabled=true,session=sessionSecret)=>createHandler({transaction,provider,captureEnabled:true,jwtSecret:legacySecret,ticketSecret,sessionSecret:session,enabled,authEnabled,origins:['https://qa.example.test']});
 const handler=make();
 const req=async(route,body,headers={},h=handler)=>{const r=await h(new Request('https://edge.qa.test/functions/v1/radar-pilot/'+route,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...headers},...(body===undefined?{}:{body:JSON.stringify(body)})}));return {status:r.status,data:await r.json(),headers:r.headers};};
 const login=(email='owner@example.invalid',password=fixturePassword,h=handler)=>req('radar-login',{email,password,confirm:true},{},h);

@@ -10,7 +10,8 @@ if(process.env.RADAR_PGLITE_MODULE){
  const err=load('../src/services/nativeOrderOperations.ts',{'../config/database':db,'./productVolumePricing':{}});
  const plannerMod=load('../src/services/nativeCampaignPlanning.ts',{'../config/database':db,'./nativeOrderOperations':err});
  const labMod=load('../src/services/nativeCampaignConsentLab.ts',{'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignPlanning':plannerMod});
- const sandboxMod=load('../src/services/nativeCampaignSandbox.ts',{'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignPlanning':plannerMod});
+ const status=load('../src/services/nativeCampaignSandboxStatus.ts');
+ const sandboxMod=load('../src/services/nativeCampaignSandbox.ts',{'./nativeCampaignSandboxStatus':status,'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignPlanning':plannerMod});
  const planner=new plannerMod.NativeCampaignPlanning(),svc=new labMod.NativeCampaignConsentLab(),a={userId:'owner',brandId:'a'},b={userId:'owner',brandId:'b'};
  const pid='1'.repeat(32),otherPlan='2'.repeat(32),noWA='3'.repeat(32);
  let n=100;const op=()=>String(++n).padStart(32,'0');

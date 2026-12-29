@@ -7,7 +7,8 @@ if(process.env.RADAR_PGLITE_MODULE){
  const db={getPool:()=>({getConnection:async()=>({query:run,release:()=>{}})})};
  const base=load('../src/services/nativeOrderOperations.ts',{'../config/database':db,'./productVolumePricing':{}});
  const mod=load('../src/services/nativeCampaignPlanning.ts',{'../config/database':db,'./nativeOrderOperations':base});
- const sandbox=load('../src/services/nativeCampaignSandbox.ts',{'../config/database':db,'./nativeOrderOperations':base,'./nativeCampaignPlanning':mod});
+ const status=load('../src/services/nativeCampaignSandboxStatus.ts');
+ const sandbox=load('../src/services/nativeCampaignSandbox.ts',{'./nativeCampaignSandboxStatus':status,'../config/database':db,'./nativeOrderOperations':base,'./nativeCampaignPlanning':mod});
  const consentLab=load('../src/services/nativeCampaignConsentLab.ts',{'../config/database':db,'./nativeOrderOperations':base,'./nativeCampaignPlanning':mod});
  const svc=new mod.NativeCampaignPlanning(),a={userId:'owner',brandId:'a'},b={userId:'owner',brandId:'b'};
  await pg.exec(`

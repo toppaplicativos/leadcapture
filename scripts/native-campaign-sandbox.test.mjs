@@ -16,7 +16,8 @@ if(process.env.RADAR_PGLITE_MODULE){
  const db={getPool:()=>({getConnection:async()=>({query:runQuery,release:()=>{}})})};
  const err=load('../src/services/nativeOrderOperations.ts',{'../config/database':db,'./productVolumePricing':{}});
  const planning=load('../src/services/nativeCampaignPlanning.ts',{'../config/database':db,'./nativeOrderOperations':err});
- const mod=load('../src/services/nativeCampaignSandbox.ts',{'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignPlanning':planning});
+ const status=load('../src/services/nativeCampaignSandboxStatus.ts');
+ const mod=load('../src/services/nativeCampaignSandbox.ts',{'./nativeCampaignSandboxStatus':status,'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignPlanning':planning});
  const consentLab=load('../src/services/nativeCampaignConsentLab.ts',{'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignPlanning':planning});
  const svc=new mod.NativeCampaignSandbox(),a={userId:'owner',brandId:'a'},other={userId:'owner',brandId:'b'};
  const pid='1'.repeat(32),p2='2'.repeat(32),p3='3'.repeat(32),p4='4'.repeat(32),p5='5'.repeat(32),p6='6'.repeat(32),p7='7'.repeat(32),p8='8'.repeat(32);

@@ -1,7 +1,8 @@
-import {createHash,randomUUID} from "crypto";
+import {createHash,randomUUID,randomBytes} from "crypto";
 import {getPool} from "../config/database";
 import {OrderOperationError} from "./nativeOrderOperations";
 import {parseBlocks,parseStrategy} from "./nativeCampaignPlanning";
+import {fakeQaStatus,projectQaStatus,qaStatuses,qaStatusScenarios} from "./nativeCampaignSandboxStatus";
 import type {CampaignScope} from "./nativeCampaignPlanning";
 
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
@@ -15,7 +16,7 @@ const scope="user_id=? AND brand_id=?";
 const runScope=scope+" AND run_id=?";
 const runKey=(s:CampaignScope,id:string)=>[s.userId,s.brandId,id];
 const actions=["start","pause","stop","process","reconcile","retry","withdraw"] as const;
-const scenarios=["normal","lost_ack","not_accepted","interrupted"] as const;
+const scenarios=["normal","lost_ack","not_accepted","interrupted","callback_only"] as const;
 type Command={run_id:string;operation_id:string;revision:number;action:typeof actions[number];scenario:typeof scenarios[number]|null;actor:number|null};
 type Lease={seq:number;attempt:number;token:string;scenario:typeof scenarios[number]};
 const runCols="id,plan_id,plan_version,plan_fingerprint,title,account,actor_count,block_count,omitted_count,state,revision,created_at,updated_at";
@@ -42,6 +43,80 @@ export class NativeCampaignSandbox{
    if(write&&!enabled)fail("sandbox_disabled",403);
    const result=await fn(db,enabled,available);await db.query("COMMIT");return result;
   }catch(e){await db.query("ROLLBACK").catch(()=>{});throw e;}finally{db.release();}
+ }
+ private async statusAvailable(db:Db){
+  const [t]=await db.query<any[]>("SELECT to_regclass('native_campaign_sandbox_status_attempts') AS attempts,to_regclass('native_campaign_sandbox_status_events') AS events");
+  return !!t[0]?.attempts&&!!t[0]?.events;
+ }
+ private async statusEnabled(db:Db,enabled=true){
+  return enabled&&process.env.NATIVE_CAMPAIGN_SANDBOX_STATUS_ENABLED==="true"&&await this.statusAvailable(db);
+ }
+ private async statusAttempts(db:Db,s:CampaignScope,id:string){
+  const [rs]=await db.query<any[]>("SELECT seq,attempt,actor,qa_key,correlation,message_id,created_at FROM native_campaign_sandbox_status_attempts WHERE "+runScope+" ORDER BY seq,attempt",runKey(s,id));
+  return rs;
+ }
+ private async statusEvents(db:Db,s:CampaignScope,id:string){
+  const [rs]=await db.query<any[]>("SELECT seq,attempt,run_revision,event_id,status,scenario,outcome,occurred_at,received_at FROM native_campaign_sandbox_status_events WHERE "+runScope+" ORDER BY run_revision",runKey(s,id));
+  return rs;
+ }
+ private async statusView(db:Db,s:CampaignScope,r:any,enabled:boolean){
+  const available=await this.statusAvailable(db),active=available&&await this.statusEnabled(db,enabled);
+  const ts=await this.tasks(db,s,r.id),es=await this.events(db,s,r.id);
+  const attempts=available?await this.statusAttempts(db,s,r.id):[],events=available?await this.statusEvents(db,s,r.id):[];
+  const [actors]=await db.query<any[]>("SELECT actor,consent FROM native_campaign_sandbox_actors WHERE "+runScope+" ORDER BY actor",runKey(s,r.id));
+  const rows=attempts.map(a=>{
+   const t=ts.find(x=>x.seq===a.seq);
+   if(!t||t.actor!==a.actor||a.attempt>t.attempts)fail("sandbox_status_inconsistent",503);
+   const accepted=es.some(e=>e.seq===a.seq&&e.attempt===a.attempt&&e.outcome==="accepted");
+   const prior=events.filter(e=>e.seq===a.seq&&e.attempt===a.attempt);
+   if(prior.some(e=>e.outcome==="matched")&&!accepted)fail("sandbox_status_inconsistent",503);
+   const {qa_key,...safe}=a;
+   return {...safe,accepted,task_state:t.state,consent:actors.find(x=>x.actor===a.actor)?.consent===true,...projectQaStatus(accepted,prior)};
+  });
+  const counts={attempts:rows.length,accepted:rows.filter(x=>x.accepted).length,uncertain:rows.filter(x=>x.status==="uncertain").length,sent:rows.filter(x=>!!x.sent_at&&!x.conflict).length,delivered:rows.filter(x=>x.delivered).length,read:rows.filter(x=>x.read).length,failed:rows.filter(x=>x.failed).length,conflict:rows.filter(x=>x.conflict).length,quarantined:events.filter(x=>!["matched","duplicate_event","no_event"].includes(x.outcome)).length,duplicates:events.filter(x=>x.outcome==="duplicate_event").length};
+  return {synthetic:true,dispatch_enabled:false,available,enabled:active,run_id:r.id,plan_id:r.plan_id,plan_version:Number(r.plan_version),revision:Number(r.revision),queue_state:r.state,source_current:await this.current(db,s,r),counts,attempts:rows,events};
+ }
+ async statusDetail(s:CampaignScope,raw:any){
+  keys(raw,["run_id"]);if(!uuid(raw.run_id))fail("invalid_sandbox_input");
+  return this.tx(s,false,async(db,enabled,available)=>{if(!available)fail("sandbox_unavailable",503);return this.statusView(db,s,await this.run(db,s,raw.run_id),enabled);});
+ }
+ async statusCommand(s:CampaignScope,raw:any){
+  keys(raw,["run_id","operation_id","revision","seq","attempt","status","scenario"]);
+  if(!uuid(raw.run_id)||!uuid(raw.operation_id)||!Number.isSafeInteger(raw.revision)||raw.revision<1||!Number.isInteger(raw.seq)||raw.seq<1||raw.seq>60||!Number.isInteger(raw.attempt)||raw.attempt<1||raw.attempt>3||!qaStatuses.includes(raw.status)||!qaStatusScenarios.includes(raw.scenario))fail("invalid_sandbox_input");
+  const fingerprint=hash([raw.run_id,raw.revision,raw.seq,raw.attempt,raw.status,raw.scenario]);
+  return this.tx(s,true,async(db,enabled)=>{
+   if(!await this.statusEnabled(db,enabled))fail("sandbox_status_disabled",403);
+   const r=await this.run(db,s,raw.run_id,true);
+   const [old]=await db.query<any[]>("SELECT fingerprint FROM native_campaign_sandbox_status_events WHERE "+runScope+" AND operation_id=?",[...runKey(s,r.id),raw.operation_id]);
+   if(old.length){if(old[0].fingerprint!==fingerprint)fail("idempotency_conflict",409);return this.statusView(db,s,r,enabled);}
+   if(Number(r.revision)!==raw.revision)fail("revision_conflict",409);
+   const [n]=await db.query<any[]>("SELECT count(*)::int AS n FROM native_campaign_sandbox_status_events WHERE "+runScope,runKey(s,r.id));
+   if(Number(n[0].n)>=300)fail("sandbox_limit",409);
+   const [attempt]= (await this.statusAttempts(db,s,r.id)).filter(x=>x.seq===raw.seq&&x.attempt===raw.attempt);
+   if(!attempt)fail("sandbox_status_attempt_required",409);
+   const ts=await this.tasks(db,s,r.id),task=ts.find(x=>x.seq===attempt.seq);
+   if(!task||task.actor!==attempt.actor||task.attempts!==attempt.attempt)fail("sandbox_status_inconsistent",503);
+   const fake=fakeQaStatus({owner:s.userId,brand:s.brandId,run:r.id,seq:attempt.seq,attempt:attempt.attempt,actor:attempt.actor,correlation:attempt.correlation,message_id:attempt.message_id,created_at:attempt.created_at,key:attempt.qa_key},raw.status,raw.scenario);
+   let outcome=fake.outcome;
+   if(outcome==="matched"){
+    const [dupe]=await db.query<any[]>("SELECT seq,attempt FROM native_campaign_sandbox_status_events WHERE "+runScope+" AND event_id=? AND outcome='matched'",[...runKey(s,r.id),fake.event_id]);
+    if(dupe.length)outcome="duplicate_event";
+    else{
+     const es=await this.events(db,s,r.id),existing=es.find(e=>e.seq===attempt.seq&&e.attempt===attempt.attempt);
+     if(existing?.outcome==="not_accepted"||es.some(e=>e.seq===attempt.seq&&e.attempt!==attempt.attempt&&e.outcome==="accepted"))fail("sandbox_status_inconsistent",503);
+     // A matching provider status proves this fictitious attempt was processed,
+     // not that it succeeded. Never create another attempt or change consent.
+     if(!existing){
+      if(!["leased","uncertain"].includes(task.state))fail("sandbox_status_inconsistent",503);
+      await db.query("INSERT INTO native_campaign_sandbox_provider_events(user_id,brand_id,run_id,seq,attempt,outcome,fake_receipt) VALUES(?,?,?,?,?,'accepted',?)",[...runKey(s,r.id),attempt.seq,attempt.attempt,"fake-"+hash([r.id,attempt.seq,attempt.attempt,"callback"]).slice(0,20)]);
+     }
+     if(["leased","uncertain"].includes(task.state))await this.change(db,s,r.id,task.seq,"confirmed");
+    }
+   }
+   await db.query("INSERT INTO native_campaign_sandbox_status_events(user_id,brand_id,run_id,seq,attempt,run_revision,operation_id,fingerprint,event_id,status,scenario,outcome,occurred_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",[...runKey(s,r.id),attempt.seq,attempt.attempt,Number(r.revision)+1,raw.operation_id,fingerprint,fake.event_id,raw.status,raw.scenario,outcome,fake.occurred_at]);
+   await this.touch(db,s,r);
+   return this.statusView(db,s,await this.run(db,s,r.id),enabled);
+  });
  }
  private async plan(db:Db,s:CampaignScope,id:string,lock=false){
   const [r]=await db.query<any[]>("SELECT id,version,title,goal,audience_note,blocks,strategy,archived FROM native_campaign_plans WHERE "+scope+" AND id=?"+(lock?" FOR SHARE":""),runKey(s,id));
@@ -76,7 +151,7 @@ export class NativeCampaignSandbox{
   const ts=await this.tasks(db,s,r.id),es=await this.events(db,s,r.id);
   const [actors]=await db.query<any[]>("SELECT actor,consent,withdrawn_at FROM native_campaign_sandbox_actors WHERE "+runScope+" ORDER BY actor",runKey(s,r.id));
   const {plan_fingerprint,...safe}=r;
-  return {run:{...safe,source_current:await this.current(db,s,r),mutation_enabled:enabled,actors,
+  return {run:{...safe,source_current:await this.current(db,s,r),mutation_enabled:enabled,status_enabled:await this.statusEnabled(db,enabled),actors,
    tasks:ts.map(({lease_token,...t})=>t),events:es},synthetic:true,dispatch_enabled:false};
  }
  async list(s:CampaignScope,raw:any){
@@ -164,6 +239,7 @@ export class NativeCampaignSandbox{
     await db.query("UPDATE native_campaign_sandbox_tasks SET state='blocked' WHERE "+runScope+" AND actor=? AND state IN ('queued','failed')",[...runKey(s,r.id),c.actor]);
    }else if(c.action==="process"){
     if(r.state!=="running"||pending||!next||Number(next.attempts)>=3)fail("sandbox_pending_confirmation",409);
+    if(c.scenario==="callback_only"&&!await this.statusEnabled(db))fail("sandbox_status_disabled",403);
     const [a]=await db.query<any[]>("SELECT consent FROM native_campaign_sandbox_actors WHERE "+runScope+" AND actor=?",[...runKey(s,r.id),next.actor]);
     if(a.length!==1||a[0].consent!==true){await this.change(db,s,r.id,next.seq,"blocked");}
     else{
@@ -204,6 +280,11 @@ export class NativeCampaignSandbox{
      await this.touch(db,s,r,r.state==="running"&&next==="queued"?"paused":undefined);return false;
     }
     const outcome=reserve.scenario==="not_accepted"?"not_accepted":"accepted";
+    if(outcome==="accepted"&&await this.statusEnabled(db)){
+     const scopeKey=[s.userId,s.brandId,r.id,t.seq,reserve.attempt];
+     await db.query("INSERT INTO native_campaign_sandbox_status_attempts(user_id,brand_id,run_id,seq,attempt,actor,qa_key,correlation,message_id) VALUES(?,?,?,?,?,?,?,?,?)",[...runKey(s,r.id),t.seq,reserve.attempt,t.actor,randomBytes(32).toString("hex"),"qa-"+hash([...scopeKey,"correlation"]).slice(0,32),"qa-msg-"+hash([...scopeKey,"message"]).slice(0,32)]);
+    }
+    if(reserve.scenario==="callback_only")return true;
     await db.query("INSERT INTO native_campaign_sandbox_provider_events(user_id,brand_id,run_id,seq,attempt,outcome,fake_receipt) VALUES(?,?,?,?,?,?,?)",[...runKey(s,r.id),t.seq,reserve.attempt,outcome,"fake-"+hash([r.id,t.seq,reserve.attempt,outcome]).slice(0,20)]);
     return true;
    });
@@ -211,7 +292,7 @@ export class NativeCampaignSandbox{
     const r=await this.run(db,s,c.run_id,true),ts=await this.tasks(db,s,r.id),t=ts.find(x=>x.seq===reserve.seq);
     if(!t||t.state!=="leased"||t.lease_token!==reserve.token)return;
     const es=await this.events(db,s,r.id),ev=es.find(e=>e.seq===t.seq&&e.attempt===reserve.attempt);
-    if(!ev||reserve.scenario==="lost_ack"){await this.change(db,s,r.id,t.seq,"uncertain");}
+    if(!ev||["lost_ack","callback_only"].includes(reserve.scenario)){await this.change(db,s,r.id,t.seq,"uncertain");}
     else await this.change(db,s,r.id,t.seq,await this.terminalOutcome(db,s,r,t,ev));
     await this.touch(db,s,r);
    });

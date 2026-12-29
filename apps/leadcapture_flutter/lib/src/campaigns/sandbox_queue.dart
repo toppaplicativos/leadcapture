@@ -3,6 +3,7 @@ import '../backend.dart';
 import '../design.dart';
 import '../workspace/api.dart';
 import 'api.dart';
+import 'sandbox_status.dart';
 
 /// An explicitly synthetic queue. No live recipients, account credentials or
 /// outbound provider. Every next step requires an operator click.
@@ -68,6 +69,9 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
         setState(() {
           listing = l;
           run = r;
+          if (scenario == 'callback_only' && r?.statusEnabled != true) {
+            scenario = 'normal';
+          }
           checkRequired = false;
         });
       }
@@ -188,7 +192,10 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
       if (mounted && g == generation) {
         setState(() {
           run = next;
-          if (action == 'retry') scenario = 'normal';
+          if (action == 'retry' ||
+              (scenario == 'callback_only' && !next.statusEnabled)) {
+            scenario = 'normal';
+          }
         });
       }
     } catch (e) {
@@ -397,6 +404,28 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
                 ),
               ),
             ),
+          if (r.statusEnabled && widget.api is SandboxStatusBackend) ...[
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed: busy || checkRequired
+                    ? null
+                    : () async {
+                        await openSandboxStatus(
+                          context,
+                          api: widget.api as SandboxStatusBackend,
+                          session: widget.session,
+                          brand: widget.brand,
+                          run: r,
+                        );
+                        if (mounted) await load(select: r.id);
+                      },
+                icon: const Icon(Icons.fact_check_outlined),
+                label: const Text('Status de entrega'),
+              ),
+            ),
+          ],
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
@@ -439,10 +468,11 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
               ),
               items: [
                 for (final e in sandboxScenarios.entries)
-                  DropdownMenuItem(
-                    value: e.key,
-                    child: Text(e.value, overflow: TextOverflow.ellipsis),
-                  ),
+                  if (e.key != 'callback_only' || r.statusEnabled)
+                    DropdownMenuItem(
+                      value: e.key,
+                      child: Text(e.value, overflow: TextOverflow.ellipsis),
+                    ),
               ],
               onChanged: can && pending == null
                   ? (v) {

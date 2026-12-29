@@ -591,6 +591,7 @@ const sandboxScenarios = {
   'lost_ack': 'Perda de confirmação',
   'not_accepted': 'Falha sem aceite',
   'interrupted': 'Interrupção após reserva',
+  'callback_only': 'Aguardar retorno de status',
 };
 bool _sandboxMode(JsonMap j) =>
     j['synthetic'] == true && j['dispatch_enabled'] == false;
@@ -637,6 +638,8 @@ class SandboxRun {
         !sandboxStates.containsKey(state) ||
         data['source_current'] is! bool ||
         data['mutation_enabled'] is! bool ||
+        (data.containsKey('status_enabled') &&
+            data['status_enabled'] is! bool) ||
         data['actors'] is! List ||
         data['tasks'] is! List ||
         data['events'] is! List ||
@@ -741,6 +744,7 @@ class SandboxRun {
   int get omitted => _number(data['omitted_count']);
   bool get current => data['source_current'] == true;
   bool get enabled => data['mutation_enabled'] == true;
+  bool get statusEnabled => data['status_enabled'] == true;
   List<JsonMap> get actors => objects(data['actors']);
   List<JsonMap> get tasks => objects(data['tasks']);
   List<JsonMap> get events => objects(data['events']);
@@ -749,6 +753,247 @@ class SandboxRun {
       .firstOrNull;
   int count(String state) => tasks.where((t) => t['state'] == state).length;
   bool get terminal => ['completed', 'stopped'].contains(state);
+}
+
+const qaDeliveryStatuses = {
+  'uncertain': 'Em confirmação',
+  'accepted': 'Aceite QA',
+  'sent': 'Enviado (evento)',
+  'delivered': 'Entregue QA',
+  'read': 'Lido QA',
+  'failed': 'Falha pós-aceite',
+  'conflict': 'Conflito de evidência',
+};
+const qaCallbackTypes = {
+  'sent': 'Enviado',
+  'delivered': 'Entregue',
+  'read': 'Lido',
+  'failed': 'Falha de entrega',
+};
+const qaCallbackScenarios = {
+  'valid': 'Retorno válido',
+  'silence': 'Nenhum retorno',
+  'wrong_sender': 'Remetente incorreto',
+  'wrong_account': 'Outra conta',
+  'wrong_actor': 'Ator incorreto',
+  'wrong_message': 'Mensagem divergente',
+  'wrong_correlation': 'Correlação divergente',
+  'bad_signature': 'Assinatura inválida',
+};
+const qaCallbackOutcomes = {
+  'matched': 'Evidência correlacionada',
+  'duplicate_event': 'Retorno duplicado ignorado',
+  'no_event': 'Sem retorno · incerteza mantida',
+  'scope_mismatch': 'Negócio, conta ou remetente divergente',
+  'actor_mismatch': 'Ator divergente',
+  'message_mismatch': 'Identificador de mensagem divergente',
+  'correlation_mismatch': 'Correlação divergente',
+  'signature_invalid': 'Assinatura inválida',
+};
+const qaStatusCountKeys = [
+  'attempts',
+  'accepted',
+  'uncertain',
+  'sent',
+  'delivered',
+  'read',
+  'failed',
+  'conflict',
+  'quarantined',
+  'duplicates',
+];
+bool _qaDate(dynamic x) => x is String && DateTime.tryParse(x) != null;
+bool _qaRef(dynamic x, String prefix) =>
+    x is String && RegExp('^$prefix[a-f0-9]{32}\$').hasMatch(x);
+
+class SandboxStatusReport {
+  SandboxStatusReport(JsonMap j, SandboxRun run) : data = j {
+    if (!_sandboxMode(j) ||
+        j['run_id'] != run.id ||
+        j['plan_id'] != run.data['plan_id'] ||
+        j['plan_version'] != run.version ||
+        j['revision'] is! int ||
+        revision < run.revision ||
+        j['available'] is! bool ||
+        j['enabled'] is! bool ||
+        j['source_current'] is! bool ||
+        !sandboxStates.containsKey(j['queue_state']) ||
+        (!available && enabled) ||
+        j['attempts'] is! List ||
+        j['events'] is! List ||
+        attempts.length != (j['attempts'] as List).length ||
+        events.length != (j['events'] as List).length ||
+        attempts.length > 60 ||
+        events.length > 300 ||
+        (!available && (attempts.isNotEmpty || events.isNotEmpty)) ||
+        counts.length != qaStatusCountKeys.length ||
+        !qaStatusCountKeys.every(
+          (k) => counts[k] is int && (counts[k] as int) >= 0,
+        ) ||
+        attempts.any(
+          (a) =>
+              a['seq'] is! int ||
+              (a['seq'] as int) < 1 ||
+              (a['seq'] as int) > run.tasks.length ||
+              a['attempt'] is! int ||
+              (a['attempt'] as int) < 1 ||
+              (a['attempt'] as int) > 3 ||
+              a['actor'] is! int ||
+              (a['actor'] as int) < 1 ||
+              (a['actor'] as int) > run.actorCount ||
+              a['actor'] != run.tasks[(a['seq'] as int) - 1]['actor'] ||
+              !_qaRef(a['correlation'], 'qa-') ||
+              !_qaRef(a['message_id'], 'qa-msg-') ||
+              !_qaDate(a['created_at']) ||
+              a.containsKey('qa_key') ||
+              !qaDeliveryStatuses.containsKey(a['status']) ||
+              !sandboxTaskStates.containsKey(a['task_state']) ||
+              [
+                'accepted',
+                'consent',
+                'conflict',
+                'delivery_implied',
+                'delivered',
+                'read',
+                'failed',
+              ].any((k) => a[k] is! bool) ||
+              [
+                'sent_at',
+                'delivered_at',
+                'read_at',
+                'failed_at',
+              ].any((k) => a[k] != null && !_qaDate(a[k])),
+        ) ||
+        attempts.map((a) => "${a['seq']}:${a['attempt']}").toSet().length !=
+            attempts.length ||
+        events.any(
+          (e) =>
+              !qaCallbackTypes.containsKey(e['status']) ||
+              !qaCallbackScenarios.containsKey(e['scenario']) ||
+              !qaCallbackOutcomes.containsKey(e['outcome']) ||
+              e['run_revision'] is! int ||
+              (e['run_revision'] as int) > revision ||
+              (e['run_revision'] as int) < 2 ||
+              !_qaDate(e['received_at']) ||
+              (e['outcome'] == 'no_event'
+                  ? (e['event_id'] != null || e['occurred_at'] != null)
+                  : (!_qaRef(e['event_id'], 'qa-evt-') ||
+                        !_qaDate(e['occurred_at']))) ||
+              !attempts.any(
+                (a) => a['seq'] == e['seq'] && a['attempt'] == e['attempt'],
+              ),
+        ) ||
+        events.map((e) => e['run_revision']).toSet().length != events.length) {
+      throw _bad;
+    }
+    final matched = events.where((e) => e['outcome'] == 'matched').toList();
+    if (matched.map((e) => e['event_id']).toSet().length != matched.length) {
+      throw _bad;
+    }
+    for (final a in attempts) {
+      String? when(String type) {
+        final times =
+            matched
+                .where(
+                  (e) =>
+                      e['seq'] == a['seq'] &&
+                      e['attempt'] == a['attempt'] &&
+                      e['status'] == type,
+                )
+                .map((e) => str(e['occurred_at']))
+                .toList()
+              ..sort();
+        return times.firstOrNull;
+      }
+
+      final sent = when('sent'),
+          delivered = when('delivered'),
+          read = when('read'),
+          failed = when('failed');
+      final conflict = failed != null && (delivered != null || read != null);
+      final state = conflict
+          ? 'conflict'
+          : read != null
+          ? 'read'
+          : delivered != null
+          ? 'delivered'
+          : failed != null
+          ? 'failed'
+          : sent != null
+          ? 'sent'
+          : a['accepted'] == true
+          ? 'accepted'
+          : 'uncertain';
+      bool equalDate(dynamic x, String? y) =>
+          x == null && y == null ||
+          x is String && y != null && DateTime.parse(x) == DateTime.parse(y);
+      if (!equalDate(a['sent_at'], sent) ||
+          !equalDate(a['delivered_at'], delivered) ||
+          !equalDate(a['read_at'], read) ||
+          !equalDate(a['failed_at'], failed) ||
+          a['status'] != state ||
+          a['conflict'] != conflict ||
+          a['delivered'] !=
+              (!conflict && (delivered != null || read != null)) ||
+          a['read'] != (!conflict && read != null) ||
+          a['failed'] != (!conflict && failed != null) ||
+          a['delivery_implied'] !=
+              (!conflict && read != null && delivered == null) ||
+          ((sent != null ||
+                  delivered != null ||
+                  read != null ||
+                  failed != null) &&
+              a['accepted'] != true)) {
+        throw _bad;
+      }
+    }
+    final expected = {
+      'attempts': attempts.length,
+      'accepted': attempts.where((a) => a['accepted'] == true).length,
+      'uncertain': attempts.where((a) => a['status'] == 'uncertain').length,
+      'sent': attempts
+          .where((a) => a['sent_at'] != null && a['conflict'] == false)
+          .length,
+      'delivered': attempts.where((a) => a['delivered'] == true).length,
+      'read': attempts.where((a) => a['read'] == true).length,
+      'failed': attempts.where((a) => a['failed'] == true).length,
+      'conflict': attempts.where((a) => a['conflict'] == true).length,
+      'quarantined': events
+          .where(
+            (e) => ![
+              'matched',
+              'duplicate_event',
+              'no_event',
+            ].contains(e['outcome']),
+          )
+          .length,
+      'duplicates': events
+          .where((e) => e['outcome'] == 'duplicate_event')
+          .length,
+    };
+    if (expected.entries.any((e) => counts[e.key] != e.value)) throw _bad;
+  }
+  final JsonMap data;
+  int get revision => data['revision'] is int ? data['revision'] as int : 0;
+  bool get available => data['available'] == true;
+  bool get enabled => data['enabled'] == true;
+  List<JsonMap> get attempts => objects(data['attempts']);
+  List<JsonMap> get events => objects(data['events']);
+  JsonMap get counts => object(data['counts']);
+}
+
+abstract interface class SandboxStatusBackend {
+  Future<SandboxStatusReport> sandboxStatus(
+    Session s,
+    String brand,
+    SandboxRun run,
+  );
+  Future<SandboxStatusReport> sandboxStatusCommand(
+    Session s,
+    String brand,
+    SandboxRun run,
+    JsonMap command,
+  );
 }
 
 const consentLabActions = {
@@ -966,7 +1211,8 @@ abstract interface class CampaignBackend {
   );
 }
 
-class HttpCampaignBackend implements CampaignBackend, ConsentLabBackend {
+class HttpCampaignBackend
+    implements CampaignBackend, ConsentLabBackend, SandboxStatusBackend {
   HttpCampaignBackend({http.Client? client, String origin = apiOrigin})
     : client = client ?? http.Client(),
       origin = Uri.parse(origin) {
@@ -1023,6 +1269,12 @@ class HttpCampaignBackend implements CampaignBackend, ConsentLabBackend {
           'consent_lab_plan_required' =>
             'Salve a versão atual com um bloco WhatsApp.',
           'consent_lab_limit' => 'Limite de ensaios ou eventos atingido.',
+          'sandbox_status_disabled' =>
+            'Recebimento de status QA não habilitado.',
+          'sandbox_status_attempt_required' =>
+            'Nenhuma tentativa correlacionável nesta etapa.',
+          'sandbox_status_inconsistent' =>
+            'Recibos inconsistentes. Nenhuma nova ação liberada.',
           'sandbox_disabled' =>
             'Laboratório não habilitado para esta organização.',
           'sandbox_pending_confirmation' =>
@@ -1061,6 +1313,25 @@ class HttpCampaignBackend implements CampaignBackend, ConsentLabBackend {
     }
   }
 
+  @override
+  Future<SandboxStatusReport> sandboxStatus(
+    Session s,
+    String b,
+    SandboxRun run,
+  ) async => SandboxStatusReport(
+    await request(s, b, 'sandbox-status', {'run_id': run.id}),
+    run,
+  );
+  @override
+  Future<SandboxStatusReport> sandboxStatusCommand(
+    Session s,
+    String b,
+    SandboxRun run,
+    JsonMap command,
+  ) async => SandboxStatusReport(
+    await request(s, b, 'sandbox-status-command', command),
+    run,
+  );
   @override
   Future<ConsentLabListing> consentLabList(
     Session s,

@@ -69,7 +69,7 @@ reconciliar recibos antes de fazer fallback ou trocar o motor por marca.
 | Gateway | native-checkout-stripe-test; conta TEST e webhook verificados | NATIVE_CHECKOUT_GATEWAY_TEST_ENABLED + NATIVE_CHECKOUT_TEST_DB_ACK só em banco isolado. Worker NATIVE_CHECKOUT_GATEWAY_TEST_WORKER_ENABLED separado, não usar tokens live. |
 | PWA | build web e domínio de preview isolado | NATIVE_FLUTTER_WEB_ENABLED, NATIVE_FLUTTER_WEB_ACK=isolated-preview-host, NATIVE_FLUTTER_WEB_ORIGIN, NATIVE_FLUTTER_WEB_ROOT; sem DNS/produção até validar. |
 | Avisos/tarefas | native-notifications antes de native-platform-actions; native-notification-preferences | NATIVE_NOTIFICATIONS_ENABLED, NATIVE_PLATFORM_ACTIONS_ENABLED, NATIVE_NOTIFICATION_PREFERENCES_ENABLED. Não ativa push. |
-| Campanhas e fluxos | native-campaign-planning, native-campaign-strategy, native-flow-planning | NATIVE_CAMPAIGN_PLANNING_ENABLED, NATIVE_FLOW_PLANNING_ENABLED; somente planejamento, não habilitar executor/disparo. |
+| Campanhas e fluxos | native-campaign-planning, native-campaign-strategy, native-flow-planning, native-automation-drafts | NATIVE_CAMPAIGN_PLANNING_ENABLED, NATIVE_FLOW_PLANNING_ENABLED, NATIVE_AUTOMATION_DRAFTS_ENABLED; somente planejamento, não habilitar executor/disparo. |
 | Afiliados | native-affiliate-review | NATIVE_AFFILIATE_REVIEW_ENABLED; anotação/revisão, não aprovação/pagamento. |
 | Conta | native-account-settings | NATIVE_ACCOUNT_SETTINGS_ENABLED por usuário; validar troca de senha, revogação de sessão legada ainda pendente. |
 | Galeria privada | native-gallery-private | NATIVE_GALLERY_ENABLED por marca; limites de storage, não tornar pública automaticamente. |

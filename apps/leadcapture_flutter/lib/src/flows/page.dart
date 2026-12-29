@@ -114,17 +114,20 @@ class _FlowsPageState extends State<FlowsPage> {
 
   Future<void> navigate(String path) async {
     if (path == '/fluxos') return;
-    if (await canLeave() && mounted) {
-      c.close(discard: true);
-      await openDesktopDestination(
-        context,
-        path: path,
-        currentPath: '/fluxos',
-        session: widget.session,
-        access: c.access,
-        enabled: c.ready,
-      );
+    if (c.writing || c.pending != null) {
+      await canLeave();
+      return;
     }
+    // Do not clear a draft/detail before a route actually replaces this page.
+    await openDesktopDestination(
+      context,
+      path: path,
+      currentPath: '/fluxos',
+      session: widget.session,
+      access: c.access,
+      enabled: c.ready,
+      confirmLeave: () async => await canLeave() && mounted && c.ready,
+    );
   }
 
   Future<void> brand() async {

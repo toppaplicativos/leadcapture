@@ -103,18 +103,15 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
 
   Future<void> navigate(String path) async {
     if (path == '/configuracoes') return;
-    if (await leave() && mounted) {
-      c.discard();
-      clearPasswords();
-      await openDesktopDestination(
-        context,
-        path: path,
-        currentPath: '/configuracoes',
-        session: widget.session,
-        access: c.access,
-        enabled: c.ready,
-      );
-    }
+    await openDesktopDestination(
+      context,
+      path: path,
+      currentPath: '/configuracoes',
+      session: widget.session,
+      access: c.access,
+      enabled: c.ready,
+      confirmLeave: () async => await leave() && mounted && c.ready,
+    );
   }
 
   Future<void> changeBrand(BrandChoice b) async {

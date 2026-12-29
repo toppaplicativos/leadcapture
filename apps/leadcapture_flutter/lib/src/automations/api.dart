@@ -351,6 +351,14 @@ class HttpAutomationBackend implements AutomationBackend {
             'Uma configuração existente não pôde ser simulada com segurança.',
           'simulation_limit' =>
             'Há mais de 100 regras neste evento. Simulação não confirmada.',
+          'revision_conflict' =>
+            'Outra revisão já foi salva. Confira o histórico antes de editar.',
+          'idempotency_conflict' =>
+            'Operação incompatível com o recibo anterior.',
+          'pilot_disabled' =>
+            'A gravação de projetos ainda não está habilitada nesta organização.',
+          'mandatory_draft_guards' =>
+            'Consentimento, descadastro e revisão são obrigatórios.',
           'inconsistent_simulation_stats' =>
             'O total da última hora não pode superar o total do dia.',
           _ =>

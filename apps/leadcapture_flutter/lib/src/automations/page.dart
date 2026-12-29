@@ -6,6 +6,8 @@ import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
+import 'draft_api.dart';
+import 'draft_studio.dart';
 
 const _paper = Color(0xfff4f7f4),
     _border = Color(0xffdfe7df),
@@ -30,10 +32,12 @@ class AutomationsPage extends StatefulWidget {
     required this.workspace,
     required this.api,
     required this.onLogout,
+    this.draftApi,
   });
   final Session session;
   final WorkspaceBackend workspace;
   final AutomationBackend api;
+  final AutomationDraftBackend? draftApi;
   final Future<void> Function() onLogout;
   @override
   State<AutomationsPage> createState() => _AutomationsPageState();
@@ -51,6 +55,14 @@ class _AutomationsPageState extends State<AutomationsPage> {
       hour = TextEditingController(text: '0'),
       day = TextEditingController(text: '0'),
       ago = TextEditingController(text: '');
+  final editorKey = GlobalKey<RuleStudioState>();
+  late final AutomationDraftBackend? draftApi =
+      widget.draftApi ??
+      (widget.api is HttpAutomationBackend
+          ? HttpAutomationDraftBackend(widget.api as HttpAutomationBackend)
+          : null);
+  Future<bool> leaveEditor() async =>
+      await (editorKey.currentState?.canLeave() ?? Future.value(true));
   int tab = 0;
   String? event;
   String status = 'all';
@@ -73,8 +85,8 @@ class _AutomationsPageState extends State<AutomationsPage> {
     super.dispose();
   }
 
-  void changeTab(int i) {
-    if (tab == i) return;
+  Future<void> changeTab(int i) async {
+    if (tab == i || !await leaveEditor() || !mounted) return;
     c.close();
     setState(() {
       tab = i;
@@ -84,6 +96,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
   }
 
   Future<void> brand() async {
+    if (!await leaveEditor() || !mounted) return;
     final selection = await showModalBottomSheet<BrandChoice>(
       context: context,
       showDragHandle: true,
@@ -108,6 +121,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
     );
     if (mounted && selection != null && selection.id != c.brand?.id) {
       setState(() {
+        tab = 0;
         event = null;
         status = 'all';
         search.clear();
@@ -116,14 +130,28 @@ class _AutomationsPageState extends State<AutomationsPage> {
     }
   }
 
-  void navigate(String path) => openDesktopDestination(
-    context,
-    path: path,
-    currentPath: '/automacoes',
-    session: widget.session,
-    access: c.access,
-    enabled: c.ready,
-  );
+  Future<void> navigate(String path) async {
+    if (path == '/automacoes') return;
+    if (editorKey.currentState?.pending != null ||
+        editorKey.currentState?.writing == true) {
+      await leaveEditor();
+      return;
+    }
+    await openDesktopDestination(
+      context,
+      path: path,
+      currentPath: '/automacoes',
+      session: widget.session,
+      access: c.access,
+      enabled: c.ready,
+      confirmLeave: () async => await leaveEditor() && mounted && c.ready,
+    );
+  }
+
+  Future<void> logout() async {
+    if (await leaveEditor() && mounted) await widget.onLogout();
+  }
+
   Widget panel(
     Widget child, {
     Color color = Colors.white,
@@ -234,7 +262,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
         if (!compact)
           IconButton(
             tooltip: 'Sair',
-            onPressed: widget.onLogout,
+            onPressed: logout,
             icon: const Icon(Icons.logout),
           ),
       ],
@@ -251,22 +279,44 @@ class _AutomationsPageState extends State<AutomationsPage> {
           width: double.infinity,
           child: SegmentedButton<int>(
             showSelectedIcon: false,
-            segments: const [
+            style: MediaQuery.sizeOf(context).width < 600
+                ? SegmentedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 6,
+                    ),
+                  )
+                : null,
+            segments: [
               ButtonSegment(
                 value: 0,
-                label: Text('Regras'),
-                icon: Icon(Icons.bolt),
+                label: const Text('Regras', maxLines: 1, softWrap: false),
+                icon: MediaQuery.sizeOf(context).width < 600
+                    ? null
+                    : const Icon(Icons.bolt),
               ),
               ButtonSegment(
                 value: 1,
-                label: Text('Catálogo'),
-                icon: Icon(Icons.grid_view),
+                label: const Text('Catálogo', maxLines: 1, softWrap: false),
+                icon: MediaQuery.sizeOf(context).width < 600
+                    ? null
+                    : const Icon(Icons.grid_view),
               ),
               ButtonSegment(
                 value: 2,
-                label: Text('Simulador'),
-                icon: Icon(Icons.science_outlined),
+                label: const Text('Simulador', maxLines: 1, softWrap: false),
+                icon: MediaQuery.sizeOf(context).width < 600
+                    ? null
+                    : const Icon(Icons.science_outlined),
               ),
+              if (draftApi != null)
+                ButtonSegment(
+                  value: 3,
+                  label: const Text('Editor', maxLines: 1, softWrap: false),
+                  icon: MediaQuery.sizeOf(context).width < 600
+                      ? null
+                      : const Icon(Icons.edit_note),
+                ),
             ],
             selected: {tab},
             onSelectionChanged: (v) => changeTab(v.first),
@@ -1173,9 +1223,15 @@ class _AutomationsPageState extends State<AutomationsPage> {
     builder: (context, _) {
       final compact = MediaQuery.sizeOf(context).width < 720;
       return PopScope(
-        canPop: c.detail == null && !c.opening,
+        canPop: tab != 3 && c.detail == null && !c.opening,
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop) c.close();
+          if (!didPop) {
+            if (tab == 3) {
+              changeTab(0);
+            } else {
+              c.close();
+            }
+          }
         },
         child: Scaffold(
           backgroundColor: _paper,
@@ -1224,6 +1280,13 @@ class _AutomationsPageState extends State<AutomationsPage> {
                                 ],
                               ),
                             ),
+                          )
+                        : tab == 3 && draftApi != null
+                        ? RuleStudio(
+                            key: editorKey,
+                            session: widget.session,
+                            brand: c.brand!.id,
+                            api: draftApi!,
                           )
                         : tab == 2
                         ? simulator()

@@ -313,6 +313,7 @@ Future<void> openDesktopDestination(
   required Session session,
   required WorkspaceAccess? access,
   required bool enabled,
+  Future<bool> Function()? confirmLeave,
 }) async {
   if (!enabled ||
       session.user['radar_only'] == true ||
@@ -324,6 +325,8 @@ Future<void> openDesktopDestination(
   final matching = tools.where((tool) => tool.path == path);
   if (matching.isEmpty || !desktopToolAllowed(access, matching.first)) return;
   if (isNativeWorkspacePath(path)) {
+    if (confirmLeave != null && !await confirmLeave()) return;
+    if (!context.mounted) return;
     Navigator.of(context).pushReplacementNamed(path, arguments: session);
     return;
   }
@@ -346,7 +349,9 @@ Future<void> openDesktopDestination(
       ],
     ),
   );
-  if (open == true && context.mounted) await openExisting(context, path);
+  if (open != true || !context.mounted) return;
+  if (confirmLeave != null && !await confirmLeave()) return;
+  if (context.mounted) await openExisting(context, path);
 }
 
 /// Canonical navigation catalogue; every presented target is checked again

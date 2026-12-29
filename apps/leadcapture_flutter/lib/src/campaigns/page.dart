@@ -115,17 +115,20 @@ class _CampaignsPageState extends State<CampaignsPage> {
 
   Future<void> navigate(String path) async {
     if (path == '/campanhas') return;
-    if (await canLeave() && mounted) {
-      c.close(discard: true);
-      await openDesktopDestination(
-        context,
-        path: path,
-        currentPath: '/campanhas',
-        session: widget.session,
-        access: c.access,
-        enabled: c.ready,
-      );
+    if (c.writing || c.pending != null) {
+      await canLeave();
+      return;
     }
+    // Do not clear a draft/detail before a route actually replaces this page.
+    await openDesktopDestination(
+      context,
+      path: path,
+      currentPath: '/campanhas',
+      session: widget.session,
+      access: c.access,
+      enabled: c.ready,
+      confirmLeave: () async => await canLeave() && mounted && c.ready,
+    );
   }
 
   Future<void> changeBrand() async {

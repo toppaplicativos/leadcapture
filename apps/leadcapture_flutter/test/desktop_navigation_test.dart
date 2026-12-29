@@ -373,6 +373,68 @@ void main() {
     );
   }
 
+  testWidgets(
+    'cancelled Web destination preserves campaign detail and dirty project',
+    (t) async {
+      t.view.physicalSize = const Size(1440, 900);
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final api = CampaignApi();
+      final nav = MemoryDesktopMenuStore('agentic');
+      await t.pumpWidget(
+        LeadCaptureApp(
+          backend: FakeBackend(),
+          store: MemoryStore()..value = 'fixture-token',
+          workspace: CrmWorkspace()..chatEnabled = true,
+          campaigns: api,
+          desktopMenuStore: nav,
+        ),
+      );
+      await t.pumpAndSettle();
+      await t.tap(find.text('Entrar').first);
+      await t.pumpAndSettle();
+      final query = find.byKey(const Key('desktop-navigation-query'));
+      Future<void> navigateTool(String value, String path) async {
+        await t.enterText(query, value);
+        await t.pumpAndSettle();
+        await t.tap(find.byKey(ValueKey('desktop-tool-$path')));
+        await t.pumpAndSettle();
+      }
+
+      await navigateTool('campanhas', '/campanhas');
+      await t.tap(find.text('Natal de relacionamento'));
+      await t.pumpAndSettle();
+      await navigateTool('criativos ia', '/criativos');
+      expect(find.text('Abrir Criativos IA?'), findsOneWidget);
+      await t.tap(find.text('Cancelar'));
+      await t.pumpAndSettle();
+      expect(find.text('Histórico • Concluída • 26/12/2026'), findsOneWidget);
+      await t.tap(find.text('Planejamentos'));
+      await t.pumpAndSettle();
+      await t.tap(find.text('Novo planejamento'));
+      await t.pumpAndSettle();
+      final name = find.widgetWithText(TextFormField, 'Nome da campanha');
+      await t.ensureVisible(name);
+      await t.enterText(name, 'Rascunho que não deve sumir');
+      await t.pumpAndSettle();
+      await navigateTool('criativos ia', '/criativos');
+      expect(find.text('Abrir Criativos IA?'), findsOneWidget);
+      await t.tap(find.text('Cancelar'));
+      await t.pumpAndSettle();
+      expect(find.text('Rascunho que não deve sumir'), findsWidgets);
+      await navigateTool('criativos ia', '/criativos');
+      await t.tap(find.text('Abrir web'));
+      await t.pumpAndSettle();
+      expect(find.text('Descartar alterações?'), findsOneWidget);
+      await t.tap(find.text('Continuar editando'));
+      await t.pumpAndSettle();
+      expect(find.text('Rascunho que não deve sumir'), findsWidgets);
+      expect(api.writes, 0);
+      expect(t.takeException(), isNull);
+    },
+  );
+
   for (final size in [const Size(390, 844), const Size(820, 1180)]) {
     testWidgets(
       'desktop preference never exposes rail or toggle at ${size.width}',

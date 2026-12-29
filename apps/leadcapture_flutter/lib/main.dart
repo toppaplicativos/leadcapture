@@ -23,6 +23,7 @@ import 'src/automations/api.dart';
 import 'src/flows/api.dart';
 import 'src/affiliates/api.dart';
 import 'src/account_settings/api.dart';
+import 'src/gallery/api.dart';
 import 'src/notifications/bell.dart';
 import 'src/storefront/page.dart';
 import 'src/storefront/tracking.dart';
@@ -71,6 +72,9 @@ class LeadCaptureApp extends StatelessWidget {
     this.flows,
     this.affiliates,
     this.accountSettings,
+    this.gallery,
+    this.galleryMarker = const SecureGalleryMarker(),
+    this.galleryPicker = const PlatformGalleryPicker(),
     this.accountPasswordMarker = const SecurePasswordMarker(),
     this.notificationSummary,
     this.shoppingStore = const SecureShoppingStore(),
@@ -98,6 +102,9 @@ class LeadCaptureApp extends StatelessWidget {
   final FlowBackend? flows;
   final AffiliateBackend? affiliates;
   final AccountSettingsBackend? accountSettings;
+  final GalleryBackend? gallery;
+  final GalleryMarker galleryMarker;
+  final GalleryPicker galleryPicker;
   final PasswordMarker accountPasswordMarker;
   final NotificationSummaryBackend? notificationSummary;
   final ShoppingStore shoppingStore;
@@ -370,6 +377,18 @@ class LeadCaptureApp extends StatelessWidget {
             store: store,
             backend: workspace,
             dashboard: dashboard ?? HttpDashboardBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
+        '/galeria': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            gallery: gallery ?? HttpGalleryBackend(),
+            galleryMarker: galleryMarker,
+            galleryPicker: galleryPicker,
             verified: args is Session ? args : null,
           );
         },

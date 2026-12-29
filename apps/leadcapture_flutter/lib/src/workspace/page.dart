@@ -27,6 +27,8 @@ import '../automations/api.dart';
 import '../flows/api.dart';
 import '../affiliates/api.dart';
 import '../account_settings/api.dart';
+import '../gallery/api.dart';
+import '../gallery/page.dart';
 import '../account_settings/page.dart';
 import '../affiliates/page.dart';
 import '../flows/page.dart';
@@ -65,6 +67,9 @@ class WorkspaceEntry extends StatefulWidget {
     this.flows,
     this.affiliates,
     this.accountSettings,
+    this.gallery,
+    this.galleryMarker = const SecureGalleryMarker(),
+    this.galleryPicker = const PlatformGalleryPicker(),
     this.accountPasswordMarker = const SecurePasswordMarker(),
     this.notificationSummary,
     this.storeSettingsTab = 0,
@@ -92,6 +97,9 @@ class WorkspaceEntry extends StatefulWidget {
   final FlowBackend? flows;
   final AffiliateBackend? affiliates;
   final AccountSettingsBackend? accountSettings;
+  final GalleryBackend? gallery;
+  final GalleryMarker galleryMarker;
+  final GalleryPicker galleryPicker;
   final PasswordMarker accountPasswordMarker;
   final NotificationSummaryBackend? notificationSummary;
   final int storeSettingsTab;
@@ -178,7 +186,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
     Navigator.of(context).pushNamedAndRemoveUntil(
       '/login',
       (r) => false,
-      arguments: widget.accountSettings != null
+      arguments: widget.gallery != null
+          ? "/galeria"
+          : widget.accountSettings != null
           ? "/configuracoes"
           : widget.affiliates != null
           ? "/afiliados"
@@ -247,6 +257,16 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.gallery != null) {
+        return GalleryPage(
+          session: _session!,
+          workspace: widget.backend,
+          api: widget.gallery!,
+          marker: widget.galleryMarker,
+          picker: widget.galleryPicker,
+          onLogout: _logout,
+        );
+      }
       if (widget.accountSettings != null) {
         return AccountSettingsPage(
           session: _session!,

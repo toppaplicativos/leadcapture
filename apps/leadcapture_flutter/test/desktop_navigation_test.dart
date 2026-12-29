@@ -178,11 +178,29 @@ void main() {
           ),
           matching: find.text('Web'),
         ),
+        findsNothing,
+      );
+      if (find.text('Criativos IA').evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          find.text('Criativos IA'),
+          260,
+          scrollable: find.byType(Scrollable).last,
+        );
+      }
+      await tester.ensureVisible(find.text('Criativos IA').last);
+      expect(
+        find.descendant(
+          of: find.ancestor(
+            of: find.text('Criativos IA').last,
+            matching: find.byType(ListTile),
+          ),
+          matching: find.text('Web'),
+        ),
         findsOneWidget,
       );
-      await tester.tap(find.text('Galeria').last);
+      await tester.tap(find.text('Criativos IA').last);
       await tester.pumpAndSettle();
-      expect(find.text('Abrir Galeria?'), findsOneWidget);
+      expect(find.text('Abrir Criativos IA?'), findsOneWidget);
       await tester.tap(find.text('Cancelar'));
       await tester.pumpAndSettle();
       expect(find.byType(CrmPage), findsOneWidget);

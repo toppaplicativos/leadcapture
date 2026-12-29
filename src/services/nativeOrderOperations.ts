@@ -45,7 +45,7 @@ export class NativeOrderOperations {
   try {const row=await this.one<any>("SELECT enabled FROM native_order_pilot_brands WHERE user_id=? AND brand_id=?",scope(s));return row?.enabled===true&&Number((await this.one<any>(guardCheck))?.installed)===8;}catch{return false;}
  }
  protected async pilot(db:Db,s:OrderScope){const [rows]=await db.query<any[]>("SELECT enabled FROM native_order_pilot_brands WHERE user_id=? AND brand_id=? FOR SHARE",scope(s));if(rows[0]?.enabled!==true)fail("pilot_disabled",403);const [guards]=await db.query<any[]>(guardCheck);if(Number(guards[0]?.installed)!==8)fail("pilot_disabled",403);}
- private async tx<T>(s:OrderScope,fn:(db:Db)=>Promise<T>):Promise<T>{
+ protected async tx<T>(s:OrderScope,fn:(db:Db)=>Promise<T>):Promise<T>{
   const db=await this.pool().getConnection();
   try{await db.query("BEGIN");await this.pilot(db,s);const x=await fn(db);await db.query("COMMIT");return x;}
   catch(e){await db.query("ROLLBACK").catch(()=>{});throw e;}finally{db.release();}
@@ -146,9 +146,9 @@ export class NativeOrderOperations {
   await db.query("INSERT INTO native_order_receipts(user_id,brand_id,operation_id,fingerprint,order_id,result) VALUES (?,?,?,?,?,?::jsonb)",[...scope(s),op,fingerprint,result.order_id,JSON.stringify(result)]);return result;
  }
  protected async authorizeWrite(db:Db,oid:string){await db.query("SELECT set_config('leadcapture.native_order_id',?,true)",[oid]);}
- private async event(db:Db,s:OrderScope,oid:string,stage:string,op:string){
+ private async event(db:Db,s:OrderScope,oid:string,stage:string,op:string,reason:"admin"|"expired"="admin"){
   await db.query(`INSERT INTO order_management_timeline(order_id,user_id,brand_id,status,event_key,actor_type,updated_by,payload_json)
-    VALUES (?,?,?,?,?,'admin',?,?::jsonb)`,[oid,...scope(s),labels[stage],"native.order."+stage,s.userId,JSON.stringify({operation_id:op,stage})]);
+    VALUES (?,?,?,?,?,?,?,?::jsonb)`,[oid,...scope(s),labels[stage],reason==="expired"?"native.checkout.expired":"native.order."+stage,reason==="expired"?"system":"admin",reason==="expired"?null:s.userId,JSON.stringify({operation_id:op,stage,reason})]);
   await db.query("INSERT INTO native_order_notices(id,user_id,brand_id,order_id,event) VALUES (?,?,?,?,?)",[randomUUID(),...scope(s),oid,stage]);
  }
  protected async stock(db:Db,s:OrderScope,oid:string,p:Product,action:"reserve"|"confirm"|"release",origin:"native_pos"|"native_checkout"="native_pos"){
@@ -196,7 +196,17 @@ export class NativeOrderOperations {
   if(!id(oid))fail("invalid_id");if(!await this.capability(s))fail("pilot_disabled",403);
   const row=await this.one<any>(`SELECT c.order_id,c.stage,c.revision,ROUND(o.valor_total*100)::bigint AS total_cents
     FROM native_order_control c JOIN commerce_orders o ON o.id=c.order_id AND o.user_id=c.user_id AND o.brand_id=c.brand_id
-    WHERE c.user_id=? AND c.brand_id=? AND c.order_id=?`,[...scope(s),oid]);return row?{...row,actions:Object.keys(transitions[row.stage]??{})}:null;
+    WHERE c.user_id=? AND c.brand_id=? AND c.order_id=?`,[...scope(s),oid]);if(!row)return null;
+  let actions=Object.keys(transitions[row.stage]??{}),reservation:any={};
+  const table=await this.one<any>("SELECT to_regclass('native_checkout_holds') AS present");
+  if(table?.present){
+   const h=await this.one<any>("SELECT expires_at,state,release_reason,expires_at<=clock_timestamp() AS due FROM native_checkout_holds WHERE order_id=? AND user_id=? AND brand_id=?",[oid,...scope(s)]);
+   if(h){
+    reservation={reservation_expires_at:new Date(h.expires_at).toISOString(),reservation_state:h.state,reservation_release_reason:h.release_reason,reservation_due:h.due===true};
+    if(h.state==="held"&&h.due===true)actions=actions.filter(a=>a!=="record_payment");
+   }
+  }
+  return {...row,...reservation,actions};
  }
  async notices(s:OrderScope){if(!await this.capability(s))fail("pilot_disabled",403);return this.many<any[]>("SELECT order_id,event,created_at FROM native_order_notices WHERE user_id=? AND brand_id=? ORDER BY created_at DESC,id LIMIT 30",scope(s));}
  async transition(s:OrderScope,oid:string,raw:any){
@@ -206,7 +216,11 @@ export class NativeOrderOperations {
   if(raw.action==="record_payment"&&(!Number.isSafeInteger(raw.amount_cents)||raw.amount_cents<1))fail("invalid_amount");
   if(raw.action!=="record_payment"&&(raw.payment_reference!=null||raw.amount_cents!=null))fail("invalid_input");
   const op=raw.operation_id,fingerprint=hash(["transition",oid,raw.revision,raw.action,reference,raw.amount_cents??null]);
-  return this.tx(s,async db=>{
+  return this.tx(s,db=>this.transitionLocked(db,s,oid,raw,op,fingerprint,reference));
+ }
+ // Only called by trusted checkout expiry/settlement services after checking
+ // exact order scope and deadline. The HTTP admin route cannot choose a reason.
+ protected async transitionLocked(db:Db,s:OrderScope,oid:string,raw:any,op:string,fingerprint:string,reference:string|null,reason:"admin"|"expired"="admin"){
    const old=await this.receiptTx(db,s,op,fingerprint);if(old)return old;
    const [rows]=await db.query<any[]>(`SELECT c.stage,c.revision,o.status_pedido::text AS canonical,o.origem,o.data_pagamento,ROUND(o.valor_total*100)::bigint AS total_cents,m.business_status::text AS business,m.payment_status,m.delivery_status
     FROM native_order_control c JOIN commerce_orders o ON o.id=c.order_id AND o.user_id=c.user_id AND o.brand_id=c.brand_id
@@ -218,6 +232,20 @@ export class NativeOrderOperations {
    const pending=cur.stage==="awaiting_payment";
    if(cur.business!==labels[cur.stage]||cur.delivery_status!==delivery[cur.stage]||cur.canonical!==(pending?"aguardando_pagamento":"pago")||cur.payment_status!==(pending?"pending":"paid")||Boolean(cur.data_pagamento)===pending)fail("order_reconciliation_required",409);
    if(raw.action==="record_payment"&&raw.amount_cents!==Number(cur.total_cents))fail("amount_mismatch",409);
+   let hold:any=null;
+   if(pending&&cur.origem==="checkout_web"){
+    const [tables]=await db.query<any[]>("SELECT to_regclass('native_checkout_holds') AS present");
+    if(tables[0]?.present){
+     const [holds]=await db.query<any[]>(`SELECT *,expires_at<=clock_timestamp() AS due FROM native_checkout_holds
+       WHERE order_id=? AND user_id=? AND brand_id=? FOR UPDATE`,[oid,...scope(s)]);
+     hold=holds[0]??null;
+     if(hold&&hold.state!=="held")fail("reservation_reconciliation_required",409);
+     if(hold&&hold.due&&raw.action==="record_payment")fail("reservation_expired",409);
+     if(reason==="expired"&&(!hold||!hold.due||raw.action!=="cancel"))fail("reservation_not_due",409);
+    }
+   }
+   if(reason==="expired"&&(!pending||!hold))fail("reservation_not_due",409);
+
    if(reference){
     await db.query("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))",[s.userId,s.brandId+":payment-reference:"+reference.toLowerCase()]);
     const [dupes]=await db.query<any[]>("SELECT order_id FROM native_order_control WHERE user_id=? AND brand_id=? AND lower(btrim(payment_reference))=lower(btrim(?)) AND order_id<>?",[...scope(s),reference,oid]);
@@ -229,6 +257,25 @@ export class NativeOrderOperations {
     if(!alloc.length)fail("reservation_conflict",409);
     for(const a of alloc){const p=await this.lockProduct(db,s,a.product_id,Number(a.quantity),false);if(p.tracked!==a.tracked)fail("stock_reconciliation_required",409);await this.stock(db,s,oid,p,next==="cancelled"?"release":"confirm",cur.origem==="checkout_web"?"native_checkout":"native_pos");}
     await db.query("UPDATE commerce_orders SET status_pedido=?,data_pagamento="+(next==="cancelled"?"NULL":"NOW()")+",updated_at=NOW() WHERE id=? AND user_id=? AND brand_id=?",[next==="cancelled"?"cancelado":"pago",oid,...scope(s)]);
+    if(hold){
+     let couponReleased=false;
+     if(next==="cancelled"){
+      // The historical redemption stays immutable. Release the usage cap
+      // exactly once, only for a native checkout that never became paid.
+      const [fulfillment]=await db.query<any[]>("SELECT coupon_id FROM native_checkout_fulfillment WHERE order_id=? AND store_id=? AND user_id=? AND brand_id=? FOR UPDATE",[oid,hold.store_id,...scope(s)]);
+      if(fulfillment.length!==1)fail("reservation_reconciliation_required",409);
+      if(fulfillment[0].coupon_id){
+       const [redemptions]=await db.query<any[]>("SELECT coupon_id FROM coupon_redemptions WHERE order_id=? AND coupon_id=? FOR SHARE",[oid,fulfillment[0].coupon_id]);
+       if(redemptions.length!==1||hold.coupon_released_at)fail("reservation_reconciliation_required",409);
+       const [updated]=await db.query<{affectedRows:number}>("UPDATE coupons SET used_count=used_count-1,updated_at=NOW() WHERE id=? AND brand_id=? AND used_count>0",[fulfillment[0].coupon_id,s.brandId]);
+       if(updated.affectedRows!==1)fail("reservation_reconciliation_required",409);
+       couponReleased=true;
+      }
+     }
+     await db.query(`UPDATE native_checkout_holds SET state=?,release_reason=?,coupon_released_at=CASE WHEN ? THEN NOW() ELSE coupon_released_at END,updated_at=NOW()
+       WHERE order_id=? AND user_id=? AND brand_id=? AND state='held'`,[next==="cancelled"?"released":"settled",next==="cancelled"?(reason==="expired"?"expired":"cancelled"):null,couponReleased,oid,...scope(s)]);
+    }
+
    }
    const paid=next!=="cancelled";
    await db.query("UPDATE order_management_meta SET business_status=?,payment_status=?,delivery_status=?,updated_at=NOW() WHERE order_id=? AND user_id=? AND brand_id=?",[labels[next],paid?"paid":"pending",delivery[next],oid,...scope(s)]);
@@ -246,8 +293,7 @@ export class NativeOrderOperations {
    }
    const revision=Number(cur.revision)+1;
    await db.query("UPDATE native_order_control SET stage=?,revision=?,payment_reference=COALESCE(?,payment_reference),updated_at=NOW() WHERE order_id=? AND user_id=? AND brand_id=?",[next,revision,reference,oid,...scope(s)]);
-   await this.event(db,s,oid,next,op);
+   await this.event(db,s,oid,next,op,reason);
    return this.remember(db,s,op,fingerprint,{order_id:oid,stage:next,revision,total_cents:Number(cur.total_cents),operation_id:op});
-  });
  }
 }

@@ -50,6 +50,7 @@ deixar código, testes, comparação visual mobile/tablet/PC e limites honestos.
   do piloto passaram, total previsto 141 Node (executar suíte novamente).
   Revisar screenshots e persistir PR draft antes de rodada 18.
 - Rodada 18: fila durável, tela de agendamento uma vez até 24h, até 20 resultados, cancelamento antes de iniciar, recibos, marcador local de recuperação, worker com ticket HMAC curto e nonce exclusivo. PostgreSQL QA com role restrita, leases, quota e reserva do recibo atômica com CRM. Simulação do Cron concluiu tarefa depois de fechar a página; sem serviço real ativado. 178 testes Flutter e 145 Node passaram (14 focados no Radar; última validação focada após apertar o contrato também passou). Docs/radar-jobs-pilot.md contém o roteiro de homologação, não executado.
+- Rodada 19A: prazo opt-in por loja, reserva de estoque/cupom e vencimento atômico, relógio e confirmação atualizada no checkout, admin não registra pagamento de reserva vencida, worker Node pontual desativado por padrão. 181 Flutter e 149 Node passaram; gateway externo ainda não ligado.
 - Próximos itens: fazer pelo menos as rodadas tecnicamente viáveis durante
   a janela. Se um passo depender de aprovação/credencial externa, anotar
   e avançar outra tarefa reversível; não interromper Bruna.

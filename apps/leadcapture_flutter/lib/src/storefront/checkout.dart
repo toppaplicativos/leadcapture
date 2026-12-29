@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'api.dart';
@@ -93,6 +94,42 @@ class _CheckoutPageState extends State<CheckoutPage> {
   bool working = true, consent = false, unknown = false, storageBlocked = false;
   int step = 0;
   String? error;
+  Timer? _holdClock;
+  bool _expiryChecked = false;
+  DateTime? get deadline => DateTime.tryParse(
+    receipt?['reservation_expires_at']?.toString() ?? '',
+  )?.toLocal();
+  bool get timedPending =>
+      receipt?['stage'] == 'awaiting_payment' &&
+      receipt?['reservation_state'] == 'held' &&
+      deadline != null;
+  String get holdTime {
+    final time = deadline;
+    if (time == null) return '';
+    final remaining = time.difference(DateTime.now());
+    if (remaining.isNegative || remaining.inSeconds <= 0) {
+      return 'Prazo encerrado';
+    }
+    final mins = remaining.inMinutes;
+    final seconds = (remaining.inSeconds % 60).toString().padLeft(2, '0');
+    return '$mins min $seconds s';
+  }
+
+  void _watchHold() {
+    _holdClock?.cancel();
+    if (!timedPending) return;
+    _holdClock = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      refresh();
+      if (!_expiryChecked &&
+          deadline?.isBefore(DateTime.now()) == true &&
+          !working) {
+        _expiryChecked = true;
+        recover();
+      }
+    });
+  }
+
   String method = 'pickup', payment = 'pix';
   String get money =>
       moneyStore(quote?['total_cents'] as int? ?? widget.shop.subtotal, 'BRL');
@@ -104,6 +141,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
 
   @override
   void dispose() {
+    _holdClock?.cancel();
     for (final c in fields.values) {
       c.dispose();
     }
@@ -322,11 +360,30 @@ class _CheckoutPageState extends State<CheckoutPage> {
         result['total_cents'] <= 0) {
       throw const FormatException('Confirmação inválida.');
     }
+    final holdState = result['reservation_state'];
+    if (holdState != null &&
+        (!['held', 'settled', 'released'].contains(holdState) ||
+            DateTime.tryParse(
+                  result['reservation_expires_at']?.toString() ?? '',
+                ) ==
+                null ||
+            holdState == 'held' && result['stage'] != 'awaiting_payment' ||
+            holdState == 'released' && result['stage'] != 'cancelled')) {
+      throw const FormatException('Reserva não confirmada.');
+    }
+    // Mark the exact order before touching the cart. If storage is interrupted,
+    // leave the cart intact; a later receipt refresh never clears a new cart.
+    if (pending?['accepted_order_id'] != result['order_id']) {
+      final accepted = {...pending!, 'accepted_order_id': result['order_id']};
+      await widget.storage.write(store.id, accepted);
+      pending = accepted;
+      final old = Map<String, int>.from(accepted['cart'] as Map);
+      await widget.shop.clearPurchased(store.id, old);
+    }
     receipt = result;
     unknown = false;
     error = null;
-    final old = Map<String, int>.from(pending!['cart'] as Map);
-    await widget.shop.clearPurchased(store.id, old);
+    _watchHold();
   }
 
   Future<void> recover({bool retire = false}) async {
@@ -365,7 +422,11 @@ class _CheckoutPageState extends State<CheckoutPage> {
   Future<void> finish() async {
     if (receipt == null || working) return;
     try {
-      await widget.storage.clear(store.id);
+      // An active reservation remains recoverable via the cart's pending-order
+      // link when the customer goes back to the storefront.
+      if (!timedPending) {
+        await widget.storage.clear(store.id);
+      }
       if (mounted) Navigator.pop(context);
     } catch (_) {
       error =
@@ -720,7 +781,9 @@ class _CheckoutPageState extends State<CheckoutPage> {
         const Divider(),
         const SizedBox(height: 8),
         Text(
-          'Ao enviar, o estoque será reservado e o pedido ficará aguardando pagamento.',
+          quote?['reservation_minutes'] is int
+              ? 'Ao enviar, o estoque fica reservado por ${quote!['reservation_minutes']} minutos. Combine o pagamento dentro desse prazo; após o vencimento a reserva pode ser liberada.'
+              : 'Ao enviar, o estoque será reservado e o pedido ficará aguardando pagamento.',
           style: TextStyle(color: _muted, fontSize: 13, height: 1.45),
         ),
         errorBox(),
@@ -892,7 +955,9 @@ class _CheckoutPageState extends State<CheckoutPage> {
         Text(
           receipt != null
               ? (receipt?['stage'] == 'cancelled'
-                    ? 'Pedido cancelado'
+                    ? (receipt?['reservation_release_reason'] == 'expired'
+                          ? 'Reserva expirada'
+                          : 'Pedido cancelado')
                     : 'Pedido recebido!')
               : pending != null
               ? 'Conferindo seu pedido'
@@ -912,7 +977,10 @@ class _CheckoutPageState extends State<CheckoutPage> {
             'ready' => 'Seu pedido está pronto.',
             'in_transit' => 'Seu pedido está em entrega.',
             'delivered' => 'Pedido entregue.',
-            'cancelled' => 'Este pedido foi cancelado pela loja.',
+            'cancelled' =>
+              receipt?['reservation_release_reason'] == 'expired'
+                  ? 'O prazo terminou. O estoque foi liberado e nenhum pagamento foi confirmado. Se você já pagou, fale com a loja.'
+                  : 'Este pedido foi cancelado pela loja.',
             _ => 'Consulte a loja para detalhes.',
           }, textAlign: TextAlign.center),
           const SizedBox(height: 16),
@@ -930,6 +998,46 @@ class _CheckoutPageState extends State<CheckoutPage> {
               color: accent,
             ),
           ),
+          if (timedPending) ...[
+            const SizedBox(height: 18),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(15),
+              decoration: BoxDecoration(
+                color: _paper,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Column(
+                children: [
+                  const Text(
+                    'Prazo da reserva',
+                    style: TextStyle(color: _muted, fontSize: 12),
+                  ),
+                  const SizedBox(height: 5),
+                  Text(
+                    holdTime,
+                    style: TextStyle(
+                      fontSize: 24,
+                      fontWeight: FontWeight.w800,
+                      color: accent,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Text(
+                    'Confirme o pagamento diretamente com a loja antes do prazo. Atualize para consultar o status real.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(color: _muted, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: working ? null : () => recover(),
+              icon: const Icon(Icons.refresh),
+              label: const Text('Atualizar confirmação'),
+            ),
+          ],
           errorBox(),
           const SizedBox(height: 12),
           action('Voltar à vitrine', finish),

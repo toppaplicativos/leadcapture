@@ -27,7 +27,16 @@ class MemoryReceipt implements CheckoutStorage {
 class CheckoutFake implements CheckoutBackend {
   final calls = <String>[];
   final receipt = MemoryReceipt();
-  bool lost = false, altered = false, disabled = false, committed = false;
+  bool lost = false,
+      altered = false,
+      disabled = false,
+      committed = false,
+      timed = false,
+      expired = false;
+  final holdDeadline = DateTime.now()
+      .add(const Duration(minutes: 15))
+      .toUtc()
+      .toIso8601String();
   Map<String, dynamic>? lastInput;
   String get operation => 'ab' * 32;
   @override
@@ -46,6 +55,7 @@ class CheckoutFake implements CheckoutBackend {
           'pickup_address': 'Rua QA 10',
           'delivery': true,
           'payments': ['pix', 'cartao'],
+          if (timed) 'reservation_minutes': 15,
         };
       case 'quote':
         lastInput = body;
@@ -68,6 +78,7 @@ class CheckoutFake implements CheckoutBackend {
           'shipping_cents': 0,
           'total_cents': altered ? 1 : 15000,
           'pickup_address': 'Rua QA 10',
+          if (timed) 'reservation_minutes': 15,
         };
       case 'submit':
         expect(receipt.record!['operation'], operation);
@@ -88,8 +99,13 @@ class CheckoutFake implements CheckoutBackend {
   Map<String, dynamic> get result => {
     'store_id': 'store-aurora',
     'order_id': 'order-qa',
-    'stage': 'awaiting_payment',
+    'stage': expired ? 'cancelled' : 'awaiting_payment',
     'total_cents': 15000,
+    if (timed) ...{
+      'reservation_expires_at': holdDeadline,
+      'reservation_state': expired ? 'released' : 'held',
+      'reservation_release_reason': expired ? 'expired' : null,
+    },
   };
 }
 
@@ -143,6 +159,35 @@ Future<void> fill(WidgetTester t) async {
 }
 
 void main() {
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets(
+      'reserva temporária, consulta e expiração sem apagar nova sacola ${size.width}',
+      (t) async {
+        final shop = await setup(), api = CheckoutFake()..timed = true;
+        await mount(t, shop, api, size: size);
+        await fill(t);
+        expect(find.textContaining('reservado por 15 minutos'), findsOneWidget);
+        await click(t, r'Confirmar pedido • R$ 150,00');
+        expect(find.text('Prazo da reserva'), findsOneWidget);
+        expect(shop.cart, isEmpty);
+        expect(api.receipt.record?['accepted_order_id'], 'order-qa');
+        await shop.change(shop.find('kit')!, 2);
+        api.expired = true;
+        await click(t, 'Atualizar confirmação');
+        expect(find.text('Reserva expirada'), findsOneWidget);
+        expect(shop.cart['kit'], 2);
+        expect(api.calls.where((x) => x == 'submit').length, 1);
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox());
+        shop.dispose();
+      },
+    );
+  }
+
   for (final size in [
     const Size(390, 844),
     const Size(820, 1180),

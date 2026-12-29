@@ -106,12 +106,19 @@ export class NativeCheckout extends NativeOrderOperations{
    payments=payments.filter((m:string)=>{const r=configured.find(x=>x.method_type===(m==="pix"?"pix":"card"));return !r||bool(r.enabled)&&Number(r.fee_fixed)===0&&Number(r.fee_percentage)===0&&Number(r.interest_percentage)===0;});
   }
   if(!payments.length)reject("payment_unavailable",409);
-  return {pickup:pickup.slice(0,400),prefixes:delivery?prefixes:[],delivery:delivery?Number(row.delivery_cents):null,limit:Number(row.pending_limit),payments:payments as string[],collectEmail:s.collectEmail};
+  let holdMinutes:number|null=null;
+  if(process.env.NATIVE_CHECKOUT_HOLDS_ENABLED==="true"){
+   const [holds]=await db.query<any[]>("SELECT hold_minutes FROM native_checkout_hold_pilot_stores WHERE store_id=? AND user_id=? AND brand_id=? AND enabled=TRUE FOR SHARE",[s.id,s.userId,s.brandId]);
+   if(holds.length>1)reject("checkout_disabled",403);
+   if(holds[0]){holdMinutes=Number(holds[0].hold_minutes);if(!Number.isInteger(holdMinutes)||holdMinutes<5||holdMinutes>60)reject("checkout_disabled",403);}
+  }
+  return {pickup:pickup.slice(0,400),prefixes:delivery?prefixes:[],delivery:delivery?Number(row.delivery_cents):null,limit:Number(row.pending_limit),payments:payments as string[],collectEmail:s.collectEmail,holdMinutes};
  }
  async options(slug:string,storeId:string){
   return this.transaction(async db=>{
    const s=await this.store(db,slug,storeId),p=await this.policy(db,s);
-   return {store_id:s.id,pickup_address:p.pickup||null,delivery:p.delivery!==null,payments:p.payments,payment_timing:"manual",coupon:"simple",collect_email:p.collectEmail};
+   await this.releaseOneDue(db,s);
+   return {store_id:s.id,pickup_address:p.pickup||null,delivery:p.delivery!==null,payments:p.payments,payment_timing:"manual",coupon:"simple",collect_email:p.collectEmail,...(p.holdMinutes?{reservation_minutes:p.holdMinutes}:{})};
   });
  }
  private async quoteLocked(db:Db,s:{id:string;userId:string;brandId:string},p:Awaited<ReturnType<NativeCheckout["policy"]>>,input:Input){
@@ -174,24 +181,88 @@ export class NativeCheckout extends NativeOrderOperations{
    couponId=c.id;
   }
   const total=subtotal-discount+shipping;if(total<1||total>9999999999)reject("invalid_total");
-  const result={store_id:s.id,items:mapped.map(({i,row},n)=>({listing_id:i.listing_id,name:lines[n].name,quantity:i.quantity,price_cents:i.price_cents,total_cents:lines[n].total_cents})),subtotal_cents:subtotal,discount_cents:discount,shipping_cents:shipping,total_cents:total,payment_timing:"manual",pickup_address:input.fulfillment.method==="pickup"?p.pickup:null};
+  const result={store_id:s.id,items:mapped.map(({i,row},n)=>({listing_id:i.listing_id,name:lines[n].name,quantity:i.quantity,price_cents:i.price_cents,total_cents:lines[n].total_cents})),subtotal_cents:subtotal,discount_cents:discount,shipping_cents:shipping,total_cents:total,payment_timing:"manual",pickup_address:input.fulfillment.method==="pickup"?p.pickup:null,...(p.holdMinutes?{reservation_minutes:p.holdMinutes}:{})};
   return {lines,couponId,result:{...result,quote_revision:hash([s,input,result,couponId])}};
  }
- async publicQuote(slug:string,raw:any){const input=parseCheckout(raw);return this.transaction(async db=>{const s=await this.store(db,slug,input.store_id),p=await this.policy(db,s);return {...(await this.quoteLocked(db,s,p,input)).result,operation:issueOperation(s.id)};});}
+ async publicQuote(slug:string,raw:any){const input=parseCheckout(raw);return this.transaction(async db=>{const s=await this.store(db,slug,input.store_id),p=await this.policy(db,s);await this.releaseOneDue(db,s);return {...(await this.quoteLocked(db,s,p,input)).result,operation:issueOperation(s.id)};});}
  private async operation(db:Db,s:{id:string;userId:string;brandId:string},key:string){
   await db.query("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))",[s.id,key]);
   const [rows]=await db.query<any[]>("SELECT fingerprint,result FROM native_checkout_receipts WHERE store_id=? AND user_id=? AND brand_id=? AND operation_hash=?",[s.id,s.userId,s.brandId,key]);
   return rows[0]??null;
  }
+ private async hold(db:Db,s:{id:string;userId:string;brandId:string},orderId:string){
+  const [tables]=await db.query<any[]>("SELECT to_regclass('native_checkout_holds') AS present");
+  if(!tables[0]?.present)return null;
+  const [rows]=await db.query<any[]>(`SELECT *,expires_at<=clock_timestamp() AS due FROM native_checkout_holds WHERE order_id=? AND store_id=? AND user_id=? AND brand_id=?`,[orderId,s.id,s.userId,s.brandId]);
+  return rows[0]??null;
+ }
+ private async expireLocked(db:Db,s:{id:string;userId:string;brandId:string},orderId:string){
+  // Lock canonical order first: admin transitions use the same lock order.
+  const [rows]=await db.query<any[]>(`SELECT c.stage,c.revision FROM native_order_control c JOIN native_checkout_holds h ON h.order_id=c.order_id AND h.user_id=c.user_id AND h.brand_id=c.brand_id
+    WHERE c.order_id=? AND c.user_id=? AND c.brand_id=? AND h.store_id=? FOR UPDATE OF c`,[orderId,s.userId,s.brandId,s.id]);
+  if(rows[0]?.stage!=="awaiting_payment")return false;
+  const hold=await this.hold(db,s,orderId);
+  if(!hold||hold.state!=="held"||!hold.due)return false;
+  await this.pilot(db,s);
+  const op=hash(["native-checkout-expiry",orderId]).slice(0,32);
+  const raw={revision:Number(rows[0].revision),action:"cancel",operation_id:op,confirm:true};
+  await this.transitionLocked(db,s,orderId,raw,op,hash(["expiry",orderId]),null,"expired");
+  return true;
+ }
+ private async releaseOneDue(db:Db,s:{id:string;userId:string;brandId:string}){
+  const [tables]=await db.query<any[]>("SELECT to_regclass('native_checkout_holds') AS present");
+  if(!tables[0]?.present)return;
+  // At most one unrelated due hold per public interaction. An independent
+  // bounded worker can drain the remaining queue. Never lock the hold before
+  // the canonical order row, and never touch another brand/store.
+  await db.query("SAVEPOINT native_checkout_expiry_sweep");
+  try {
+   const [rows]=await db.query<any[]>(`SELECT c.order_id FROM native_order_control c JOIN native_checkout_holds h ON h.order_id=c.order_id AND h.user_id=c.user_id AND h.brand_id=c.brand_id
+     WHERE h.store_id=? AND h.user_id=? AND h.brand_id=? AND h.state='held' AND h.expires_at<=clock_timestamp() AND c.stage='awaiting_payment'
+     ORDER BY h.expires_at,h.order_id FOR UPDATE OF c SKIP LOCKED LIMIT 1`,[s.id,s.userId,s.brandId]);
+   if(rows[0])await this.expireLocked(db,s,rows[0].order_id);
+   await db.query("RELEASE SAVEPOINT native_checkout_expiry_sweep");
+  } catch {
+   // Keep the inconsistent hold reserved, but don't make unrelated browsing
+   // fail. The worker reports review and the pending limit remains enforced.
+   await db.query("ROLLBACK TO SAVEPOINT native_checkout_expiry_sweep");
+   await db.query("RELEASE SAVEPOINT native_checkout_expiry_sweep");
+  }
+ }
+ async expireDue(limit=10){
+  if(process.env.NATIVE_CHECKOUT_HOLD_WORKER_ENABLED!=="true")reject("hold_worker_disabled",403);
+  if(!Number.isInteger(limit)||limit<1||limit>20)reject("invalid_limit");
+  const due=await this.transaction(async db=>{
+   const [rows]=await db.query<any[]>(`SELECT h.order_id,h.store_id,h.user_id,h.brand_id FROM native_checkout_holds h
+    JOIN native_order_control c ON c.order_id=h.order_id AND c.user_id=h.user_id AND c.brand_id=h.brand_id
+    WHERE h.state='held' AND h.expires_at<=clock_timestamp() AND c.stage='awaiting_payment' ORDER BY h.expires_at,h.order_id LIMIT ?`,[limit]);
+   return rows;
+  });
+  let released=0,review=0;
+  for(const r of due){
+   try{if(await this.transaction(db=>this.expireLocked(db,{id:r.store_id,userId:r.user_id,brandId:r.brand_id},r.order_id)))released++;}
+   catch{review++;}
+  }
+  return {checked:due.length,released,review};
+ }
+ private async receiptStatus(db:Db,s:{id:string;userId:string;brandId:string},result:any){
+  if(result.stage==="retired")return result;
+  let hold=await this.hold(db,s,result.order_id);
+  if(hold?.state==="held"&&hold.due){
+   // Only on operator-enabled holds. If stock reconciliation cannot be
+   // verified, fail this response and keep the durable receipt for recovery.
+   await this.expireLocked(db,s,result.order_id);
+   hold=await this.hold(db,s,result.order_id);
+  }
+  const [control]=await db.query<any[]>("SELECT stage FROM native_order_control WHERE order_id=? AND user_id=? AND brand_id=?",[result.order_id,s.userId,s.brandId]);
+  if(control.length!==1)reject("checkout_unavailable",503);
+  return {...result,stage:control[0].stage,...(hold?{reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:hold.state,reservation_release_reason:hold.release_reason}: {})};
+ }
  async recover(slug:string,raw:any){
   keys(raw,["store_id","operation","retire"]);if(!secret(raw.operation)||typeof raw.retire!=="boolean")reject("invalid_operation");
   const key=hash(raw.operation);
   return this.transaction(async db=>{const s=await this.store(db,slug,raw.store_id);const age=verifyOperation(s.id,raw.operation);const old=await this.operation(db,s,key);if(old){
-    const result=json(old.result);
-    if(result.stage==="retired")return result;
-    const [control]=await db.query<any[]>("SELECT stage FROM native_order_control WHERE order_id=? AND user_id=? AND brand_id=?",[result.order_id,s.userId,s.brandId]);
-    if(control.length!==1)reject("checkout_unavailable",503);
-    return {...result,stage:control[0].stage};
+    return this.receiptStatus(db,s,json(old.result));
    }
    if(age>900)return {stage:"retired"};
    if(!raw.retire)return {stage:"unknown"};
@@ -205,9 +276,10 @@ export class NativeCheckout extends NativeOrderOperations{
   const input=parseCheckout(raw.checkout),key=hash(raw.operation),fingerprint=hash([key,input,raw.quote_revision]);
   return this.transaction(async db=>{
    const s=await this.store(db,slug,input.store_id),age=verifyOperation(s.id,raw.operation),old=await this.operation(db,s,key);
-   if(old){if(old.fingerprint!==fingerprint)reject("operation_conflict",409);return json(old.result);}
+   if(old){if(old.fingerprint!==fingerprint)reject("operation_conflict",409);return this.receiptStatus(db,s,json(old.result));}
    if(age>900)reject("quote_expired",409);
    const p=await this.policy(db,s);
+   await this.releaseOneDue(db,s);
    // Bound unpaid orders per explicitly enrolled storefront; no unbounded anonymous stock holds.
    const [pending]=await db.query<any[]>(`SELECT COUNT(*)::int AS count FROM native_checkout_receipts r JOIN native_order_control c ON c.order_id=r.order_id AND c.user_id=r.user_id AND c.brand_id=r.brand_id WHERE r.store_id=? AND r.user_id=? AND r.brand_id=? AND c.stage='awaiting_payment'`,[s.id,s.userId,s.brandId]);
    if(Number(pending[0]?.count)>=p.limit)reject("checkout_busy",409);
@@ -233,7 +305,14 @@ export class NativeCheckout extends NativeOrderOperations{
    await db.query("INSERT INTO native_checkout_fulfillment(order_id,store_id,user_id,brand_id,method,address_json,shipping_cents,coupon_id) VALUES (?,?,?,?,?,?::jsonb,?,?)",[oid,s.id,s.userId,s.brandId,input.fulfillment.method,JSON.stringify(address),q.result.shipping_cents,q.couponId]);
    await db.query(`INSERT INTO order_management_timeline(order_id,user_id,brand_id,status,event_key,actor_type,payload_json) VALUES (?,?,?,'aguardando_pagamento','native.checkout.created','customer','{}'::jsonb)`,[oid,s.userId,s.brandId]);
    await db.query("INSERT INTO native_order_notices(id,user_id,brand_id,order_id,event) VALUES (?,?,?,?,'awaiting_payment')",[randomUUID(),s.userId,s.brandId,oid]);
-   const result={order_id:oid,stage:"awaiting_payment",total_cents:q.result.total_cents,store_id:s.id,payment_timing:"manual"};
+   let holdResult:Record<string,any>={};
+   if(p.holdMinutes){
+    await db.query(`INSERT INTO native_checkout_holds(order_id,store_id,user_id,brand_id,expires_at)
+      VALUES (?,?,?,?,clock_timestamp()+make_interval(mins=>?))`,[oid,s.id,s.userId,s.brandId,p.holdMinutes]);
+    const hold=await this.hold(db,s,oid);if(!hold)reject("checkout_unavailable",503);
+    holdResult={reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:"held",reservation_release_reason:null};
+   }
+   const result={order_id:oid,stage:"awaiting_payment",total_cents:q.result.total_cents,store_id:s.id,payment_timing:"manual",...holdResult};
    await db.query("INSERT INTO native_checkout_receipts(store_id,user_id,brand_id,operation_hash,fingerprint,order_id,result) VALUES (?,?,?,?,?,?,?::jsonb)",[s.id,s.userId,s.brandId,key,fingerprint,oid,JSON.stringify(result)]);
    return result;
   });

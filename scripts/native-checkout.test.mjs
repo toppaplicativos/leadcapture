@@ -48,7 +48,8 @@ if(process.env.RADAR_PGLITE_MODULE){
  INSERT INTO storefront_products VALUES ('l1','sa','kit','Kit QA','Kit',null,80,100,'BRL','[]','[]','{"source_product_id":"p1"}',true,1),('lf','sb','foreign','Outro','Outro',null,1,null,'BRL','[]','[]','{"source_product_id":"foreign"}',true,1);
  INSERT INTO coupons VALUES ('c1','a','QA10','percentage',10,10,null,'all',null,null,2,null,0,true,now()),('cb','b','QA10','fixed',99,null,null,'all',null,null,null,null,0,true,now());
  `);
- for(const f of ['native-order-operations','native-inventory-operations','native-public-checkout'])await pg.exec(readFileSync(new URL('../docs/migrations/'+f+'.sql',import.meta.url),'utf8'));
+ await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated");
+ for(const f of ['native-order-operations','native-inventory-operations','native-public-checkout','native-checkout-holds'])await pg.exec(readFileSync(new URL('../docs/migrations/'+f+'.sql',import.meta.url),'utf8'));
  const raw=()=>({store_id:'sa',customer:{name:'Cliente QA',phone:'85900000000',email:'qa@example.invalid'},items:[{listing_id:'l1',quantity:2,price_cents:8000}],fulfillment:{method:'delivery',cep:'60123-456',street:'Rua QA',number:'10',district:'QA',city:'Fortaleza',state:'CE',complement:''},coupon:'QA10',payment:'pix',consent:true});
  const quote=async(input=raw())=>svc.publicQuote('aurora',input);
  const submit=async(q,input=raw())=>svc.submit('aurora',{operation:q.operation,quote_revision:q.quote_revision,checkout:input,confirm:true});
@@ -114,6 +115,59 @@ if(process.env.RADAR_PGLITE_MODULE){
    await pg.exec(`UPDATE subscriber_club_config SET enabled=false; ALTER TABLE products ADD COLUMN configurator_json jsonb; UPDATE native_inventory_pilot_products SET enabled=false WHERE product_id='p1'; UPDATE products SET configurator_json='{"enabled":true}' WHERE id='p1'; UPDATE native_inventory_pilot_products SET enabled=true WHERE product_id='p1'`);
    await assert.rejects(quote({...raw(),coupon:''}),e=>e.code==='cart_changed');
    await pg.exec("UPDATE native_inventory_pilot_products SET enabled=false WHERE product_id='p1'; UPDATE products SET configurator_json=NULL WHERE id='p1'; UPDATE native_inventory_pilot_products SET enabled=true WHERE product_id='p1'");
+ });
+ test('optional timed hold publishes deadline; expired manual payment denied; release stock and coupon once',async()=>{
+   process.env.NATIVE_CHECKOUT_HOLDS_ENABLED='true';
+   await pg.exec("UPDATE coupons SET usage_limit_total=10 WHERE id='c1'; INSERT INTO native_checkout_hold_pilot_stores VALUES ('sa','owner','a',true,15)");
+   assert.equal((await svc.options('aurora','sa')).reservation_minutes,15);
+   const input=raw(),q=await quote(input),o=await submit(q,input);
+   assert.equal(q.reservation_minutes,15);assert.equal(o.reservation_state,'held');
+   assert.ok(Date.parse(o.reservation_expires_at)>Date.now());
+   assert.deepEqual(await stock(),{stock_current:8,stock_reserved:2,stock_available:6});
+   const uses=(await counts()).uses;
+   await pg.query("UPDATE native_checkout_holds SET expires_at=now()-interval '1 minute' WHERE order_id=$1",[o.order_id]);
+   const stage=await admin.state(scope,o.order_id);assert.equal(stage.reservation_due,true);assert.ok(!stage.actions.includes('record_payment'));assert.ok(stage.actions.includes('cancel'));
+   await assert.rejects(admin.transition(scope,o.order_id,{operation_id:'c'.repeat(32),revision:1,action:'record_payment',confirm:true,payment_reference:'late QA',amount_cents:o.total_cents}),e=>e.code==='reservation_expired');
+   const expired=await svc.recover('aurora',{store_id:'sa',operation:q.operation,retire:false});
+   assert.equal(expired.stage,'cancelled');assert.equal(expired.reservation_state,'released');assert.equal(expired.reservation_release_reason,'expired');
+   assert.deepEqual(await stock(),{stock_current:8,stock_reserved:0,stock_available:8});assert.equal((await counts()).uses,uses-1);
+   assert.equal((await submit(q,input)).stage,'cancelled');assert.equal((await counts()).uses,uses-1);
+   assert.equal((await pg.query("SELECT count(*)::int n FROM coupon_redemptions WHERE order_id=$1",[o.order_id])).rows[0].n,1);
+   assert.equal((await pg.query("SELECT count(*)::int n FROM order_management_timeline WHERE order_id=$1 AND event_key='native.checkout.expired'",[o.order_id])).rows[0].n,1);
+ });
+ test('worker expiration is gated and can release an unattended hold exactly once, no real charge',async()=>{
+   const input={...raw(),coupon:''},q=await quote(input),o=await submit(q,input);
+   await pg.query("UPDATE native_checkout_holds SET expires_at=now()-interval '1 minute' WHERE order_id=$1",[o.order_id]);
+   await assert.rejects(svc.expireDue(),e=>e.code==='hold_worker_disabled');
+   process.env.NATIVE_CHECKOUT_HOLD_WORKER_ENABLED='true';
+   assert.deepEqual({...await svc.expireDue(3)},{checked:1,released:1,review:0});
+   assert.deepEqual({...await svc.expireDue(3)},{checked:0,released:0,review:0});
+   assert.deepEqual(await stock(),{stock_current:8,stock_reserved:0,stock_available:8});
+   assert.equal((await svc.recover('aurora',{store_id:'sa',operation:q.operation,retire:false})).reservation_release_reason,'expired');
+ });
+ test('paid-before-deadline settles hold; no expiry or coupon release on paid order',async()=>{
+   const q=await quote(raw()),o=await submit(q,raw());
+   const uses=(await counts()).uses;
+   const paid=await admin.transition(scope,o.order_id,{operation_id:'d'.repeat(32),revision:1,action:'record_payment',confirm:true,payment_reference:'QA on time',amount_cents:o.total_cents});
+   assert.equal(paid.stage,'paid_manual');
+   await pg.query("UPDATE native_checkout_holds SET expires_at=now()-interval '1 minute' WHERE order_id=$1",[o.order_id]);
+   assert.deepEqual({...await svc.expireDue()},{checked:0,released:0,review:0});
+   assert.equal((await svc.recover('aurora',{store_id:'sa',operation:q.operation,retire:false})).reservation_state,'settled');
+   assert.equal((await counts()).uses,uses);
+   assert.deepEqual(await stock(),{stock_current:6,stock_reserved:0,stock_available:6});
+ });
+ test('reconciliation issue retains stock and coupon atomically; storefront options stay usable',async()=>{
+   const q=await quote(raw()),o=await submit(q,raw()),before=await stock(),uses=(await counts()).uses;
+   await pg.query("UPDATE native_checkout_holds SET expires_at=now()-interval '1 minute' WHERE order_id=$1",[o.order_id]);
+   await pg.exec("UPDATE coupons SET used_count=0 WHERE id='c1'");
+   assert.deepEqual({...await svc.expireDue()}, {checked:1,released:0,review:1});
+   assert.deepEqual(await stock(),before);
+   assert.equal((await admin.state(scope,o.order_id)).stage,'awaiting_payment');
+   assert.equal((await svc.options('aurora','sa')).reservation_minutes,15);
+   assert.deepEqual(await stock(),before);
+   await pg.query("UPDATE coupons SET used_count=$1 WHERE id='c1'",[uses]);
+   assert.deepEqual({...await svc.expireDue()},{checked:1,released:1,review:0});
+   assert.deepEqual(await stock(),{stock_current:6,stock_reserved:0,stock_available:6});
  });
  test('HTTP public routes no auth, no-store, strict store and operation scope',async()=>{
    const express=require('express');

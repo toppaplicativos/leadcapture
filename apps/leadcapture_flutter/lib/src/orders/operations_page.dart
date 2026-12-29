@@ -948,6 +948,41 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
                   ],
                 ),
               ),
+              if (o['reservation_expires_at'] != null) ...[
+                const SizedBox(height: 13),
+                box(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Reserva de estoque',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          fontSize: 18,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        o['reservation_state'] == 'released'
+                            ? (o['reservation_release_reason'] == 'expired'
+                                  ? 'Prazo vencido · estoque liberado'
+                                  : 'Reserva liberada')
+                            : o['reservation_state'] == 'settled'
+                            ? 'Pagamento registrado · estoque baixado'
+                            : o['reservation_due'] == true
+                            ? 'Prazo vencido · consulte a reserva antes de aceitar pagamento'
+                            : 'Aguardando pagamento dentro do prazo',
+                      ),
+                      if (DateTime.tryParse(str(o['reservation_expires_at'])) !=
+                          null)
+                        Text(
+                          'Limite: ${DateTime.parse(str(o['reservation_expires_at'])).toLocal().toString().substring(0, 16)}',
+                          style: const TextStyle(color: muted, fontSize: 12),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
               const SizedBox(height: 13),
               box(
                 Column(

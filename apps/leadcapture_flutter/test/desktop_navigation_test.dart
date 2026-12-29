@@ -163,9 +163,9 @@ void main() {
       expect(find.text('Web'), findsWidgets);
       await tester.tap(find.byTooltip('Fechar menu'));
       await tester.pumpAndSettle();
-      await tester.tap(find.byTooltip('Abrir Pedidos no web'));
+      await tester.tap(find.byTooltip('Abrir Produtos no web'));
       await tester.pumpAndSettle();
-      expect(find.text('Abrir Pedidos?'), findsOneWidget);
+      expect(find.text('Abrir Produtos?'), findsOneWidget);
       await tester.tap(find.text('Cancelar'));
       await tester.pumpAndSettle();
       expect(find.byType(CrmPage), findsOneWidget);

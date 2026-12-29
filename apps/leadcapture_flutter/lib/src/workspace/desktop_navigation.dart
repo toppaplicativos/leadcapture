@@ -271,6 +271,7 @@ bool isNativeWorkspacePath(String path) =>
     path == '/whatsapp' ||
     path == '/clientes' ||
     path == '/dashboard' ||
+    path == '/produtos' ||
     path == '/pedidos' ||
     path == '/tirar-pedido';
 

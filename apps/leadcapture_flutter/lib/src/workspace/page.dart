@@ -15,6 +15,8 @@ import '../dashboard/api.dart';
 import '../dashboard/page.dart';
 import '../orders/api.dart';
 import '../orders/page.dart';
+import '../catalog/api.dart';
+import '../catalog/page.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -37,6 +39,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.clients,
     this.dashboard,
     this.orders,
+    this.catalog,
     this.openPos = false,
     this.analysisLaunch,
     this.inboxLaunch,
@@ -52,6 +55,7 @@ class WorkspaceEntry extends StatefulWidget {
   final ClientsBackend? clients;
   final DashboardBackend? dashboard;
   final OrdersBackend? orders;
+  final CatalogBackend? catalog;
   final bool openPos;
   final DashboardAnalysisLaunch? analysisLaunch;
   final InboxLaunch? inboxLaunch;
@@ -112,7 +116,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.orders != null
+    arguments: widget.catalog != null
+        ? '/produtos'
+        : widget.orders != null
         ? (widget.openPos ? '/tirar-pedido' : '/pedidos')
         : widget.dashboard != null
         ? '/dashboard'
@@ -146,6 +152,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.catalog != null) {
+        return CatalogPage(
+          session: _session!,
+          workspace: widget.backend,
+          backend: widget.catalog!,
+          onLogout: _logout,
+        );
+      }
       if (widget.orders != null) {
         return OrdersPage(
           session: _session!,
@@ -378,6 +392,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
           '/clientes',
           '/dashboard',
           '/pedidos',
+          '/produtos',
           '/tirar-pedido',
         ].contains(safe) &&
         state.access?.brandActive == true &&

@@ -44,8 +44,8 @@ marca ou outro app não são afetados. O ledger implícito da alteração é o
 estado idempotente, sem retry de uma ação comercial.
 
 ## Ainda a migrar
-A central prévia também apresenta ações de plataforma com SLA, atribuição e
-evidências, além das preferências de eventos/push. Esses são fluxos distintos
+A central agora também apresenta o piloto de tarefas SLA (R22B, docs/native-platform-actions.md).
+As preferências de eventos/push continuam em uma rodada própria. Esses são fluxos distintos
 das flags de ação em avisos in-app; não são marcados automaticamente como
 resolvidos pelo novo botão de leitura. Push em segundo plano, aprovação do
 sistema de permissões, token de dispositivo, Safari/Android/iOS físico,

@@ -6,6 +6,10 @@ import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
+import '../platform_actions/api.dart';
+import '../platform_actions/view.dart';
+import '../platform_actions/controller.dart';
+import '../orders/operations.dart' show OrderOperationMarker;
 
 const _paper = Color(0xfff5f7f5),
     _line = Color(0xffe1e5e1),
@@ -75,10 +79,14 @@ class NotificationsPage extends StatefulWidget {
     required this.workspace,
     required this.backend,
     required this.onLogout,
+    this.actionsBackend,
+    this.taskMarker = const SecureTaskMarker(),
   });
   final Session session;
   final WorkspaceBackend workspace;
   final NotificationsBackend backend;
+  final PlatformActionsBackend? actionsBackend;
+  final OrderOperationMarker taskMarker;
   final Future<void> Function() onLogout;
   @override
   State<NotificationsPage> createState() => _NotificationsPageState();
@@ -90,7 +98,11 @@ class _NotificationsPageState extends State<NotificationsPage>
   final search = TextEditingController();
   final listScroll = ScrollController(keepScrollOffset: false);
   Timer? debounce, poll;
-  bool foreground = true, confirming = false;
+  bool foreground = true,
+      confirming = false,
+      actionsMode = false,
+      actionBusy = false;
+  late final actionsApi = widget.actionsBackend ?? HttpPlatformActionsBackend();
   @override
   void initState() {
     super.initState();
@@ -103,6 +115,7 @@ class _NotificationsPageState extends State<NotificationsPage>
     poll = Timer.periodic(const Duration(seconds: 25), (_) {
       if (foreground &&
           !confirming &&
+          !actionsMode &&
           c.ready &&
           !c.loading &&
           !c.writing &&
@@ -116,7 +129,9 @@ class _NotificationsPageState extends State<NotificationsPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = state == AppLifecycleState.resumed;
-    if (foreground && c.ready && !c.loading && !c.writing) c.load(quiet: true);
+    if (foreground && !actionsMode && c.ready && !c.loading && !c.writing) {
+      c.load(quiet: true);
+    }
   }
 
   @override
@@ -136,7 +151,7 @@ class _NotificationsPageState extends State<NotificationsPage>
     currentPath: '/notificacoes',
     session: widget.session,
     access: c.access,
-    enabled: c.ready && !c.writing,
+    enabled: c.ready && !c.writing && !actionBusy,
   );
   void snack(String text) {
     if (mounted) {
@@ -145,6 +160,7 @@ class _NotificationsPageState extends State<NotificationsPage>
   }
 
   Future<void> brand() async {
+    if (actionBusy) return;
     final choice = await showModalBottomSheet<BrandChoice>(
       context: context,
       showDragHandle: true,
@@ -233,7 +249,7 @@ class _NotificationsPageState extends State<NotificationsPage>
     padding: EdgeInsets.symmetric(horizontal: compact ? 12 : 24, vertical: 9),
     child: Row(
       children: [
-        if (compact && c.selected != null)
+        if (compact && c.selected != null && !actionsMode)
           IconButton(
             tooltip: 'Voltar à lista',
             onPressed: c.writing ? null : () => c.choose(null),
@@ -248,7 +264,7 @@ class _NotificationsPageState extends State<NotificationsPage>
         Expanded(
           flex: compact ? 3 : 1,
           child: TextButton.icon(
-            onPressed: c.writing ? null : brand,
+            onPressed: c.writing || actionBusy ? null : brand,
             icon: const Icon(Icons.business_outlined, size: 17),
             label: Text(
               c.brand?.name ?? 'Organização',
@@ -257,17 +273,18 @@ class _NotificationsPageState extends State<NotificationsPage>
             ),
           ),
         ),
-        IconButton(
-          tooltip: 'Atualizar',
-          onPressed: c.writing
-              ? null
-              : () => c.ready ? c.load() : c.initialize(),
-          icon: const Icon(Icons.refresh),
-        ),
+        if (!actionsMode)
+          IconButton(
+            tooltip: 'Atualizar',
+            onPressed: c.writing
+                ? null
+                : () => c.ready ? c.load() : c.initialize(),
+            icon: const Icon(Icons.refresh),
+          ),
         if (!compact)
           IconButton(
             tooltip: 'Sair',
-            onPressed: c.writing ? null : widget.onLogout,
+            onPressed: c.writing || actionBusy ? null : widget.onLogout,
             icon: const Icon(Icons.logout),
           ),
       ],
@@ -892,7 +909,7 @@ class _NotificationsPageState extends State<NotificationsPage>
     builder: (context, _) {
       final compact = MediaQuery.sizeOf(context).width < 720;
       return PopScope(
-        canPop: !compact || c.selected == null,
+        canPop: !compact || c.selected == null || actionsMode,
         onPopInvokedWithResult: (didPop, _) {
           if (!didPop && !c.writing) c.choose(null);
         },
@@ -907,7 +924,7 @@ class _NotificationsPageState extends State<NotificationsPage>
                   child: DesktopMenuFrame(
                     currentPath: '/notificacoes',
                     access: c.access,
-                    enabled: !c.writing,
+                    enabled: !c.writing && !actionBusy,
                     onPath: navigate,
                     child: c.initializing
                         ? skeleton()
@@ -944,27 +961,104 @@ class _NotificationsPageState extends State<NotificationsPage>
                               ),
                             ),
                           )
-                        : LayoutBuilder(
-                            builder: (_, box) {
-                              final split = box.maxWidth >= 700;
-                              if (!split && c.selected != null) return detail();
-                              return Row(
-                                children: [
-                                  Expanded(
-                                    flex: split ? 5 : 1,
-                                    child: list(split),
+                        : Column(
+                            children: [
+                              Container(
+                                color: Colors.white,
+                                width: double.infinity,
+                                padding: const EdgeInsets.fromLTRB(
+                                  14,
+                                  8,
+                                  14,
+                                  7,
+                                ),
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: ConstrainedBox(
+                                    constraints: const BoxConstraints(
+                                      maxWidth: 360,
+                                    ),
+                                    child: SizedBox(
+                                      width: double.infinity,
+                                      child: SegmentedButton<bool>(
+                                        segments: const [
+                                          ButtonSegment(
+                                            value: false,
+                                            label: Text('Avisos'),
+                                            icon: Icon(
+                                              Icons.notifications_none,
+                                              size: 17,
+                                            ),
+                                          ),
+                                          ButtonSegment(
+                                            value: true,
+                                            label: Text('Tarefas'),
+                                            icon: Icon(
+                                              Icons.fact_check_outlined,
+                                              size: 17,
+                                            ),
+                                          ),
+                                        ],
+                                        selected: {actionsMode},
+                                        showSelectedIcon: false,
+                                        onSelectionChanged:
+                                            c.writing || actionBusy
+                                            ? null
+                                            : (v) => setState(
+                                                () => actionsMode = v.first,
+                                              ),
+                                      ),
+                                    ),
                                   ),
-                                  if (split) ...[
-                                    const VerticalDivider(width: 1),
-                                    Expanded(flex: 5, child: detail()),
-                                  ],
-                                ],
-                              );
-                            },
+                                ),
+                              ),
+                              const Divider(height: 1),
+                              Expanded(
+                                child: actionsMode
+                                    ? PlatformActionsView(
+                                        key: ValueKey(c.brand!.id),
+                                        session: widget.session,
+                                        brand: c.brand!.id,
+                                        brandName: c.brand!.name,
+                                        api: actionsApi,
+                                        marker: widget.taskMarker,
+                                        onNavigate: navigate,
+                                        onLogout: widget.onLogout,
+                                        onBusy: (v) {
+                                          if (mounted && actionBusy != v) {
+                                            setState(() => actionBusy = v);
+                                          }
+                                        },
+                                      )
+                                    : LayoutBuilder(
+                                        builder: (_, box) {
+                                          final split = box.maxWidth >= 700;
+                                          if (!split && c.selected != null) {
+                                            return detail();
+                                          }
+                                          return Row(
+                                            children: [
+                                              Expanded(
+                                                flex: split ? 5 : 1,
+                                                child: list(split),
+                                              ),
+                                              if (split) ...[
+                                                const VerticalDivider(width: 1),
+                                                Expanded(
+                                                  flex: 5,
+                                                  child: detail(),
+                                                ),
+                                              ],
+                                            ],
+                                          );
+                                        },
+                                      ),
+                              ),
+                            ],
                           ),
                   ),
                 ),
-                if (compact && c.selected == null && c.ready)
+                if (compact && (actionsMode || c.selected == null) && c.ready)
                   Container(
                     color: Colors.white,
                     child: Row(

@@ -40,11 +40,11 @@ const delivery:Record<string,string>={awaiting_payment:"nao_iniciado",paid_manua
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
 type Product={id:string;name:string;price_cents:number;quantity:number;total_cents:number;tracked:boolean;available:number|null;inventory:any;metadata:any;mirror:boolean};
 export class NativeOrderOperations {
- constructor(private pool=getPool,private one=queryOne,private many=query){}
+ constructor(protected pool=getPool,private one=queryOne,private many=query){}
  async capability(s:OrderScope){
   try {const row=await this.one<any>("SELECT enabled FROM native_order_pilot_brands WHERE user_id=? AND brand_id=?",scope(s));return row?.enabled===true&&Number((await this.one<any>(guardCheck))?.installed)===8;}catch{return false;}
  }
- private async pilot(db:Db,s:OrderScope){const [rows]=await db.query<any[]>("SELECT enabled FROM native_order_pilot_brands WHERE user_id=? AND brand_id=? FOR SHARE",scope(s));if(rows[0]?.enabled!==true)fail("pilot_disabled",403);const [guards]=await db.query<any[]>(guardCheck);if(Number(guards[0]?.installed)!==8)fail("pilot_disabled",403);}
+ protected async pilot(db:Db,s:OrderScope){const [rows]=await db.query<any[]>("SELECT enabled FROM native_order_pilot_brands WHERE user_id=? AND brand_id=? FOR SHARE",scope(s));if(rows[0]?.enabled!==true)fail("pilot_disabled",403);const [guards]=await db.query<any[]>(guardCheck);if(Number(guards[0]?.installed)!==8)fail("pilot_disabled",403);}
  private async tx<T>(s:OrderScope,fn:(db:Db)=>Promise<T>):Promise<T>{
   const db=await this.pool().getConnection();
   try{await db.query("BEGIN");await this.pilot(db,s);const x=await fn(db);await db.query("COMMIT");return x;}
@@ -76,7 +76,7 @@ export class NativeOrderOperations {
   if(!/^[1-9][0-9]{9,14}$/.test(phone))fail("invalid_phone");
   return this.many<any[]>("SELECT id,name,phone,email FROM clients WHERE user_id=? AND brand_id=? AND is_active=TRUE AND regexp_replace(COALESCE(phone,''),'[^0-9]','','g')=? ORDER BY name,id LIMIT 10",[...scope(s),phone]);
  }
- private async lockProduct(db:Db,s:OrderScope,pid:string,quantity:number,price=true):Promise<Product>{
+ protected async lockProduct(db:Db,s:OrderScope,pid:string,quantity:number,price=true):Promise<Product>{
   const [rows]=await db.query<any[]>(`SELECT p.id,p.name,p.price,p.promo_price,p.unit,p.type,p.metadata_json,p.stock_quantity,p.stock_threshold_low,p.active
    FROM products p WHERE p.user_id=? AND p.brand_id=? AND p.id=? FOR UPDATE`,[...scope(s),pid]);
   const p=rows[0];if(!p||price&&p.active!==true)fail("product_unavailable",409);
@@ -145,13 +145,13 @@ export class NativeOrderOperations {
  private async remember(db:Db,s:OrderScope,op:string,fingerprint:string,result:any){
   await db.query("INSERT INTO native_order_receipts(user_id,brand_id,operation_id,fingerprint,order_id,result) VALUES (?,?,?,?,?,?::jsonb)",[...scope(s),op,fingerprint,result.order_id,JSON.stringify(result)]);return result;
  }
- private async authorizeWrite(db:Db,oid:string){await db.query("SELECT set_config('leadcapture.native_order_id',?,true)",[oid]);}
+ protected async authorizeWrite(db:Db,oid:string){await db.query("SELECT set_config('leadcapture.native_order_id',?,true)",[oid]);}
  private async event(db:Db,s:OrderScope,oid:string,stage:string,op:string){
   await db.query(`INSERT INTO order_management_timeline(order_id,user_id,brand_id,status,event_key,actor_type,updated_by,payload_json)
     VALUES (?,?,?,?,?,'admin',?,?::jsonb)`,[oid,...scope(s),labels[stage],"native.order."+stage,s.userId,JSON.stringify({operation_id:op,stage})]);
   await db.query("INSERT INTO native_order_notices(id,user_id,brand_id,order_id,event) VALUES (?,?,?,?,?)",[randomUUID(),...scope(s),oid,stage]);
  }
- private async stock(db:Db,s:OrderScope,oid:string,p:Product,action:"reserve"|"confirm"|"release"){
+ protected async stock(db:Db,s:OrderScope,oid:string,p:Product,action:"reserve"|"confirm"|"release",origin:"native_pos"|"native_checkout"="native_pos"){
   if(!p.tracked)return;
   const i=p.inventory,q=p.quantity,current=Number(i.stock_current),reserved=Number(i.stock_reserved),available=Number(i.stock_available);
   if(action!=="reserve"){
@@ -168,8 +168,8 @@ export class NativeOrderOperations {
   await db.query("UPDATE products SET stock_quantity=?,stock_status=?,updated_at=NOW() WHERE id=? AND user_id=? AND brand_id=?",[a,a===0?"out_of_stock":a<=Number(i.stock_min)?"low_stock":"in_stock",p.id,...scope(s)]);
   if(p.mirror)await db.query("UPDATE commerce_products SET estoque=?,updated_at=NOW() WHERE id=? AND user_id=? AND brand_id=?",[a,p.id,...scope(s)]);
   await db.query(`INSERT INTO inventory_movements(id,product_id,user_id,brand_id,type,quantity,stock_before,stock_after,source,reference_id,reason,created_by)
-   VALUES (?,?,?,?,?,?,?,?,'pedido',?,?,?)`,[randomUUID(),p.id,...scope(s),action==="reserve"?"reserva":action==="confirm"?"saida":"liberacao",q,current,c,oid,"PDV nativo: "+action,s.userId]);
-  if(action!=="confirm")await db.query(`INSERT INTO stock_movements(product_id,delta,reason,balance_after,order_id,user_id,meta_json) VALUES (?,?,?,?,?,?,?::jsonb)`,[p.id,action==="reserve"?-q:q,action==="reserve"?"order:created":"order:cancelled",a,oid,s.userId,JSON.stringify({brand_id:s.brandId,source:"native_pos"})]);
+   VALUES (?,?,?,?,?,?,?,?,'pedido',?,?,?)`,[randomUUID(),p.id,...scope(s),action==="reserve"?"reserva":action==="confirm"?"saida":"liberacao",q,current,c,oid,(origin==="native_checkout"?"Checkout nativo: ":"PDV nativo: ")+action,s.userId]);
+  if(action!=="confirm")await db.query(`INSERT INTO stock_movements(product_id,delta,reason,balance_after,order_id,user_id,meta_json) VALUES (?,?,?,?,?,?,?::jsonb)`,[p.id,action==="reserve"?-q:q,action==="reserve"?"order:created":"order:cancelled",a,oid,s.userId,JSON.stringify({brand_id:s.brandId,source:origin})]);
  }
  async create(s:OrderScope,raw:any){
   allowed(raw,["operation_id","quote_revision","sale","confirm"]);if(!opId(raw.operation_id)||typeof raw.quote_revision!=="string"||! /^[a-f0-9]{64}$/.test(raw.quote_revision)||raw.confirm!==true)fail("confirmation_required");
@@ -208,7 +208,7 @@ export class NativeOrderOperations {
   const op=raw.operation_id,fingerprint=hash(["transition",oid,raw.revision,raw.action,reference,raw.amount_cents??null]);
   return this.tx(s,async db=>{
    const old=await this.receiptTx(db,s,op,fingerprint);if(old)return old;
-   const [rows]=await db.query<any[]>(`SELECT c.stage,c.revision,o.status_pedido::text AS canonical,o.data_pagamento,ROUND(o.valor_total*100)::bigint AS total_cents,m.business_status::text AS business,m.payment_status,m.delivery_status
+   const [rows]=await db.query<any[]>(`SELECT c.stage,c.revision,o.status_pedido::text AS canonical,o.origem,o.data_pagamento,ROUND(o.valor_total*100)::bigint AS total_cents,m.business_status::text AS business,m.payment_status,m.delivery_status
     FROM native_order_control c JOIN commerce_orders o ON o.id=c.order_id AND o.user_id=c.user_id AND o.brand_id=c.brand_id
     JOIN order_management_meta m ON m.order_id=c.order_id AND m.user_id=c.user_id AND m.brand_id=c.brand_id
     WHERE c.user_id=? AND c.brand_id=? AND c.order_id=? FOR UPDATE OF c,o,m`,[...scope(s),oid]);
@@ -227,7 +227,7 @@ export class NativeOrderOperations {
    if(pending){
     const [alloc]=await db.query<any[]>("SELECT product_id,quantity,tracked FROM native_order_allocations WHERE user_id=? AND brand_id=? AND order_id=? ORDER BY product_id",[...scope(s),oid]);
     if(!alloc.length)fail("reservation_conflict",409);
-    for(const a of alloc){const p=await this.lockProduct(db,s,a.product_id,Number(a.quantity),false);if(p.tracked!==a.tracked)fail("stock_reconciliation_required",409);await this.stock(db,s,oid,p,next==="cancelled"?"release":"confirm");}
+    for(const a of alloc){const p=await this.lockProduct(db,s,a.product_id,Number(a.quantity),false);if(p.tracked!==a.tracked)fail("stock_reconciliation_required",409);await this.stock(db,s,oid,p,next==="cancelled"?"release":"confirm",cur.origem==="checkout_web"?"native_checkout":"native_pos");}
     await db.query("UPDATE commerce_orders SET status_pedido=?,data_pagamento="+(next==="cancelled"?"NULL":"NOW()")+",updated_at=NOW() WHERE id=? AND user_id=? AND brand_id=?",[next==="cancelled"?"cancelado":"pago",oid,...scope(s)]);
    }
    const paid=next!=="cancelled";

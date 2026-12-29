@@ -1,0 +1,1133 @@
+import 'dart:convert';
+import 'package:flutter/material.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'api.dart';
+import 'controller.dart';
+
+const _paper = Color(0xfff7f6f2),
+    _ink = Color(0xff202720),
+    _muted = Color(0xff656b63),
+    _stroke = Color(0xffe5e6e0);
+
+abstract interface class CheckoutStorage {
+  Future<Map<String, dynamic>?> read(String id);
+  Future<void> write(String id, Map<String, dynamic> value);
+  Future<void> clear(String id);
+}
+
+class SecureCheckoutStorage implements CheckoutStorage {
+  const SecureCheckoutStorage();
+  static const _secure = FlutterSecureStorage();
+  String _key(String id) => 'lc.checkout.pending.v1.$id';
+  @override
+  Future<Map<String, dynamic>?> read(String id) async {
+    final raw = await _secure.read(key: _key(id));
+    if (raw == null) return null;
+    final value = jsonDecode(raw);
+    if (value is! Map ||
+        value['operation'] is! String ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(value['operation']) ||
+        value['cart'] is! Map) {
+      throw const FormatException('Operação local inválida.');
+    }
+    return Map<String, dynamic>.from(value);
+  }
+
+  @override
+  Future<void> write(String id, Map<String, dynamic> value) =>
+      _secure.write(key: _key(id), value: jsonEncode(value));
+  @override
+  Future<void> clear(String id) => _secure.delete(key: _key(id));
+}
+
+class CheckoutPage extends StatefulWidget {
+  const CheckoutPage({
+    super.key,
+    required this.shop,
+    required this.backend,
+    required this.accent,
+    required this.legacy,
+    this.storage = const SecureCheckoutStorage(),
+    this.hasReferral = false,
+  });
+  final ShopController shop;
+  final CheckoutBackend backend;
+  final Color accent;
+  final VoidCallback legacy;
+  final CheckoutStorage storage;
+  final bool hasReferral;
+  @override
+  State<CheckoutPage> createState() => _CheckoutPageState();
+}
+
+class _CheckoutPageState extends State<CheckoutPage> {
+  final form = GlobalKey<FormState>();
+  final fields = {
+    for (final name in [
+      'name',
+      'phone',
+      'email',
+      'cep',
+      'street',
+      'number',
+      'district',
+      'city',
+      'state',
+      'complement',
+      'coupon',
+    ])
+      name: TextEditingController(),
+  };
+  late final store = widget.shop.data!.store;
+  late final snapshot = Map<String, int>.of(widget.shop.cart);
+  late final items = [
+    for (final e in snapshot.entries)
+      if (widget.shop.find(e.key) != null)
+        {
+          'listing_id': e.key,
+          'quantity': e.value,
+          'price_cents': widget.shop.find(e.key)!.price,
+        },
+  ];
+  Map<String, dynamic>? options, quote, pending, receipt, submitted;
+  bool working = true, consent = false, unknown = false, storageBlocked = false;
+  int step = 0;
+  String? error;
+  String method = 'pickup', payment = 'pix';
+  String get money =>
+      moneyStore(quote?['total_cents'] as int? ?? widget.shop.subtotal, 'BRL');
+  @override
+  void initState() {
+    super.initState();
+    _init();
+  }
+
+  @override
+  void dispose() {
+    for (final c in fields.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  String value(String name) => fields[name]!.text.trim();
+  Future<Map<String, dynamic>> call(String action, Map<String, dynamic> body) =>
+      widget.backend.checkout(store.slug, action, body);
+  void refresh() {
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _init() async {
+    working = true;
+    error = null;
+    refresh();
+    try {
+      pending = await widget.storage.read(store.id);
+    } catch (_) {
+      storageBlocked = true;
+      error =
+          'Não foi possível acessar a recuperação segura neste dispositivo.';
+      working = false;
+      refresh();
+      return;
+    }
+    if (pending != null) {
+      await recover();
+      return;
+    }
+    if (snapshot.isEmpty) {
+      error = 'Nenhum pedido pendente neste dispositivo.';
+      working = false;
+      refresh();
+      return;
+    }
+    if (widget.hasReferral) {
+      error = 'Compras com indicação são concluídas na loja original.';
+      working = false;
+      refresh();
+      return;
+    }
+    try {
+      final result = await call('options', {'store_id': store.id});
+      if (result['store_id'] != store.id ||
+          result['payment_timing'] != 'manual' ||
+          result['pickup_address'] == null && result['delivery'] != true ||
+          result['payments'] is! List) {
+        throw const FormatException();
+      }
+      options = result;
+      payment = (result['payments'] as List).contains('pix') ? 'pix' : 'cartao';
+      method = result['pickup_address'] != null ? 'pickup' : 'delivery';
+    } catch (e) {
+      error = e.toString();
+    }
+    working = false;
+    refresh();
+  }
+
+  Map<String, dynamic> input() => {
+    'store_id': store.id,
+    'items': items,
+    'customer': {
+      'name': value('name'),
+      'phone': value('phone'),
+      'email': value('email'),
+    },
+    'fulfillment': {
+      'method': method,
+      if (method == 'delivery')
+        for (final k in [
+          'cep',
+          'street',
+          'number',
+          'district',
+          'city',
+          'state',
+          'complement',
+        ])
+          k: value(k),
+    },
+    'coupon': value('coupon'),
+    'payment': payment,
+    'consent': consent,
+  };
+  bool validQuote(Map<String, dynamic> q) {
+    final rev = q['quote_revision'];
+    final operation = q['operation'];
+    if (operation is! String ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(operation)) {
+      return false;
+    }
+    if (q['store_id'] != store.id ||
+        q['payment_timing'] != 'manual' ||
+        rev is! String ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(rev) ||
+        q['items'] is! List) {
+      return false;
+    }
+    final subtotal = q['subtotal_cents'],
+        discount = q['discount_cents'],
+        shipping = q['shipping_cents'],
+        total = q['total_cents'];
+    if ([subtotal, discount, shipping, total].any((v) => v is! int || v < 0)) {
+      return false;
+    }
+    if (total != subtotal - discount + shipping ||
+        total < 1 ||
+        discount > subtotal) {
+      return false;
+    }
+    final list = q['items'] as List;
+    if (list.length != items.length) return false;
+    final seen = <String>{};
+    var expected = 0;
+    for (final line in list) {
+      if (line is! Map ||
+          line['listing_id'] is! String ||
+          !seen.add(line['listing_id'])) {
+        return false;
+      }
+      final original = items
+          .where((i) => i['listing_id'] == line['listing_id'])
+          .firstOrNull;
+      if (original == null ||
+          line['quantity'] != original['quantity'] ||
+          line['price_cents'] != original['price_cents'] ||
+          line['total_cents'] !=
+              (original['quantity'] as int) *
+                  (original['price_cents'] as int)) {
+        return false;
+      }
+      expected += line['total_cents'] as int;
+    }
+    return expected == subtotal;
+  }
+
+  Future<void> review() async {
+    if (working ||
+        pending != null ||
+        !consent ||
+        form.currentState?.validate() != true) {
+      return;
+    }
+    final request = input();
+    working = true;
+    error = null;
+    quote = null;
+    refresh();
+    try {
+      final result = await call('quote', request);
+      if (!validQuote(result)) {
+        throw const FormatException(
+          'Cotação inconsistente. Atualize a sacola.',
+        );
+      }
+      quote = result;
+      submitted = request;
+      step = 2;
+    } catch (e) {
+      error = e.toString();
+    }
+    working = false;
+    refresh();
+  }
+
+  Future<void> submit() async {
+    if (working || pending != null || quote == null || submitted == null) {
+      return;
+    }
+    working = true;
+    error = null;
+    refresh();
+    try {
+      final operation = quote!['operation'] as String;
+      final record = {'operation': operation, 'cart': snapshot};
+      // Persist token BEFORE any possible request. Never persist the buyer's PII.
+      await widget.storage.write(store.id, record);
+      pending = record;
+      refresh();
+      final result = await call('submit', {
+        'operation': operation,
+        'quote_revision': quote!['quote_revision'],
+        'checkout': submitted,
+        'confirm': true,
+      });
+      await accept(result);
+    } catch (e) {
+      error = e.toString();
+      if (pending != null) {
+        unknown = true;
+      } else {
+        storageBlocked = true;
+      }
+    }
+    working = false;
+    refresh();
+  }
+
+  Future<void> accept(Map<String, dynamic> result) async {
+    if (result['store_id'] != store.id ||
+        ![
+          'awaiting_payment',
+          'paid_manual',
+          'preparing',
+          'ready',
+          'in_transit',
+          'delivered',
+          'cancelled',
+        ].contains(result['stage']) ||
+        result['order_id'] is! String ||
+        !RegExp(r'^[a-zA-Z0-9_-]{1,64}$').hasMatch(result['order_id']) ||
+        result['total_cents'] is! int ||
+        result['total_cents'] <= 0) {
+      throw const FormatException('Confirmação inválida.');
+    }
+    receipt = result;
+    unknown = false;
+    error = null;
+    final old = Map<String, int>.from(pending!['cart'] as Map);
+    await widget.shop.clearPurchased(store.id, old);
+  }
+
+  Future<void> recover({bool retire = false}) async {
+    if (pending == null) return;
+    working = true;
+    error = null;
+    refresh();
+    try {
+      final result = await call('recover', {
+        'store_id': store.id,
+        'operation': pending!['operation'],
+        'retire': retire,
+      });
+      if (result['stage'] == 'unknown') {
+        unknown = true;
+      } else if (result['stage'] == 'retired') {
+        await widget.storage.clear(store.id);
+        pending = null;
+        unknown = false;
+        step = 0;
+        quote = null;
+        submitted = null;
+        await _init();
+        return;
+      } else {
+        await accept(result);
+      }
+    } catch (e) {
+      unknown = true;
+      error = e.toString();
+    }
+    working = false;
+    refresh();
+  }
+
+  Future<void> finish() async {
+    if (receipt == null || working) return;
+    try {
+      await widget.storage.clear(store.id);
+      if (mounted) Navigator.pop(context);
+    } catch (_) {
+      error =
+          'Confirmação salva no servidor; não foi possível limpar a operação neste dispositivo.';
+      refresh();
+    }
+  }
+
+  Color get accent => widget.accent;
+  Widget card(Widget child) => Container(
+    padding: const EdgeInsets.all(20),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(20),
+      border: Border.all(color: _stroke),
+    ),
+    child: child,
+  );
+  Widget title(String s, [String? subtitle]) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(
+        s,
+        style: const TextStyle(
+          fontSize: 22,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -.7,
+        ),
+      ),
+      if (subtitle != null) ...[
+        const SizedBox(height: 6),
+        Text(subtitle, style: const TextStyle(color: _muted, height: 1.45)),
+      ],
+      const SizedBox(height: 20),
+    ],
+  );
+  Widget field(
+    String key,
+    String label, {
+    bool required = true,
+    TextInputType? keyboard,
+    int? max,
+    String? hint,
+  }) => Padding(
+    padding: const EdgeInsets.only(bottom: 14),
+    child: TextFormField(
+      controller: fields[key],
+      keyboardType: keyboard,
+      maxLength: max,
+      decoration: InputDecoration(
+        labelText: label,
+        hintText: hint,
+        counterText: '',
+        filled: true,
+        fillColor: _paper,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(12),
+          borderSide: BorderSide.none,
+        ),
+      ),
+      autofillHints: switch (key) {
+        'name' => [AutofillHints.name],
+        'phone' => [AutofillHints.telephoneNumber],
+        'email' => [AutofillHints.email],
+        'cep' => [AutofillHints.postalCode],
+        'street' => [AutofillHints.streetAddressLevel1],
+        'city' => [AutofillHints.addressCity],
+        'state' => [AutofillHints.addressState],
+        _ => null,
+      },
+      validator: (raw) {
+        final v = (raw ?? '').trim();
+        if (required && v.isEmpty) return 'Preencha este campo';
+        if (key == 'name' && v.length < 2) return 'Informe seu nome';
+        if (key == 'phone' &&
+            !RegExp(
+              r'^\d{10,13}$',
+            ).hasMatch(v.replaceAll(RegExp(r'[^0-9]'), ''))) {
+          return 'Informe um telefone válido';
+        }
+        if (key == 'email' &&
+            v.isNotEmpty &&
+            !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(v)) {
+          return 'Confira o e-mail';
+        }
+        if (key == 'cep' && !RegExp(r'^\d{5}-?\d{3}$').hasMatch(v)) {
+          return 'Informe um CEP válido';
+        }
+        if (key == 'state' && !RegExp(r'^[A-Za-z]{2}$').hasMatch(v)) {
+          return 'Informe a UF';
+        }
+        return null;
+      },
+    ),
+  );
+  Widget pair(Widget a, Widget b) => LayoutBuilder(
+    builder: (_, c) => c.maxWidth >= 430
+        ? Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(child: a),
+              const SizedBox(width: 12),
+              Expanded(child: b),
+            ],
+          )
+        : Column(children: [a, b]),
+  );
+  Widget action(
+    String label,
+    VoidCallback? fn, {
+    IconData icon = Icons.arrow_forward_rounded,
+  }) => SizedBox(
+    width: double.infinity,
+    height: 52,
+    child: FilledButton.icon(
+      onPressed: working ? null : fn,
+      icon: working
+          ? const SizedBox.square(
+              dimension: 17,
+              child: CircularProgressIndicator(strokeWidth: 2),
+            )
+          : Icon(icon),
+      label: Text(label),
+    ),
+  );
+  Widget option(
+    String key,
+    String label,
+    String subtitle,
+    IconData icon,
+    String selected,
+    ValueChanged<String> change,
+  ) => Padding(
+    padding: const EdgeInsets.only(bottom: 10),
+    child: InkWell(
+      onTap: () => setState(() => change(key)),
+      borderRadius: BorderRadius.circular(14),
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          color: key == selected ? accent.withValues(alpha: .07) : Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: key == selected ? accent : _stroke),
+        ),
+        child: Row(
+          children: [
+            Icon(icon, color: accent),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    label,
+                    style: const TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    subtitle,
+                    style: const TextStyle(color: _muted, fontSize: 12),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              key == selected
+                  ? Icons.radio_button_checked
+                  : Icons.radio_button_unchecked,
+              color: key == selected ? accent : _muted,
+              size: 20,
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+  Widget errorBox() => error == null
+      ? const SizedBox.shrink()
+      : Padding(
+          padding: const EdgeInsets.only(top: 14, bottom: 14),
+          child: Text(
+            error!,
+            style: const TextStyle(
+              color: Color(0xffaa3529),
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        );
+  Widget customer() => card(
+    Form(
+      key: form,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          title(
+            'Seus dados',
+            'Só o necessário para a loja preparar seu pedido.',
+          ),
+          field('name', 'Nome completo', max: 160),
+          pair(
+            field(
+              'phone',
+              'WhatsApp / telefone',
+              keyboard: TextInputType.phone,
+              max: 25,
+            ),
+            field(
+              'email',
+              'E-mail (opcional)',
+              required: false,
+              keyboard: TextInputType.emailAddress,
+              max: 180,
+            ),
+          ),
+          errorBox(),
+          action('Continuar para entrega', () {
+            if (form.currentState?.validate() == true) setState(() => step = 1);
+          }),
+        ],
+      ),
+    ),
+  );
+  Widget delivery() => card(
+    Form(
+      key: form,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          title(
+            'Entrega e pagamento',
+            'Escolha como deseja receber sua compra.',
+          ),
+          if (options?['pickup_address'] != null)
+            option(
+              'pickup',
+              'Retirar na loja',
+              options!['pickup_address'].toString(),
+              Icons.storefront_outlined,
+              method,
+              (v) => method = v,
+            ),
+          if (options?['delivery'] == true)
+            option(
+              'delivery',
+              'Receber no endereço',
+              'Frete calculado pelo CEP',
+              Icons.local_shipping_outlined,
+              method,
+              (v) => method = v,
+            ),
+          if (method == 'delivery') ...[
+            pair(
+              field('cep', 'CEP', keyboard: TextInputType.number, max: 9),
+              field('state', 'UF', max: 2),
+            ),
+            field('street', 'Rua / avenida', max: 140),
+            pair(
+              field('number', 'Número', max: 20),
+              field('district', 'Bairro', max: 100),
+            ),
+            pair(
+              field('city', 'Cidade', max: 100),
+              field(
+                'complement',
+                'Complemento (opcional)',
+                required: false,
+                max: 100,
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
+          const Text(
+            'Como prefere pagar?',
+            style: TextStyle(fontWeight: FontWeight.w800, fontSize: 16),
+          ),
+          const SizedBox(height: 12),
+          if ((options?['payments'] as List? ?? []).contains('pix'))
+            option(
+              'pix',
+              'Pix',
+              'Diretamente com a loja',
+              Icons.pix_outlined,
+              payment,
+              (v) => payment = v,
+            ),
+          if ((options?['payments'] as List? ?? []).contains('cartao'))
+            option(
+              'cartao',
+              'Cartão',
+              'Diretamente com a loja',
+              Icons.credit_card_outlined,
+              payment,
+              (v) => payment = v,
+            ),
+          const SizedBox(height: 8),
+          field('coupon', 'Cupom (opcional)', required: false, max: 64),
+          CheckboxListTile(
+            contentPadding: EdgeInsets.zero,
+            value: consent,
+            onChanged: (v) => setState(() => consent = v == true),
+            title: const Text(
+              'Autorizo o uso dos meus dados para este pedido.',
+              style: TextStyle(fontSize: 13),
+            ),
+            controlAffinity: ListTileControlAffinity.leading,
+            subtitle: const Text(
+              'Sem cadastro em campanhas de marketing.',
+              style: TextStyle(fontSize: 11),
+            ),
+          ),
+          errorBox(),
+          action('Revisar pedido', consent ? review : null),
+          TextButton(
+            onPressed: working ? null : () => setState(() => step = 0),
+            child: const Text('Voltar aos dados'),
+          ),
+        ],
+      ),
+    ),
+  );
+  Widget reviewCard() => card(
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        title(
+          'Tudo certo?',
+          'Confirme os dados e o valor antes de enviar o pedido à loja.',
+        ),
+        line(Icons.person_outline, value('name'), value('phone')),
+        line(
+          method == 'pickup'
+              ? Icons.storefront_outlined
+              : Icons.local_shipping_outlined,
+          method == 'pickup' ? 'Retirada na loja' : 'Entrega',
+          method == 'pickup'
+              ? (quote?['pickup_address'] ?? '').toString()
+              : '${value('street')}, ${value('number')} • ${value('city')} - ${value('state')}',
+        ),
+        line(
+          Icons.payment,
+          payment == 'pix' ? 'Pix' : 'Cartão',
+          'Pagamento diretamente com a loja. Nenhuma cobrança online.',
+        ),
+        if (value('coupon').isNotEmpty)
+          line(
+            Icons.local_offer_outlined,
+            value('coupon'),
+            'Desconto validado na revisão',
+          ),
+        const Divider(),
+        const SizedBox(height: 8),
+        Text(
+          'Ao enviar, o estoque será reservado e o pedido ficará aguardando pagamento.',
+          style: TextStyle(color: _muted, fontSize: 13, height: 1.45),
+        ),
+        errorBox(),
+        action('Confirmar pedido • $money', submit, icon: Icons.lock_outline),
+        Center(
+          child: TextButton(
+            onPressed: working
+                ? null
+                : () => setState(() {
+                    quote = null;
+                    step = 1;
+                  }),
+            child: const Text('Alterar dados e entrega'),
+          ),
+        ),
+      ],
+    ),
+  );
+  Widget line(IconData icon, String label, String text) => Padding(
+    padding: const EdgeInsets.only(bottom: 17),
+    child: Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Icon(icon, color: accent),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(label, style: const TextStyle(fontWeight: FontWeight.w700)),
+              const SizedBox(height: 4),
+              Text(text, style: const TextStyle(color: _muted, fontSize: 13)),
+            ],
+          ),
+        ),
+      ],
+    ),
+  );
+  Widget summary() => card(
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        title(
+          'Sua compra',
+          snapshot.values.fold(0, (a, b) => a + b) == 1
+              ? '1 item selecionado'
+              : '${snapshot.values.fold(0, (a, b) => a + b)} itens selecionados',
+        ),
+        for (final e in snapshot.entries)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 16),
+            child: Row(
+              children: [
+                Container(
+                  width: 50,
+                  height: 50,
+                  clipBehavior: Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: _paper,
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: widget.shop.find(e.key)?.images.firstOrNull != null
+                      ? Image.network(
+                          widget.shop.find(e.key)!.images.first,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, __, ___) =>
+                              const Icon(Icons.inventory_2_outlined),
+                        )
+                      : const Icon(Icons.inventory_2_outlined),
+                ),
+                const SizedBox(width: 11),
+                Expanded(
+                  child: Text(
+                    '${e.value} × ${widget.shop.find(e.key)?.name ?? 'Produto'}',
+                    style: const TextStyle(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  moneyStore(
+                    (widget.shop.find(e.key)?.price ?? 0) * e.value,
+                    'BRL',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        const Divider(),
+        totalLine(
+          'Subtotal',
+          moneyStore(
+            quote?['subtotal_cents'] as int? ?? widget.shop.subtotal,
+            'BRL',
+          ),
+        ),
+        totalLine(
+          'Frete',
+          quote == null
+              ? 'A calcular'
+              : moneyStore(quote!['shipping_cents'] as int, 'BRL'),
+        ),
+        if (quote != null)
+          totalLine(
+            'Desconto',
+            '− ${moneyStore(quote!['discount_cents'] as int, 'BRL')}',
+          ),
+        const Divider(),
+        totalLine(
+          quote == null ? 'Subtotal estimado' : 'Total',
+          money,
+          large: true,
+        ),
+        const SizedBox(height: 12),
+        Row(
+          children: [
+            Icon(Icons.verified_user_outlined, color: accent, size: 19),
+            const SizedBox(width: 8),
+            const Expanded(
+              child: Text(
+                'Valores e estoque conferidos pelo servidor.',
+                style: TextStyle(fontSize: 12, color: _muted),
+              ),
+            ),
+          ],
+        ),
+      ],
+    ),
+  );
+  Widget totalLine(String label, String amount, {bool large = false}) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 5),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontWeight: large ? FontWeight.w800 : FontWeight.w500,
+                ),
+              ),
+            ),
+            Text(
+              amount,
+              style: TextStyle(
+                fontWeight: large ? FontWeight.w800 : FontWeight.w600,
+                fontSize: large ? 24 : 14,
+                color: large ? accent : _ink,
+              ),
+            ),
+          ],
+        ),
+      );
+  Widget statusCard() => card(
+    Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(
+          receipt != null
+              ? (receipt?['stage'] == 'cancelled'
+                    ? Icons.cancel_outlined
+                    : Icons.check_circle_outline)
+              : pending != null
+              ? Icons.sync_problem
+              : Icons.storefront_outlined,
+          color: accent,
+          size: 54,
+        ),
+        const SizedBox(height: 14),
+        Text(
+          receipt != null
+              ? (receipt?['stage'] == 'cancelled'
+                    ? 'Pedido cancelado'
+                    : 'Pedido recebido!')
+              : pending != null
+              ? 'Conferindo seu pedido'
+              : working
+              ? 'Carregando checkout'
+              : 'Checkout indisponível',
+          style: const TextStyle(fontSize: 25, fontWeight: FontWeight.w800),
+          textAlign: TextAlign.center,
+        ),
+        const SizedBox(height: 12),
+        if (receipt != null) ...[
+          Text(switch (receipt?['stage']) {
+            'awaiting_payment' =>
+              'Aguardando pagamento diretamente com a loja. Nenhum valor foi cobrado online.',
+            'paid_manual' => 'Pagamento confirmado pela loja.',
+            'preparing' => 'A loja está preparando seu pedido.',
+            'ready' => 'Seu pedido está pronto.',
+            'in_transit' => 'Seu pedido está em entrega.',
+            'delivered' => 'Pedido entregue.',
+            'cancelled' => 'Este pedido foi cancelado pela loja.',
+            _ => 'Consulte a loja para detalhes.',
+          }, textAlign: TextAlign.center),
+          const SizedBox(height: 16),
+          SelectableText(
+            'Pedido ${receipt!['order_id']}',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 12, color: _muted),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            moneyStore(receipt!['total_cents'] as int, 'BRL'),
+            style: TextStyle(
+              fontSize: 30,
+              fontWeight: FontWeight.w800,
+              color: accent,
+            ),
+          ),
+          errorBox(),
+          const SizedBox(height: 12),
+          action('Voltar à vitrine', finish),
+        ] else if (pending != null) ...[
+          const Text(
+            'Não envie um novo pedido até conferirmos a confirmação anterior.',
+            textAlign: TextAlign.center,
+          ),
+          errorBox(),
+          action('Consultar confirmação', () => recover(), icon: Icons.refresh),
+          if (unknown)
+            TextButton(
+              onPressed: working ? null : () => recover(retire: true),
+              child: const Text('Encerrar tentativa não confirmada'),
+            ),
+        ] else if (working) ...[
+          const SizedBox(height: 18),
+          const CircularProgressIndicator(),
+        ] else ...[
+          errorBox(),
+          if (snapshot.isNotEmpty && !storageBlocked)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 12),
+              child: Text(
+                'A sacola não é transferida automaticamente para a loja original.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: _muted, fontSize: 12),
+              ),
+            ),
+          if (!storageBlocked && snapshot.isNotEmpty)
+            action(
+              'Abrir loja original',
+              widget.legacy,
+              icon: Icons.open_in_new,
+            ),
+          TextButton(
+            onPressed: () => _init(),
+            child: const Text('Tentar novamente'),
+          ),
+        ],
+      ],
+    ),
+  );
+  Widget steps() => Row(
+    children: [
+      for (var i = 0; i < 3; i++)
+        Expanded(
+          child: Column(
+            children: [
+              Container(
+                height: 4,
+                margin: const EdgeInsets.only(right: 4),
+                decoration: BoxDecoration(
+                  color: i <= step ? accent : _stroke,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                ['1. Dados', '2. Entrega', '3. Revisão'][i],
+                style: TextStyle(
+                  color: i <= step ? accent : _muted,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ],
+          ),
+        ),
+    ],
+  );
+  @override
+  Widget build(BuildContext context) {
+    final active =
+        options != null &&
+        pending == null &&
+        receipt == null &&
+        !storageBlocked &&
+        snapshot.isNotEmpty;
+    final content = active
+        ? switch (step) {
+            0 => customer(),
+            1 => delivery(),
+            _ => reviewCard(),
+          }
+        : statusCard();
+    return Theme(
+      data: Theme.of(context).copyWith(
+        filledButtonTheme: FilledButtonThemeData(
+          style: FilledButton.styleFrom(
+            backgroundColor: accent,
+            foregroundColor: Colors.white,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(14),
+            ),
+          ),
+        ),
+        colorScheme: ColorScheme.fromSeed(
+          seedColor: accent,
+          brightness: Brightness.light,
+        ),
+      ),
+      child: Scaffold(
+        backgroundColor: _paper,
+        appBar: AppBar(
+          backgroundColor: Colors.white,
+          surfaceTintColor: Colors.transparent,
+          title: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                store.name,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+              const Text(
+                'Compra segura',
+                style: TextStyle(fontSize: 11, color: _muted),
+              ),
+            ],
+          ),
+          actions: [
+            Padding(
+              padding: const EdgeInsets.only(right: 18),
+              child: Icon(Icons.lock_outline, color: accent, size: 21),
+            ),
+          ],
+        ),
+        body: SafeArea(
+          child: LayoutBuilder(
+            builder: (_, constraints) {
+              final wide = constraints.maxWidth >= 800;
+              return SingleChildScrollView(
+                padding: EdgeInsets.symmetric(
+                  horizontal: wide ? 32 : 16,
+                  vertical: 24,
+                ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1120),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        if (active) ...[
+                          Text(
+                            'Finalizar compra',
+                            style: TextStyle(
+                              fontSize: wide ? 36 : 29,
+                              fontWeight: FontWeight.w900,
+                              letterSpacing: -1.3,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          const Text(
+                            'Sem criar conta, sem complicação.',
+                            style: TextStyle(color: _muted),
+                          ),
+                          const SizedBox(height: 20),
+                          steps(),
+                          const SizedBox(height: 20),
+                        ],
+                        if (active && wide)
+                          Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(flex: 6, child: content),
+                              const SizedBox(width: 22),
+                              Expanded(flex: 4, child: summary()),
+                            ],
+                          )
+                        else if (active) ...[
+                          content,
+                          const SizedBox(height: 15),
+                          summary(),
+                        ] else
+                          Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 540),
+                              child: content,
+                            ),
+                          ),
+                        const SizedBox(height: 25),
+                        const Center(
+                          child: Text(
+                            'Compra protegida • Dados usados apenas para o pedido',
+                            style: TextStyle(color: _muted, fontSize: 11),
+                            textAlign: TextAlign.center,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+}

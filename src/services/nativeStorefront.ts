@@ -15,12 +15,12 @@ export function publicImage(v:any):string|null{
  try{const u=new URL(v);if(u.protocol==="https:"&&!u.username&&!u.password&&!u.hash&&!u.search&&!/localhost|\.local$|^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(?:1[6-9]|2\d|3[01])\.|^\[|^0\./i.test(u.hostname)&&!/(?:private|draft|token|signed|auth)/i.test(u.pathname))return u.href;}catch{}
  return null;
 }
-const storeSql=`SELECT s.id,s.slug,s.name,s.brand_json,s.theme_json,b.name AS brand_name,b.logo_url,b.cover_image,b.slogan,b.primary_color,
+export const storeSql=`SELECT s.id,s.slug,s.name,s.brand_json,s.theme_json,b.name AS brand_name,b.logo_url,b.cover_image,b.slogan,b.primary_color,
  s.owner_user_id,s.brand_id
  FROM storefront_stores s JOIN brand_units b ON b.id=s.brand_id AND b.user_id=s.owner_user_id AND b.status='active'
  WHERE s.status='active' AND (s.slug=? OR EXISTS(SELECT 1 FROM storefront_slug_aliases a WHERE a.store_id=s.id AND a.slug=?))
  LIMIT 2`;
-const listingSql=`SELECT l.id,l.slug,l.name,l.description,l.price,l.compare_at_price,l.currency,l.images_json,l.variants_json,l.metadata_json,
+export const listingSql=`SELECT l.id,l.slug,l.name,l.description,l.price,l.compare_at_price,l.currency,l.images_json,l.variants_json,l.metadata_json,
  c.name AS category_name,c.id AS category_id,p.id AS source_id,p.type AS source_type,p.cta_type AS source_cta,p.stock_quantity AS source_stock,p.stock_status AS source_stock_status,p.stock_threshold_low AS source_min,p.metadata_json AS source_metadata,
  EXISTS(SELECT 1 FROM product_variants v WHERE v.product_id=p.id AND v.is_active=TRUE) AS has_variants,
  i.inv_count,i.foreign_inv,i.current_qty,i.reserved_qty,i.available_qty,i.min_qty,
@@ -54,7 +54,7 @@ const listingSql=`SELECT l.id,l.slug,l.name,l.description,l.price,l.compare_at_p
  AND (COALESCE(l.metadata_json->>'commerce_product_id','')='' OR l.metadata_json->>'commerce_product_id'=p.id)
  AND (p.id IS NULL OR NOT EXISTS(SELECT 1 FROM storefront_products x WHERE x.store_id=l.store_id AND x.id<>l.id AND x.is_active=TRUE AND p.id IN (x.metadata_json->>'source_product_id',x.metadata_json->>'source_product_id_legacy',x.metadata_json->>'commerce_product_id')))
  ORDER BY l.position,l.id LIMIT 501`;
-function product(r:any){
+export function product(r:any){
  const m=object(r.metadata_json),source=object(r.source_metadata);
  const images=[...new Set([...array(r.images_json),...array(m.gallery_images),...array(object(m.media).gallery)].map(publicImage).filter(Boolean))].slice(0,8);
  const type=str(r.source_type||m.offer_type||"product",40),cta=str(r.source_cta||m.cta_type||"buy",40);

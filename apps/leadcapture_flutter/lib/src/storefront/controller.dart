@@ -144,6 +144,16 @@ class ShopController extends ChangeNotifier {
         prices.entries.every((e) => find(e.key)?.price == e.value);
   }
 
+  Future<void> clearPurchased(
+    String storeId,
+    Map<String, int> purchased,
+  ) async {
+    if (data?.store.id != storeId || !mapEquals(_cart, purchased)) return;
+    _cart.clear();
+    _notify();
+    await _persist(storeId, {});
+  }
+
   void _notify() {
     if (!disposed) notifyListeners();
   }

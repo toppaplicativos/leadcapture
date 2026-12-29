@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import '../landing.dart' show openExisting;
 import 'api.dart';
 import 'controller.dart';
+import 'checkout.dart';
 
 const _paper = Color(0xfffaf9f6),
     _text = Color(0xff202720),
@@ -1304,6 +1305,17 @@ class _StorefrontPageState extends State<StorefrontPage> {
                       style: TextStyle(fontSize: 12, color: _sub),
                     ),
                     const SizedBox(height: 16),
+                    if (widget.backend is CheckoutBackend)
+                      Center(
+                        child: TextButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            _openCheckout(widget.backend as CheckoutBackend);
+                          },
+                          icon: const Icon(Icons.receipt_long_outlined),
+                          label: const Text('Consultar pedido pendente'),
+                        ),
+                      ),
                     SizedBox(
                       width: double.infinity,
                       child: FilledButton.icon(
@@ -1345,8 +1357,30 @@ class _StorefrontPageState extends State<StorefrontPage> {
     );
   }
 
+  Future<void> _openCheckout(CheckoutBackend backend) async {
+    if (!mounted || shop.data == null) return;
+    await Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (ctx) => CheckoutPage(
+          shop: shop,
+          backend: backend,
+          accent: accent,
+          hasReferral: widget.referral.isNotEmpty,
+          legacy: () => openExisting(ctx, legacy()),
+        ),
+      ),
+    );
+    if (mounted) await shop.load();
+  }
+
   Future<void> _checkoutReview() async {
     if (!mounted || !shop.cartValid) return;
+    final backend = widget.backend;
+    if (backend is CheckoutBackend) {
+      await _openCheckout(backend as CheckoutBackend);
+      return;
+    }
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,

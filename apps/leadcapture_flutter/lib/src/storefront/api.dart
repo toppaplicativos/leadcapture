@@ -169,7 +169,15 @@ abstract interface class StorefrontBackend {
   Future<StoreCatalog> catalog(String slug);
 }
 
-class HttpStorefrontBackend implements StorefrontBackend {
+abstract interface class CheckoutBackend {
+  Future<Map<String, dynamic>> checkout(
+    String slug,
+    String action,
+    Map<String, dynamic> body,
+  );
+}
+
+class HttpStorefrontBackend implements StorefrontBackend, CheckoutBackend {
   HttpStorefrontBackend({http.Client? client, String origin = apiOrigin})
     : _client = client ?? http.Client(),
       _origin = Uri.parse(origin) {
@@ -187,6 +195,69 @@ class HttpStorefrontBackend implements StorefrontBackend {
   }
   final http.Client _client;
   final Uri _origin;
+  @override
+  Future<Map<String, dynamic>> checkout(
+    String slug,
+    String action,
+    Map<String, dynamic> body,
+  ) async {
+    if (!validStoreSlug(slug) ||
+        !['options', 'quote', 'submit', 'recover'].contains(action)) {
+      throw const ApiFailure('Loja inválida.');
+    }
+    try {
+      final req =
+          http.Request(
+              'POST',
+              _origin.resolve(
+                '/api/storefront-native/public/stores/$slug/checkout/$action',
+              ),
+            )
+            ..followRedirects = false
+            ..headers['Accept'] = 'application/json'
+            ..headers['Content-Type'] = 'application/json'
+            ..headers['Cache-Control'] = 'no-store'
+            ..body = jsonEncode(body);
+      final res = await http.Response.fromStream(
+        await _client.send(req).timeout(const Duration(seconds: 18)),
+      ).timeout(const Duration(seconds: 18));
+      if (res.bodyBytes.length > 100000) {
+        throw const ApiFailure('Resposta inválida.');
+      }
+      final j = _map(jsonDecode(utf8.decode(res.bodyBytes)));
+      if (res.statusCode != 200 || j['success'] != true) {
+        final message = switch (j['error']) {
+          'checkout_disabled' =>
+            'Checkout nativo ainda não disponível nesta loja.',
+          'cart_changed' || 'quote_changed' =>
+            'Preços ou disponibilidade mudaram. Confira a sacola novamente.',
+          'coupon_unavailable' => 'Cupom indisponível para esta compra.',
+          'delivery_unavailable' =>
+            'Entrega indisponível para esse CEP. Escolha retirada ou a loja original.',
+          'quote_expired' => 'A revisão expirou. Confira o pedido de novo.',
+          'payment_unavailable' => 'Forma de pagamento indisponível.',
+          'checkout_busy' =>
+            'A loja está com pedidos pendentes. Tente mais tarde.',
+          'invalid_phone' => 'Confira o telefone.',
+          'invalid_email' => 'Confira o e-mail.',
+          'invalid_address' => 'Confira o endereço.',
+          'operation_conflict' =>
+            'Já existe uma operação. Consulte a confirmação.',
+          _ =>
+            'Não foi possível concluir. Consulte a confirmação antes de tentar novamente.',
+        };
+        throw ApiFailure(message, status: res.statusCode);
+      }
+      return j;
+    } on ApiFailure {
+      rethrow;
+    } catch (_) {
+      throw const ApiFailure(
+        'Conexão interrompida. Confira o estado da operação.',
+      );
+    }
+  }
+
   @override
   Future<StoreCatalog> catalog(String slug) async {
     if (!validStoreSlug(slug)) throw const ApiFailure('Loja inválida.');

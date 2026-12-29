@@ -226,6 +226,7 @@ class HttpStorefrontBackend implements StorefrontBackend, CheckoutBackend {
           'gateway-start',
           'gateway-status',
           'track',
+          'cep',
         ].contains(action)) {
       throw const ApiFailure('Loja inválida.');
     }
@@ -276,6 +277,11 @@ class HttpStorefrontBackend implements StorefrontBackend, CheckoutBackend {
           'invalid_phone' => 'Confira o telefone.',
           'invalid_email' => 'Confira o e-mail.',
           'invalid_address' => 'Confira o endereço.',
+          'cep_disabled' => 'Consulta de CEP não habilitada para esta loja.',
+          'cep_address_mismatch' =>
+            'O endereço diverge do CEP localizado. Confira rua, bairro, cidade e UF.',
+          'cep_review_required' =>
+            'Consulte e confirme o CEP ou escolha retirada. Se disponível, use pagamento direto com a loja para revisão de endereço.',
           'operation_conflict' =>
             'Já existe uma operação. Consulte a confirmação.',
           _ =>

@@ -1,6 +1,22 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createRequire} from 'node:module';import vm from 'node:vm';import crypto from 'node:crypto';
 const require=createRequire(import.meta.url),ts=require('typescript');
-function load(file,modules={}){const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,URL,URLSearchParams,AbortSignal,fetch,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
+function load(file,modules={}){const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,URL,URLSearchParams,AbortSignal,TextDecoder,fetch,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
+const postalModule=load('../src/services/nativePostal.ts');
+test('postal parser rejects mismatched CEP, does not assert distance or accept fake coordinates', async()=>{
+ const reference={cep:"60123456",city:"Fortaleza",state:"CE",street:"Rua QA",neighborhood:"QA",location:{coordinates:{latitude:"-3",longitude:"-38"}}};
+ const good=postalModule.parsePostal("brasilapi","60123456",reference);
+ assert.equal(good.status,"found");assert.equal(good.reference.city,"Fortaleza");assert.ok(!JSON.stringify(good).includes("coordinates"));
+ assert.equal(postalModule.parsePostal("brasilapi","60123457",reference).status,"unavailable");
+ assert.equal(postalModule.parsePostal("viacep","60123456",{erro:true}).status,"not_found");
+ let called=0;
+ const result=await postalModule.fetchPostal("viacep","60123456",async(url,options)=>{
+  called++;assert.equal(url,"https://viacep.com.br/ws/60123456/json/");assert.equal(options.redirect,"error");
+  return new Response(JSON.stringify({cep:"60123-456",localidade:"Fortaleza",uf:"CE",logradouro:"",bairro:""}),{status:200});
+ });
+ assert.equal(called,1);assert.equal(result.status,"found");
+ assert.equal(postalModule.comparePostal(result.reference,{cep:"60123456",city:"Fortaleza",state:"CE",street:"Rua QA",district:"QA"}),"partial");
+ assert.equal((await postalModule.fetchPostal("viacep","60123456",async()=>new Response("{}",{status:429}))).status,"unavailable");
+});
 const pricing=load('../src/services/productVolumePricing.ts');
 const basic=load('../src/services/nativeOrderOperations.ts',{'../config/database':{},'./productVolumePricing':pricing});
 
@@ -12,7 +28,7 @@ if(process.env.RADAR_PGLITE_MODULE){
  const offer=load('../src/services/offerCatalog.ts',{'../config/database':db,'../utils/logger':{logger:{warn(){}}}});
  const storefront=load('../src/services/nativeStorefront.ts',{'../config/database':db,'./offerCatalog':offer});
  const stripe=load('../src/services/nativeStripeTestGateway.ts');
- const {NativeCheckout,parseCheckout}=load('../src/services/nativeCheckout.ts',{'../config/database':db,'./nativeOrderOperations':order,'./nativeStorefront':storefront,'./nativeStripeTestGateway':stripe});
+ const {NativeCheckout,parseCheckout}=load('../src/services/nativeCheckout.ts',{'../config/database':db,'./nativeOrderOperations':order,'./nativeStorefront':storefront,'./nativeStripeTestGateway':stripe,'./nativePostal':postalModule});
  const svc=new NativeCheckout(),admin=new order.NativeOrderOperations();
  await pg.exec(`
  CREATE TABLE clients(id text primary key,user_id text,brand_id text,name text,phone text,email text,is_active boolean);
@@ -50,7 +66,7 @@ if(process.env.RADAR_PGLITE_MODULE){
  INSERT INTO coupons VALUES ('c1','a','QA10','percentage',10,10,null,'all',null,null,2,null,0,true,now()),('cb','b','QA10','fixed',99,null,null,'all',null,null,null,null,0,true,now());
  `);
  await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated");
- for(const f of ['native-order-operations','native-inventory-operations','native-public-checkout','native-checkout-holds','native-checkout-stripe-test','native-checkout-tracking'])await pg.exec(readFileSync(new URL('../docs/migrations/'+f+'.sql',import.meta.url),'utf8'));
+ for(const f of ['native-order-operations','native-inventory-operations','native-public-checkout','native-checkout-holds','native-checkout-stripe-test','native-checkout-tracking','native-checkout-postal'])await pg.exec(readFileSync(new URL('../docs/migrations/'+f+'.sql',import.meta.url),'utf8'));
  const raw=()=>({store_id:'sa',customer:{name:'Cliente QA',phone:'85900000000',email:'qa@example.invalid'},items:[{listing_id:'l1',quantity:2,price_cents:8000}],fulfillment:{method:'delivery',cep:'60123-456',street:'Rua QA',number:'10',district:'QA',city:'Fortaleza',state:'CE',complement:''},coupon:'QA10',payment:'pix',consent:true});
  const quote=async(input=raw())=>svc.publicQuote('aurora',input);
  const submit=async(q,input=raw())=>svc.submit('aurora',{operation:q.operation,quote_revision:q.quote_revision,checkout:input,confirm:true});
@@ -384,6 +400,60 @@ if(process.env.RADAR_PGLITE_MODULE){
   await assert.rejects(svc.track('aurora',{store_id:'sa',code}),e=>e.code==='tracking_not_found');
   await pg.query("UPDATE native_checkout_tracking SET revoked_at=NULL,expires_at=now()-interval '1 day' WHERE order_id=$1",[o.order_id]);
   await assert.rejects(svc.track('aurora',{store_id:'sa',code}),e=>e.code==='tracking_not_found');
+ });
+test('postal lookup scoped and bounded; authoritative match versus manual review; no payment before merchant confirmation', async()=>{
+  process.env.NATIVE_CHECKOUT_POSTAL_ENABLED="true";
+  process.env.NATIVE_CHECKOUT_HOLDS_ENABLED="true";
+  let network=0;
+  const reference={cep:"60123456",city:"Fortaleza",state:"CE",street:"Rua QA",district:"QA"};
+  const postal=new NativeCheckout(undefined,async(provider,cep)=>{
+   network++;assert.equal(provider,"viacep");
+   return cep==="60123456"?{status:"found",reference}:cep==="60123457"?{status:"not_found",reference:null}:{status:"unavailable",reference:null};
+  });
+  const lookup=(cep,store_id="sa",slug="aurora")=>postal.postal(slug,{store_id,cep});
+  await pg.exec(`UPDATE storefront_stores SET brand_json='{"status":"aberto"}' WHERE id='sa';
+   UPDATE native_checkout_hold_pilot_stores SET enabled=true WHERE store_id='sa';
+   UPDATE native_checkout_pilot_stores SET pending_limit=10 WHERE store_id='sa';
+   INSERT INTO native_checkout_postal_pilot_stores VALUES ('sa','owner','a',true,'viacep','manual_review',2)`);
+  assert.equal((await postal.options("aurora","sa")).cep_policy,"manual_review");
+  await assert.rejects(lookup("60123456","sa","outra"),e=>e.code==="store_not_found");
+  await assert.rejects(lookup("99999999"),e=>e.code==="delivery_unavailable");
+  assert.equal(network,0);
+  assert.equal((await lookup("60123-456")).status,"found");
+  assert.equal((await lookup("60123456")).status,"found");assert.equal(network,1);
+  assert.equal((await lookup("60123457")).status,"not_found");
+  assert.equal((await lookup("60123457")).status,"not_found");assert.equal(network,2);
+  assert.equal((await lookup("60123458")).status,"unavailable");assert.equal(network,2);
+  const input={...raw(),coupon:"",payment:"cartao",items:[{listing_id:"l1",quantity:1,price_cents:8000}]};
+  assert.equal((await postal.publicQuote("aurora",input)).address_status,"cep_matched");
+  await assert.rejects(postal.publicQuote("aurora",{...input,fulfillment:{...input.fulfillment,city:"Caucaia"}}),e=>e.code==="cep_address_mismatch");
+  const manual={...input,fulfillment:{...input.fulfillment,cep:"60123458"}};
+  await assert.rejects(postal.publicQuote("aurora",{...manual,payment:"cartao_online_teste"}),e=>e.code==="cep_review_required");
+  const q2=await postal.publicQuote("aurora",manual),o2=await postal.submit("aurora",{operation:q2.operation,quote_revision:q2.quote_revision,checkout:manual,confirm:true});
+  await pg.query("UPDATE native_checkout_holds SET expires_at=now()-interval '1 minute' WHERE order_id=$1",[o2.order_id]);
+  await assert.rejects(admin.transition(scope,o2.order_id,{revision:1,action:"confirm_address",confirm:true,operation_id:crypto.randomBytes(16).toString("hex")}),e=>e.code==="address_review_required");
+  const expired=await postal.recover("aurora",{store_id:"sa",operation:q2.operation,retire:false});assert.equal(expired.stage,"cancelled");
+  const q=await postal.publicQuote("aurora",manual);assert.equal(q.address_status,"manual_review");
+  const o=await postal.submit("aurora",{operation:q.operation,quote_revision:q.quote_revision,checkout:manual,confirm:true});
+  assert.equal(o.address_status,"manual_review");assert.equal(o.reservation_state,"held");
+  const state=await admin.state(scope,o.order_id);assert.equal(state.address_status,"manual_review");assert.equal(state.delivery_address.cep,"60123458");assert.ok(state.actions.includes("confirm_address"));assert.ok(!state.actions.includes("record_payment"));
+  const before=await stock();
+  const pay={operation_id:crypto.randomBytes(16).toString("hex"),revision:1,action:"record_payment",confirm:true,payment_reference:"CEP QA",amount_cents:o.total_cents};
+  await assert.rejects(admin.transition(scope,o.order_id,pay),e=>e.code==="address_review_required");
+  const confirmation={operation_id:crypto.randomBytes(16).toString("hex"),revision:1,action:"confirm_address",confirm:true};
+  await assert.rejects(admin.transition({userId:"owner",brandId:"b"},o.order_id,confirmation));
+  const confirmed=await admin.transition(scope,o.order_id,confirmation);
+  assert.equal(confirmed.revision,2);assert.equal(confirmed.stage,"awaiting_payment");assert.equal(confirmed.address_status,"merchant_confirmed");
+  assert.equal((await admin.transition(scope,o.order_id,confirmation)).revision,2);
+  assert.deepEqual(await stock(),before);
+  assert.equal((await postal.recover("aurora",{store_id:"sa",operation:q.operation,retire:false})).address_status,"merchant_confirmed");
+  const publicView=await postal.track("aurora",{store_id:"sa",code:o.tracking_code});assert.equal(publicView.address_status,"merchant_confirmed");assert.ok(!JSON.stringify(publicView).includes("Rua QA"));
+  assert.ok((await admin.state(scope,o.order_id)).actions.includes("record_payment"));
+  const paid=await admin.transition(scope,o.order_id,{...pay,revision:2});assert.equal(paid.stage,"paid_manual");
+  assert.equal((await stock()).stock_current,before.stock_current-1);
+  await pg.exec("UPDATE native_checkout_postal_pilot_stores SET policy='verified_only'");
+  await assert.rejects(postal.publicQuote("aurora",manual),e=>e.code==="cep_review_required");
+  delete process.env.NATIVE_CHECKOUT_POSTAL_ENABLED;
  });
 test.after(()=>{delete process.env.NATIVE_CHECKOUT_TRACKING_ENABLED;delete process.env.NATIVE_CHECKOUT_TRACKING_KEY;delete process.env.NATIVE_PUBLIC_CHECKOUT_ENABLED;delete process.env.NATIVE_PUBLIC_CHECKOUT_KEY;return pg.close();});
 }

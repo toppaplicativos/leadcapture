@@ -113,6 +113,7 @@ class TrackingReceipt {
       shipping = j['shipping_cents'] is int ? j['shipping_cents'] as int : -1,
       count = j['item_count'] is int ? j['item_count'] as int : -1,
       method = _text(j['fulfillment']),
+      addressStatus = _text(j['address_status']),
       testPayment = j['payment_timing'] == 'gateway_test',
       expiresAt = DateTime.tryParse(_text(j['tracking_expires_at'])),
       createdAt = DateTime.tryParse(_text(j['created_at'])),
@@ -135,7 +136,12 @@ class TrackingReceipt {
       throw const FormatException('Não foi possível confirmar este pedido.');
     }
   }
-  final String id, stage, method, reservationState, releaseReason;
+  final String id,
+      stage,
+      method,
+      reservationState,
+      releaseReason,
+      addressStatus;
   final int total, shipping, count;
   final bool testPayment;
   final DateTime? expiresAt, createdAt, reservation;
@@ -154,7 +160,10 @@ class TrackingReceipt {
     }).toList();
   }
 
-  String get status => stage == 'cancelled' && releaseReason == 'expired'
+  String get status =>
+      stage == 'awaiting_payment' && addressStatus == 'manual_review'
+      ? 'Endereço em revisão'
+      : stage == 'cancelled' && releaseReason == 'expired'
       ? _stages['expired']!
       : _stages[stage]!;
 }
@@ -477,6 +486,16 @@ class _PublicTrackingPageState extends State<PublicTrackingPage> {
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 12, color: _muted),
           ),
+          if (r.stage == 'awaiting_payment' &&
+              r.addressStatus == 'manual_review')
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                'Aguarde a confirmação da loja antes de efetuar pagamento.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: _muted),
+              ),
+            ),
           if (r.testPayment)
             const Padding(
               padding: EdgeInsets.only(top: 8),

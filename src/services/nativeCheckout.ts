@@ -4,6 +4,8 @@ import {NativeOrderOperations,OrderOperationError} from "./nativeOrderOperations
 import {validSlug,storeSql,listingSql,product} from "./nativeStorefront";
 import {StripeTestGateway,NativeTestGateway,GatewayIntentIdentity,GatewaySnapshot,GatewayError,verifiedGatewayState,hostedTestUrl,verifyGatewayTestWebhook} from "./nativeStripeTestGateway";
 
+import {fetchPostal,comparePostal,PostalLookup,PostalProvider,PostalReference,PostalResult} from "./nativePostal";
+
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
 const reject=(code:string,status=400):never=>{throw new OrderOperationError(code,status);};
 const hash=(v:unknown)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
@@ -57,7 +59,7 @@ type Input=ReturnType<typeof parseCheckout>;
 // Independent opt-in; no public write path exists without these registry entries,
 // database guards and server flag. Never treat a quote as a reservation or a payment.
 export class NativeCheckout extends NativeOrderOperations{
- constructor(private readonly gateway:NativeTestGateway=new StripeTestGateway()){super();}
+ constructor(private readonly gateway:NativeTestGateway=new StripeTestGateway(),private readonly postalLookup:PostalLookup=fetchPostal){super();}
 
  private async transaction<T>(fn:(db:Db)=>Promise<T>):Promise<T>{
   const db=await this.pool().getConnection();
@@ -123,18 +125,84 @@ export class NativeCheckout extends NativeOrderOperations{
     if(enrolled.length===1&&enrolled[0].provider_account===acct){gatewayAccount=acct;payments=[...payments,"cartao_online_teste"];}
    }
   }
-  return {pickup:pickup.slice(0,400),prefixes:delivery?prefixes:[],delivery:delivery?Number(row.delivery_cents):null,limit:Number(row.pending_limit),payments:payments as string[],collectEmail:s.collectEmail,holdMinutes,gatewayAccount};
+  let postal:{provider:PostalProvider;policy:"verified_only"|"manual_review";limit:number}|null=null;
+  if(delivery&&process.env.NATIVE_CHECKOUT_POSTAL_ENABLED==="true"){
+   const [config]=await db.query<any[]>("SELECT provider,policy,daily_limit FROM native_checkout_postal_pilot_stores WHERE store_id=? AND user_id=? AND brand_id=? AND enabled=TRUE FOR SHARE",[s.id,s.userId,s.brandId]);
+   if(config.length===1){
+    const c=config[0];
+    if(!["brasilapi","viacep"].includes(c.provider)||!["verified_only","manual_review"].includes(c.policy)||!Number.isInteger(Number(c.daily_limit))||Number(c.daily_limit)<1||Number(c.daily_limit)>100)reject("checkout_disabled",403);
+    // Moderated orders must have a bounded stock hold while a human reviews.
+    postal={provider:c.provider,policy:c.policy==="manual_review"&&holdMinutes?"manual_review":"verified_only",limit:Number(c.daily_limit)};
+   }
+  }
+  return {postal,pickup:pickup.slice(0,400),prefixes:delivery?prefixes:[],delivery:delivery?Number(row.delivery_cents):null,limit:Number(row.pending_limit),payments:payments as string[],collectEmail:s.collectEmail,holdMinutes,gatewayAccount};
  }
  async options(slug:string,storeId:string){
   return this.transaction(async db=>{
    const s=await this.store(db,slug,storeId),p=await this.policy(db,s);
    await this.releaseOneDue(db,s);
-   return {store_id:s.id,pickup_address:p.pickup||null,delivery:p.delivery!==null,payments:p.payments,payment_timing:"manual",coupon:"simple",collect_email:p.collectEmail,...(p.holdMinutes?{reservation_minutes:p.holdMinutes}:{}),...(p.gatewayAccount?{gateway_test_available:true,gateway_reservation_minutes:45}:{})};
+   return {store_id:s.id,pickup_address:p.pickup||null,delivery:p.delivery!==null,payments:p.payments,payment_timing:"manual",coupon:"simple",collect_email:p.collectEmail,...(p.holdMinutes?{reservation_minutes:p.holdMinutes}:{}),...(p.postal?{cep_lookup:true,cep_policy:p.postal.policy}:{}),...(p.gatewayAccount?{gateway_test_available:true,gateway_reservation_minutes:45}:{})};
   });
+ }
+ private async cachedPostal(db:Db,provider:PostalProvider,cep:string):Promise<PostalResult|null>{
+  const [rows]=await db.query<any[]>("SELECT status,reference FROM native_checkout_postal_cache WHERE provider=? AND cep=? AND expires_at>clock_timestamp()",[provider,cep]);
+  if(!rows.length)return null;
+  const r=rows[0];return r.status==="found"?{status:"found",reference:json(r.reference) as PostalReference}:{status:"not_found",reference:null};
+ }
+ async postal(slug:string,raw:any){
+  keys(raw,["store_id","cep"]);
+  if(typeof raw.cep!=="string"||!/^\d{5}-?\d{3}$/.test(raw.cep))reject("invalid_address");
+  const cep=raw.cep.replace("-","");
+  const prep=await this.transaction(async db=>{
+   const s=await this.store(db,slug,raw.store_id),p=await this.policy(db,s);
+   if(!p.postal)reject("cep_disabled",403);
+   if(!p.prefixes.includes(cep.slice(0,5)))reject("delivery_unavailable",409);
+   const config=p.postal!;
+   const cached=await this.cachedPostal(db,config.provider,cep);
+   if(cached)return {s,config,cached};
+   // Serialize the global budget; count attempts even when provider fails. No
+   // provider requests while a database transaction/row lock is held.
+   await db.query("SELECT pg_advisory_xact_lock(hashtext('native_postal_budget'))");
+   const again=await this.cachedPostal(db,config.provider,cep);
+   if(again)return {s,config,cached:again};
+   const storeKey="store:"+s.id;
+   const [budget]=await db.query<any[]>("SELECT scope_key,requests FROM native_checkout_postal_budget WHERE day=(now() AT TIME ZONE 'UTC')::date AND scope_key IN ('global',?)",[storeKey]);
+   if(Number(budget.find(x=>x.scope_key==="global")?.requests??0)>=300||Number(budget.find(x=>x.scope_key===storeKey)?.requests??0)>=config.limit)return {s,config,cached:{status:"unavailable",reference:null} as PostalResult};
+   for(const key of ["global",storeKey])await db.query("INSERT INTO native_checkout_postal_budget(day,scope_key,requests) VALUES ((now() AT TIME ZONE 'UTC')::date,?,1) ON CONFLICT(day,scope_key) DO UPDATE SET requests=native_checkout_postal_budget.requests+1",[key]);
+   return {s,config,cached:null};
+  });
+  let response=prep.cached??await this.postalLookup(prep.config.provider,cep);
+  if(!prep.cached&&response.status!=="unavailable"){
+   // Re-check enrollment/scope/config after network and retain only public
+   // provider reference; an earlier answer cannot enable a disabled store.
+   response=await this.transaction(async db=>{
+    const s=await this.store(db,slug,raw.store_id),p=await this.policy(db,s);
+    if(!p.postal||p.postal.provider!==prep.config.provider||!p.prefixes.includes(cep.slice(0,5)))reject("cep_disabled",403);
+    const accepted=response;
+    await db.query("INSERT INTO native_checkout_postal_cache(provider,cep,status,reference,expires_at) VALUES (?,?,?,?::jsonb,clock_timestamp()+make_interval(mins=>?)) ON CONFLICT(provider,cep) DO UPDATE SET status=excluded.status,reference=excluded.reference,expires_at=excluded.expires_at",[p.postal!.provider,cep,accepted.status,accepted.reference?JSON.stringify(accepted.reference):null,accepted.status==="found"?10080:30]);
+    // Bound stale cache/budget; no raw request logs or personal identifiers.
+    await db.query("DELETE FROM native_checkout_postal_cache WHERE expires_at<clock_timestamp()");
+    await db.query("DELETE FROM native_checkout_postal_budget WHERE day<(now() AT TIME ZONE 'UTC')::date-7");
+    return accepted;
+   });
+  }
+  return {store_id:prep.s.id,cep,provider:prep.config.provider,...response};
+ }
+ private async addressStatus(db:Db,p:Awaited<ReturnType<NativeCheckout["policy"]>>,input:Input):Promise<"cep_matched"|"manual_review"|null>{
+  if(!p.postal||input.fulfillment.method!=="delivery")return null;
+  const cached=await this.cachedPostal(db,p.postal.provider,input.fulfillment.address.cep);
+  if(cached?.status==="found"){
+   const result=comparePostal(cached.reference,input.fulfillment.address);
+   if(result==="mismatch")reject("cep_address_mismatch",409);
+   if(result==="matched")return "cep_matched";
+  }
+  if(p.postal.policy!=="manual_review"||input.payment==="cartao_online_teste")reject("cep_review_required",409);
+  return "manual_review";
  }
  private async quoteLocked(db:Db,s:{id:string;userId:string;brandId:string},p:Awaited<ReturnType<NativeCheckout["policy"]>>,input:Input){
   const shipping=input.fulfillment.method==="pickup"?(p.pickup?0:null):p.delivery!==null&&p.prefixes.includes(input.fulfillment.address.cep.slice(0,5))?p.delivery:null;
   if(shipping===null)throw new OrderOperationError("delivery_unavailable",409);
+  const addressStatus=await this.addressStatus(db,p,input);
   if(!p.payments.includes(input.payment))reject("payment_unavailable",409);
   if(p.collectEmail&&!input.customer.email)reject("email_required",400);
   // Lock public listing identities; lock products and all stock projections in the
@@ -195,7 +263,7 @@ export class NativeCheckout extends NativeOrderOperations{
   const onlineTest=input.payment==="cartao_online_teste";
   if(onlineTest&&(!p.gatewayAccount||total<100||total>1000000))reject("gateway_test_amount",409);
   const reservationMinutes=onlineTest?45:p.holdMinutes;
-  const result={store_id:s.id,items:mapped.map(({i,row},n)=>({listing_id:i.listing_id,name:lines[n].name,quantity:i.quantity,price_cents:i.price_cents,total_cents:lines[n].total_cents})),subtotal_cents:subtotal,discount_cents:discount,shipping_cents:shipping,total_cents:total,payment_timing:onlineTest?"gateway_test":"manual",pickup_address:input.fulfillment.method==="pickup"?p.pickup:null,...(reservationMinutes?{reservation_minutes:reservationMinutes}:{})};
+  const result={store_id:s.id,items:mapped.map(({i,row},n)=>({listing_id:i.listing_id,name:lines[n].name,quantity:i.quantity,price_cents:i.price_cents,total_cents:lines[n].total_cents})),subtotal_cents:subtotal,discount_cents:discount,shipping_cents:shipping,total_cents:total,payment_timing:onlineTest?"gateway_test":"manual",pickup_address:input.fulfillment.method==="pickup"?p.pickup:null,...(reservationMinutes?{reservation_minutes:reservationMinutes}:{}),...(addressStatus?{address_status:addressStatus}:{})};
   return {lines,couponId,result:{...result,quote_revision:hash([s,input,result,couponId,...(onlineTest?[p.gatewayAccount,this.gateway.returnOrigin()]:[])])}};
  }
  async publicQuote(slug:string,raw:any){const input=parseCheckout(raw);return this.transaction(async db=>{const s=await this.store(db,slug,input.store_id),p=await this.policy(db,s);await this.releaseOneDue(db,s);return {...(await this.quoteLocked(db,s,p,input)).result,operation:issueOperation(s.id)};});}
@@ -314,7 +382,7 @@ export class NativeCheckout extends NativeOrderOperations{
    // Do not expose customer data, delivery address, payment reference,
    // receipt token, gateway link, database nonce or event payload.
    return {store_id:s.id,order_id:row.order_id,stage:current.stage,total_cents:current.total_cents,
-    payment_timing:current.payment_timing,fulfillment:fulfillment[0].method,shipping_cents:Number(fulfillment[0].shipping_cents),
+    ...(current.address_status?{address_status:current.address_status}:{}),payment_timing:current.payment_timing,fulfillment:fulfillment[0].method,shipping_cents:Number(fulfillment[0].shipping_cents),
     item_count:Number(count[0]?.count??0),created_at:new Date(row.created_at).toISOString(),
     tracking_expires_at:new Date(row.expires_at).toISOString(),reservation_expires_at:current.reservation_expires_at??null,
     reservation_state:current.reservation_state??null,reservation_release_reason:current.reservation_release_reason??null,
@@ -535,6 +603,12 @@ export class NativeCheckout extends NativeOrderOperations{
   return {checked:ids.length,paid,expired,review,pending};
  }
 
+ private async orderAddressStatus(db:Db,s:{id:string;userId:string;brandId:string},oid:string){
+  const [tables]=await db.query<any[]>("SELECT to_regclass('native_checkout_address_reviews') AS present");
+  if(!tables[0]?.present)return {};
+  const [rows]=await db.query<any[]>("SELECT status FROM native_checkout_address_reviews WHERE order_id=? AND store_id=? AND user_id=? AND brand_id=?",[oid,s.id,s.userId,s.brandId]);
+  return rows[0]?{address_status:rows[0].status}:{};
+ }
  private async receiptStatus(db:Db,s:{id:string;userId:string;brandId:string},result:any){
   if(result.stage==="retired")return result;
   let hold=await this.hold(db,s,result.order_id);
@@ -552,7 +626,8 @@ export class NativeCheckout extends NativeOrderOperations{
    if(!intent)reject("checkout_unavailable",503);
    gatewayState={gateway_state:intent.state,payment_timing:"gateway_test"};
   }
-  return {...result,stage:control[0].stage,...(hold?{reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:hold.state,reservation_release_reason:hold.release_reason}: {}),...gatewayState,...await this.trackingView(db,s,result.order_id)};
+  const address=await this.orderAddressStatus(db,s,result.order_id);
+  return {...result,...address,stage:control[0].stage,...(hold?{reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:hold.state,reservation_release_reason:hold.release_reason}: {}),...gatewayState,...await this.trackingView(db,s,result.order_id)};
  }
  async recover(slug:string,raw:any){
   keys(raw,["store_id","operation","retire"]);if(!secret(raw.operation)||typeof raw.retire!=="boolean")reject("invalid_operation");
@@ -599,6 +674,7 @@ export class NativeCheckout extends NativeOrderOperations{
    await db.query(`INSERT INTO order_management_meta(order_id,user_id,brand_id,store_id,origin,channel,business_status,payment_status,delivery_status,notes)
      VALUES (?,?,?,?,'site','site','aguardando_pagamento','pending','nao_iniciado',?)`,[oid,s.userId,s.brandId,s.id,note]);
    await db.query("INSERT INTO native_checkout_fulfillment(order_id,store_id,user_id,brand_id,method,address_json,shipping_cents,coupon_id) VALUES (?,?,?,?,?,?::jsonb,?,?)",[oid,s.id,s.userId,s.brandId,input.fulfillment.method,JSON.stringify(address),q.result.shipping_cents,q.couponId]);
+   if(q.result.address_status)await db.query("INSERT INTO native_checkout_address_reviews(order_id,store_id,user_id,brand_id,status) VALUES (?,?,?,?,?)",[oid,s.id,s.userId,s.brandId,q.result.address_status]);
    await db.query(`INSERT INTO order_management_timeline(order_id,user_id,brand_id,status,event_key,actor_type,payload_json) VALUES (?,?,?,'aguardando_pagamento','native.checkout.created','customer','{}'::jsonb)`,[oid,s.userId,s.brandId]);
    await db.query("INSERT INTO native_order_notices(id,user_id,brand_id,order_id,event) VALUES (?,?,?,?,'awaiting_payment')",[randomUUID(),s.userId,s.brandId,oid]);
    let holdResult:Record<string,any>={};
@@ -620,7 +696,7 @@ export class NativeCheckout extends NativeOrderOperations{
      holdResult.gateway_state="reserved";
     }
    }
-   const result={order_id:oid,stage:"awaiting_payment",total_cents:q.result.total_cents,store_id:s.id,payment_timing:onlineTest?"gateway_test":"manual",...holdResult};
+   const result={order_id:oid,stage:"awaiting_payment",total_cents:q.result.total_cents,store_id:s.id,payment_timing:onlineTest?"gateway_test":"manual",...(q.result.address_status?{address_status:q.result.address_status}:{}),...holdResult};
    await db.query("INSERT INTO native_checkout_receipts(store_id,user_id,brand_id,operation_hash,fingerprint,order_id,result) VALUES (?,?,?,?,?,?,?::jsonb)",[s.id,s.userId,s.brandId,key,fingerprint,oid,JSON.stringify(result)]);
    const tracking=await this.issueTracking(db,s,oid);
    return {...result,...tracking};

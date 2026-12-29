@@ -98,6 +98,12 @@ class _CheckoutPageState extends State<CheckoutPage> {
   ];
   Map<String, dynamic>? options, quote, pending, receipt, submitted;
   bool working = true, consent = false, unknown = false, storageBlocked = false;
+  bool lookingUpCep = false;
+  String? cepMessage, foundCep;
+  bool cepLocated = false;
+  int _lookupSequence = 0;
+  bool get postalEnabled => options?['cep_lookup'] == true;
+  bool get postalManual => options?['cep_policy'] == 'manual_review';
   int step = 0;
   String? error;
   Timer? _holdClock;
@@ -205,8 +211,12 @@ class _CheckoutPageState extends State<CheckoutPage> {
           result['payments'] is! List) {
         throw const FormatException();
       }
-      options = result;
       payment = (result['payments'] as List).contains('pix') ? 'pix' : 'cartao';
+      if (result['cep_lookup'] == true &&
+          !['verified_only', 'manual_review'].contains(result['cep_policy'])) {
+        throw const FormatException('Política de endereço inválida.');
+      }
+      options = result;
       method = result['pickup_address'] != null ? 'pickup' : 'delivery';
     } catch (e) {
       error = e.toString();
@@ -256,6 +266,14 @@ class _CheckoutPageState extends State<CheckoutPage> {
         q['items'] is! List) {
       return false;
     }
+    if (postalEnabled &&
+        method == 'delivery' &&
+        ![
+          'cep_matched',
+          if (postalManual && payment != 'cartao_online_teste') 'manual_review',
+        ].contains(q['address_status'])) {
+      return false;
+    }
     final subtotal = q['subtotal_cents'],
         discount = q['discount_cents'],
         shipping = q['shipping_cents'],
@@ -294,8 +312,97 @@ class _CheckoutPageState extends State<CheckoutPage> {
     return expected == subtotal;
   }
 
+  String get _cepDigits => value('cep').replaceAll('-', '');
+  void _changedCep(String _) {
+    _lookupSequence++;
+    lookingUpCep = false;
+    foundCep = null;
+    cepMessage = null;
+    cepLocated = false;
+    refresh();
+  }
+
+  Future<void> lookupCep() async {
+    if (!postalEnabled || lookingUpCep || working || method != 'delivery') {
+      return;
+    }
+    final cep = _cepDigits;
+    if (!RegExp(r'^\d{8}$').hasMatch(cep)) {
+      setState(() => cepMessage = 'Informe os 8 números do CEP.');
+      return;
+    }
+    final sequence = ++_lookupSequence;
+    const map = {
+      'street': 'street',
+      'district': 'district',
+      'city': 'city',
+      'state': 'state',
+    };
+    final before = {for (final k in map.keys) k: value(k)};
+    setState(() {
+      lookingUpCep = true;
+      cepMessage = null;
+      cepLocated = false;
+      foundCep = null;
+    });
+    try {
+      final result = await call('cep', {'store_id': store.id, 'cep': cep});
+      if (!mounted ||
+          sequence != _lookupSequence ||
+          _cepDigits != cep ||
+          method != 'delivery') {
+        return;
+      }
+      if (result['store_id'] != store.id || result['cep'] != cep) {
+        throw const FormatException();
+      }
+      final ref = result['reference'];
+      if (result['status'] == 'found' &&
+          ref is Map &&
+          ref['cep'] == cep &&
+          ref['city'] is String &&
+          (ref['city'] as String).isNotEmpty &&
+          ref['state'] is String &&
+          RegExp(r'^[A-Z]{2}$').hasMatch(ref['state']) &&
+          ref['street'] is String &&
+          ref['district'] is String) {
+        for (final k in map.keys) {
+          final proposed = ref[map[k]];
+          if (value(k) == before[k] &&
+              proposed is String &&
+              proposed.isNotEmpty) {
+            fields[k]!.text = proposed;
+          }
+        }
+        foundCep = cep;
+        cepLocated = true;
+        cepMessage =
+            'CEP localizado. Confira a rua, o bairro e informe o número.';
+      } else if (result['status'] == 'not_found') {
+        cepMessage = postalManual
+            ? 'CEP não localizado. Preencha o endereço para revisão da loja.'
+            : 'CEP não localizado. Confira os números ou escolha retirada.';
+      } else {
+        cepMessage = postalManual
+            ? 'Consulta indisponível. Você pode informar o endereço para revisão da loja.'
+            : 'Consulta indisponível. Tente novamente ou escolha retirada.';
+      }
+    } catch (_) {
+      if (mounted && sequence == _lookupSequence) {
+        cepMessage = postalManual
+            ? 'Não foi possível consultar. A loja poderá revisar o endereço informado.'
+            : 'Não foi possível consultar. Verifique o CEP ou escolha retirada.';
+      }
+    } finally {
+      if (mounted && sequence == _lookupSequence) {
+        setState(() => lookingUpCep = false);
+      }
+    }
+  }
+
   Future<void> review() async {
     if (working ||
+        lookingUpCep ||
         pending != null ||
         !consent ||
         form.currentState?.validate() != true) {
@@ -607,6 +714,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
     child: TextFormField(
       controller: fields[key],
       keyboardType: keyboard,
+      onChanged: key == 'cep' ? _changedCep : null,
       maxLength: max,
       decoration: InputDecoration(
         labelText: label,
@@ -666,6 +774,19 @@ class _CheckoutPageState extends State<CheckoutPage> {
           )
         : Column(children: [a, b]),
   );
+  Widget postalPair(Widget a, Widget b, {int first = 5, int second = 4}) =>
+      LayoutBuilder(
+        builder: (_, constraints) => constraints.maxWidth >= 285
+            ? Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Expanded(flex: first, child: a),
+                  const SizedBox(width: 10),
+                  Expanded(flex: second, child: b),
+                ],
+              )
+            : Column(children: [a, b]),
+      );
   Widget action(
     String label,
     VoidCallback? fn, {
@@ -800,36 +921,111 @@ class _CheckoutPageState extends State<CheckoutPage> {
               options!['pickup_address'].toString(),
               Icons.storefront_outlined,
               method,
-              (v) => method = v,
+              (v) {
+                method = v;
+                _lookupSequence++;
+                lookingUpCep = false;
+              },
             ),
           if (options?['delivery'] == true)
             option(
               'delivery',
               'Receber no endereço',
-              'Frete calculado pelo CEP',
+              'Entrega conforme a região do CEP',
               Icons.local_shipping_outlined,
               method,
-              (v) => method = v,
+              (v) {
+                method = v;
+                _lookupSequence++;
+                lookingUpCep = false;
+              },
             ),
           if (method == 'delivery') ...[
-            pair(
-              field('cep', 'CEP', keyboard: TextInputType.number, max: 9),
-              field('state', 'UF', max: 2),
-            ),
+            if (postalEnabled) ...[
+              postalPair(
+                field('cep', 'CEP', keyboard: TextInputType.number, max: 9),
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 14),
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: 56,
+                    child: OutlinedButton.icon(
+                      onPressed: lookingUpCep || working ? null : lookupCep,
+                      icon: lookingUpCep
+                          ? const SizedBox.square(
+                              dimension: 16,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.search),
+                      label: Text(lookingUpCep ? 'Buscando…' : 'Buscar CEP'),
+                    ),
+                  ),
+                ),
+              ),
+              if (cepMessage == null && !lookingUpCep && postalManual)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 12),
+                  child: Text(
+                    'Se a consulta falhar, preencha o endereço. A loja revisará antes do pagamento.',
+                    style: TextStyle(color: _muted, fontSize: 12),
+                  ),
+                ),
+              if (lookingUpCep)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: 14),
+                  child: LinearProgressIndicator(minHeight: 2),
+                ),
+              if (cepMessage != null)
+                line(
+                  cepLocated && foundCep == _cepDigits
+                      ? Icons.location_on_outlined
+                      : Icons.info_outline,
+                  cepLocated && foundCep == _cepDigits
+                      ? 'Referência de CEP'
+                      : 'Consulta de endereço',
+                  cepMessage!,
+                ),
+              postalPair(
+                field('city', 'Cidade', max: 100),
+                field('state', 'UF', max: 2),
+                first: 3,
+                second: 1,
+              ),
+            ] else
+              pair(
+                field('cep', 'CEP', keyboard: TextInputType.number, max: 9),
+                field('state', 'UF', max: 2),
+              ),
             field('street', 'Rua / avenida', max: 140),
-            pair(
-              field('number', 'Número', max: 20),
-              field('district', 'Bairro', max: 100),
-            ),
-            pair(
-              field('city', 'Cidade', max: 100),
+            if (postalEnabled)
+              postalPair(
+                field('number', 'Número', max: 20),
+                field('district', 'Bairro', max: 100),
+                first: 2,
+                second: 3,
+              )
+            else
+              pair(
+                field('number', 'Número', max: 20),
+                field('district', 'Bairro', max: 100),
+              ),
+            if (postalEnabled)
               field(
                 'complement',
                 'Complemento (opcional)',
                 required: false,
                 max: 100,
+              )
+            else
+              pair(
+                field('city', 'Cidade', max: 100),
+                field(
+                  'complement',
+                  'Complemento (opcional)',
+                  required: false,
+                  max: 100,
+                ),
               ),
-            ),
           ],
           const SizedBox(height: 12),
           const Text(
@@ -884,7 +1080,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
             ),
           ),
           errorBox(),
-          action('Revisar pedido', consent ? review : null),
+          action('Revisar pedido', consent && !lookingUpCep ? review : null),
           TextButton(
             onPressed: working ? null : () => setState(() => step = 0),
             child: const Text('Voltar aos dados'),
@@ -911,6 +1107,18 @@ class _CheckoutPageState extends State<CheckoutPage> {
               ? (quote?['pickup_address'] ?? '').toString()
               : '${value('street')}, ${value('number')} • ${value('city')} - ${value('state')}',
         ),
+        if (quote?['address_status'] == 'manual_review')
+          line(
+            Icons.fact_check_outlined,
+            'Endereço em revisão',
+            'A loja precisa confirmar o endereço. Não efetue pagamento antes da confirmação.',
+          )
+        else if (quote?['address_status'] == 'cep_matched')
+          line(
+            Icons.location_on_outlined,
+            'CEP confere com o endereço',
+            'Número e complemento informados por você.',
+          ),
         line(
           Icons.payment,
           payment == 'pix'
@@ -933,6 +1141,8 @@ class _CheckoutPageState extends State<CheckoutPage> {
         Text(
           payment == 'cartao_online_teste'
               ? 'Reserva de teste por ${quote?['reservation_minutes']} minutos. A confirmação vem do provedor, nunca do retorno do navegador.'
+              : quote?['address_status'] == 'manual_review'
+              ? 'A loja tem até ${quote?['reservation_minutes']} minutos para revisar o endereço e confirmar a reserva. Se o prazo terminar, o estoque pode ser liberado.'
               : quote?['reservation_minutes'] is int
               ? 'Ao enviar, o estoque fica reservado por ${quote!['reservation_minutes']} minutos. Combine o pagamento dentro desse prazo; após o vencimento a reserva pode ser liberada.'
               : 'Ao enviar, o estoque será reservado e o pedido ficará aguardando pagamento.',
@@ -1123,7 +1333,9 @@ class _CheckoutPageState extends State<CheckoutPage> {
         if (receipt != null) ...[
           Text(switch (receipt?['stage']) {
             'awaiting_payment' =>
-              gatewayTest
+              receipt?['address_status'] == 'manual_review'
+                  ? 'Endereço aguardando revisão da loja. Não efetue pagamento antes da confirmação.'
+                  : gatewayTest
                   ? 'Pedido de teste reservado. Aguarde a confirmação do provedor.'
                   : 'Aguardando pagamento diretamente com a loja. Nenhum valor foi cobrado online.',
             'paid_manual' => 'Pagamento confirmado pela loja.',

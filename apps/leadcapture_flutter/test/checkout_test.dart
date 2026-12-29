@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -45,6 +46,8 @@ class CheckoutFake implements CheckoutBackend {
       gatewayPaid = false,
       maliciousLink = false;
   bool trackingEnabled = false;
+  bool postalEnabled = false, postalUnavailable = false;
+  Completer<Map<String, dynamic>>? postalWait;
   Map<String, dynamic>? lastInput;
   String get operation => 'ab' * 32;
   @override
@@ -69,6 +72,28 @@ class CheckoutFake implements CheckoutBackend {
           ],
           if (gatewayAvailable) 'gateway_test_available': true,
           if (timed) 'reservation_minutes': 15,
+          if (postalEnabled) ...{
+            'cep_lookup': true,
+            'cep_policy': 'manual_review',
+          },
+        };
+      case 'cep':
+        expect(body.keys.toSet(), {'store_id', 'cep'});
+        if (postalWait != null) return postalWait!.future;
+        return {
+          'store_id': 'store-aurora',
+          'cep': body['cep'],
+          'provider': 'viacep',
+          'status': postalUnavailable ? 'unavailable' : 'found',
+          'reference': postalUnavailable
+              ? null
+              : {
+                  'cep': body['cep'],
+                  'street': 'Rua QA',
+                  'district': 'Bairro QA',
+                  'city': 'Fortaleza',
+                  'state': 'CE',
+                },
         };
       case 'quote':
         lastInput = body;
@@ -92,6 +117,11 @@ class CheckoutFake implements CheckoutBackend {
           'shipping_cents': 0,
           'total_cents': altered ? 1 : 15000,
           'pickup_address': 'Rua QA 10',
+          if (postalEnabled &&
+              (body['fulfillment'] as Map)['method'] == 'delivery')
+            'address_status': postalUnavailable
+                ? 'manual_review'
+                : 'cep_matched',
           if (timed || gatewayChosen)
             'reservation_minutes': gatewayChosen ? 45 : 15,
         };
@@ -157,6 +187,9 @@ class CheckoutFake implements CheckoutBackend {
         ? 'paid_gateway_test'
         : 'awaiting_payment',
     'total_cents': 15000,
+    if (postalEnabled &&
+        (lastInput?['fulfillment'] as Map?)?['method'] == 'delivery')
+      'address_status': postalUnavailable ? 'manual_review' : 'cep_matched',
     if (trackingEnabled) ...{
       'tracking_code': trackingCode,
       'tracking_expires_at': DateTime.now()
@@ -237,7 +270,131 @@ Future<void> fill(WidgetTester t) async {
   await click(t, 'Revisar pedido');
 }
 
+Future<void> enterAddressField(
+  WidgetTester t,
+  String label,
+  String text,
+) async {
+  // Field semantics label is the surrounding InputDecorator, not a public property of TextFormField.
+  final finder = find.byWidgetPredicate(
+    (w) => w is TextField && w.decoration?.labelText == label,
+  );
+  await t.ensureVisible(finder);
+  await t.enterText(finder, text);
+  await t.pumpAndSettle();
+}
+
+Future<void> startDelivery(WidgetTester t) async {
+  await t.enterText(find.byType(TextFormField).at(0), 'Cliente QA');
+  await t.enterText(find.byType(TextFormField).at(1), '85900000000');
+  await click(t, 'Continuar para entrega');
+  await click(t, 'Receber no endereço');
+}
+
 void main() {
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets('CEP fills address and preserves number at ${size.width}', (
+      t,
+    ) async {
+      final shop = await setup(), api = CheckoutFake()..postalEnabled = true;
+      await mount(t, shop, api, size: size);
+      await startDelivery(t);
+      await enterAddressField(t, 'CEP', '60123-456');
+      await enterAddressField(t, 'Número', '42');
+      await click(t, 'Buscar CEP');
+      expect(find.textContaining('CEP localizado'), findsOneWidget);
+      expect(find.text('Rua QA'), findsOneWidget);
+      expect(find.text('Fortaleza'), findsOneWidget);
+      expect(find.text('42'), findsOneWidget);
+      await click(t, 'Autorizo o uso dos meus dados para este pedido.');
+      await click(t, 'Revisar pedido');
+      expect(find.textContaining('CEP confere com o endereço'), findsOneWidget);
+      expect((api.lastInput!['fulfillment'] as Map)['number'], '42');
+      expect((api.lastInput!['fulfillment'] as Map)['cep'], '60123-456');
+      await click(t, r'Confirmar pedido • R$ 150,00');
+      expect(find.text('Pedido recebido!'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+      shop.dispose();
+    });
+  }
+  testWidgets(
+    'postal outage permits manual review, never tells customer to pay early',
+    (t) async {
+      final shop = await setup(),
+          api = CheckoutFake()
+            ..postalEnabled = true
+            ..postalUnavailable = true;
+      await mount(t, shop, api);
+      await startDelivery(t);
+      await enterAddressField(t, 'CEP', '60123-459');
+      await click(t, 'Buscar CEP');
+      expect(find.textContaining('Consulta indisponível'), findsOneWidget);
+      for (final entry in {
+        'Cidade': 'Fortaleza',
+        'UF': 'CE',
+        'Rua / avenida': 'Rua QA',
+        'Número': '42',
+        'Bairro': 'Bairro QA',
+      }.entries) {
+        await enterAddressField(t, entry.key, entry.value);
+      }
+      await click(t, 'Autorizo o uso dos meus dados para este pedido.');
+      await click(t, 'Revisar pedido');
+      expect(find.text('Endereço em revisão'), findsOneWidget);
+      await click(t, r'Confirmar pedido • R$ 150,00');
+      expect(
+        find.textContaining('Não efetue pagamento antes da confirmação'),
+        findsOneWidget,
+      );
+      await t.pumpWidget(const SizedBox());
+      shop.dispose();
+    },
+  );
+  testWidgets(
+    'late lookup response cannot overwrite a newly typed CEP or number',
+    (t) async {
+      final shop = await setup(),
+          api = CheckoutFake()
+            ..postalEnabled = true
+            ..postalWait = Completer<Map<String, dynamic>>();
+      await mount(t, shop, api);
+      await startDelivery(t);
+      await enterAddressField(t, 'CEP', '60123-456');
+      final button = find.text('Buscar CEP');
+      await t.ensureVisible(button);
+      await t.tap(button);
+      await t.pump();
+      final cep = find.byWidgetPredicate(
+        (w) => w is TextField && w.decoration?.labelText == 'CEP',
+      );
+      await t.ensureVisible(cep);
+      await t.enterText(cep, '60123-457');
+      await t.pump();
+      api.postalWait!.complete({
+        'store_id': 'store-aurora',
+        'cep': '60123456',
+        'status': 'found',
+        'reference': {
+          'cep': '60123456',
+          'city': 'Fortaleza',
+          'state': 'CE',
+          'street': 'Rua QA',
+          'district': 'Bairro QA',
+        },
+      });
+      await t.pumpAndSettle();
+      expect(find.text('Rua QA'), findsNothing);
+      expect(find.textContaining('CEP localizado'), findsNothing);
+      await t.pumpWidget(const SizedBox());
+      shop.dispose();
+    },
+  );
+
   testWidgets(
     'pedido confirmado salva código na história e abre jornada sem login',
     (t) async {

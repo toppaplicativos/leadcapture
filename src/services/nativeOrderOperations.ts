@@ -211,7 +211,20 @@ export class NativeOrderOperations {
     }else if(h.state==="held"&&h.due===true)actions=actions.filter(a=>a!=="record_payment");
    }
   }
-  return {...row,...reservation,actions};
+  let address:any={};
+  const reviewTable=await this.one<any>("SELECT to_regclass('native_checkout_address_reviews') AS present");
+  if(reviewTable?.present){
+   const a=await this.one<any>(`SELECT r.status,f.address_json FROM native_checkout_address_reviews r JOIN native_checkout_fulfillment f ON f.order_id=r.order_id AND f.user_id=r.user_id AND f.brand_id=r.brand_id AND f.store_id=r.store_id
+    WHERE r.order_id=? AND r.user_id=? AND r.brand_id=?`,[oid,...scope(s)]);
+   if(a){
+    address={address_status:a.status,delivery_address:typeof a.address_json==="string"?JSON.parse(a.address_json):a.address_json};
+    if(a.status==="manual_review"){
+     actions=actions.filter(x=>x!=="record_payment");
+     if(row.stage==="awaiting_payment"&&reservation.reservation_state==="held"&&reservation.reservation_due===false&&!reservation.gateway_test)actions.unshift("confirm_address");
+    }
+   }
+  }
+  return {...row,...reservation,...address,actions};
  }
  async notices(s:OrderScope){if(!await this.capability(s))fail("pilot_disabled",403);return this.many<any[]>("SELECT order_id,event,created_at FROM native_order_notices WHERE user_id=? AND brand_id=? ORDER BY created_at DESC,id LIMIT 30",scope(s));}
  async transition(s:OrderScope,oid:string,raw:any){
@@ -233,7 +246,8 @@ export class NativeOrderOperations {
     WHERE c.user_id=? AND c.brand_id=? AND c.order_id=? FOR UPDATE OF c,o,m`,[...scope(s),oid]);
    const cur=rows[0];if(!cur)fail("order_not_managed",404);
    if(Number(cur.revision)!==raw.revision)fail("revision_conflict",409);
-   const next=reason==="gateway_paid"&&cur.stage==="awaiting_payment"&&raw.action==="record_payment"?"paid_gateway_test":transitions[cur.stage]?.[raw.action];if(!next)fail("invalid_transition",409);
+   const addressConfirmation=raw.action==="confirm_address"&&reason==="admin"&&cur.stage==="awaiting_payment";
+   const next=addressConfirmation?"awaiting_payment":reason==="gateway_paid"&&cur.stage==="awaiting_payment"&&raw.action==="record_payment"?"paid_gateway_test":transitions[cur.stage]?.[raw.action];if(!next)fail("invalid_transition",409);
    const pending=cur.stage==="awaiting_payment";
    if(cur.business!==labels[cur.stage]||cur.delivery_status!==delivery[cur.stage]||cur.canonical!==(pending?"aguardando_pagamento":"pago")||cur.payment_status!==(pending?"pending":"paid")||Boolean(cur.data_pagamento)===pending)fail("order_reconciliation_required",409);
    if(raw.action==="record_payment"&&raw.amount_cents!==Number(cur.total_cents))fail("amount_mismatch",409);
@@ -253,6 +267,25 @@ export class NativeOrderOperations {
     }
    }
    if(reason!=="admin"&&(!pending||!hold))fail("reservation_not_due",409);
+   if(pending&&cur.origem==="checkout_web"){
+    const [tables]=await db.query<any[]>("SELECT to_regclass('native_checkout_address_reviews') AS present");
+    if(tables[0]?.present){
+     const [addresses]=await db.query<any[]>(`SELECT r.status,r.store_id FROM native_checkout_address_reviews r JOIN native_checkout_fulfillment f ON f.order_id=r.order_id AND f.store_id=r.store_id AND f.user_id=r.user_id AND f.brand_id=r.brand_id
+      WHERE r.order_id=? AND r.user_id=? AND r.brand_id=? FOR UPDATE OF r`,[oid,...scope(s)]);
+     if(addresses[0]?.status==="manual_review"&&raw.action==="record_payment")fail("address_review_required",409);
+     if(addressConfirmation){
+      if(addresses.length!==1||addresses[0].status!=="manual_review"||!hold||hold.state!=="held"||hold.kind==="gateway_test"||hold.due||hold.store_id!==addresses[0].store_id)fail("address_review_required",409);
+      const revision=Number(cur.revision)+1;
+      await this.authorizeWrite(db,oid);
+      await db.query("UPDATE native_checkout_address_reviews SET status='merchant_confirmed',confirmed_at=NOW(),confirmed_by=? WHERE order_id=? AND user_id=? AND brand_id=? AND status='manual_review'",[s.userId,oid,...scope(s)]);
+      await db.query("UPDATE native_order_control SET revision=?,updated_at=NOW() WHERE order_id=? AND user_id=? AND brand_id=?",[revision,oid,...scope(s)]);
+      await db.query(`INSERT INTO order_management_timeline(order_id,user_id,brand_id,status,event_key,actor_type,updated_by,payload_json)
+       VALUES (?,?,?,'aguardando_pagamento','native.checkout.address_confirmed','admin',?, '{}'::jsonb)`,[oid,...scope(s),s.userId]);
+      return this.remember(db,s,op,fingerprint,{order_id:oid,stage:cur.stage,revision,total_cents:Number(cur.total_cents),operation_id:op,address_status:"merchant_confirmed"});
+     }
+    }else if(addressConfirmation)fail("address_review_required",409);
+   }else if(addressConfirmation)fail("address_review_required",409);
+
 
    if(reference){
     await db.query("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))",[s.userId,s.brandId+":payment-reference:"+reference.toLowerCase()]);

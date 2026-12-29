@@ -37,6 +37,7 @@ class Marker implements OrderOperationMarker {
 
 class Api implements OrderOpsBackend {
   bool enabled = true, lose = false;
+  String? addressStatus;
   int writes = 0;
   String stage = 'awaiting_payment';
   int rev = 1;
@@ -86,8 +87,25 @@ class Api implements OrderOpsBackend {
           'stage': stage,
           'revision': rev,
           'total_cents': 12500,
+          if (addressStatus != null) ...{
+            'address_status': addressStatus,
+            'delivery_address': {
+              'street': 'Rua QA',
+              'number': '42',
+              'district': 'QA',
+              'city': 'Fortaleza',
+              'state': 'CE',
+              'cep': '60123456',
+              'complement': '',
+            },
+          },
           'actions': stage == 'awaiting_payment'
-              ? ['record_payment', 'cancel']
+              ? [
+                  addressStatus == 'manual_review'
+                      ? 'confirm_address'
+                      : 'record_payment',
+                  'cancel',
+                ]
               : stage == 'paid_manual'
               ? ['prepare']
               : [],
@@ -134,7 +152,12 @@ class Api implements OrderOpsBackend {
     final id = str(body['operation_id']);
     if (path.endsWith('/transition')) {
       expect(body['revision'], rev);
-      stage = 'paid_manual';
+      if (body['action'] == 'confirm_address') {
+        expect(addressStatus, 'manual_review');
+        addressStatus = 'merchant_confirmed';
+      } else {
+        stage = 'paid_manual';
+      }
       rev++;
     }
     final r = {
@@ -154,6 +177,55 @@ class Api implements OrderOpsBackend {
 }
 
 void main() {
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets('merchant reviews address before payment at ${size.width}', (
+      t,
+    ) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final api = Api()..addressStatus = 'manual_review';
+      await t.pumpWidget(
+        MaterialApp(
+          theme: leadTheme(),
+          home: OrderOperationsPage(
+            session: session,
+            brand: 'brand-a',
+            brandName: 'Aurora QA',
+            backend: api,
+            marker: Marker(),
+            orderId: 'order-qa',
+          ),
+        ),
+      );
+      await t.pumpAndSettle();
+      expect(find.text('REVISÃO DE ENDEREÇO'), findsOneWidget);
+      expect(find.text('Registrar recebimento externo'), findsNothing);
+      final button = find.text('Confirmar endereço revisado');
+      await t.ensureVisible(button);
+      await t.pumpAndSettle();
+      await t.tap(button);
+      await t.pumpAndSettle();
+      expect(api.writes, 0);
+      expect(find.textContaining('verificou com o cliente'), findsOneWidget);
+      await t.tap(find.text('Confirmar').last);
+      await t.pumpAndSettle();
+      expect(api.writes, 1);
+      expect(api.stage, 'awaiting_payment');
+      expect(api.addressStatus, 'merchant_confirmed');
+      await t.ensureVisible(find.text('Registrar recebimento externo'));
+      await t.pumpAndSettle();
+      expect(find.text('Registrar recebimento externo'), findsOneWidget);
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+    });
+  }
+
   test(
     'quote only does not write; marker before POST; lost response recovered without second mutation',
     () async {

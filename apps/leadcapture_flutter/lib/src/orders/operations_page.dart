@@ -27,6 +27,7 @@ const _stage = {
 };
 const _actions = {
   'record_payment': 'Registrar recebimento externo',
+  'confirm_address': 'Confirmar endereço revisado',
   'prepare': 'Iniciar separação',
   'ready': 'Concluir separação',
   'dispatch': 'Registrar saída para entrega',
@@ -226,6 +227,8 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
       return;
     }
     final body = switch (a) {
+      'confirm_address' =>
+        'Confirme somente se você verificou com o cliente o endereço informado e a possibilidade de entrega. Isso não registra pagamento nem altera o valor do pedido.',
       'cancel' =>
         'Cancela somente pedido não pago e libera a reserva exata. Nenhum estorno será solicitado.',
       'dispatch' =>
@@ -949,6 +952,55 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
                   ],
                 ),
               ),
+              if (o['address_status'] != null) ...[
+                const SizedBox(height: 13),
+                box(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        o['address_status'] == 'manual_review'
+                            ? 'REVISÃO DE ENDEREÇO'
+                            : 'ENDEREÇO DE ENTREGA',
+                        style: TextStyle(
+                          color: o['address_status'] == 'manual_review'
+                              ? Colors.deepOrange
+                              : emerald,
+                          fontWeight: FontWeight.w800,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      if (o['delivery_address'] is Map)
+                        SelectableText(
+                          [
+                            for (final key in [
+                              'street',
+                              'number',
+                              'district',
+                              'city',
+                              'state',
+                              'cep',
+                              'complement',
+                            ])
+                              if (str(
+                                (o['delivery_address'] as Map)[key],
+                              ).isNotEmpty)
+                                str((o['delivery_address'] as Map)[key]),
+                          ].join(' · '),
+                        ),
+                      const SizedBox(height: 8),
+                      Text(switch (o['address_status']) {
+                        'manual_review' =>
+                          'Confira com o cliente antes de registrar recebimento. Se não for possível entregar, cancele o pedido não pago.',
+                        'merchant_confirmed' =>
+                          'Endereço confirmado pela loja.',
+                        _ =>
+                          'CEP confere com a referência postal. Número e complemento são informados pelo cliente.',
+                      }, style: const TextStyle(color: muted, fontSize: 13)),
+                    ],
+                  ),
+                ),
+              ],
               if (o['reservation_expires_at'] != null) ...[
                 const SizedBox(height: 13),
                 box(

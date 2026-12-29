@@ -95,3 +95,9 @@ A captação gerenciada está bloqueada no código até escolher fonte com direi
 de CRM persistente/mapa/export e concluir teto de orçamento compartilhado.
 A evidência QA sintética continua válida. Ver radar-provider-readiness.md.
 Geoapify é uma candidata, sem troca ou chamadas reais efetuadas.
+
+### Conferência de público para campanhas (R37)
+`native-campaign-audience.sql`, flag `NATIVE_CAMPAIGN_AUDIENCE_ENABLED=true`
+somente junto ao piloto de planejamento por organização em staging.
+Sem ingestão confiável, não preencher provas a partir de registros legados.
+A revisão retorna somente agregados; veja `native-campaign-audience.md`.

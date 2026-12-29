@@ -1,4 +1,4 @@
-import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createRequire} from 'node:module';import vm from 'node:vm';import crypto from 'node:crypto';
+import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createRequire} from 'node:module';import vm from 'node:vm';import crypto from 'node:crypto';import {seedAudience} from './fixtures/native-campaign-audience.mjs';
 const require=createRequire(import.meta.url),ts=require('typescript');
 function load(file,modules={}){const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
 if(process.env.RADAR_PGLITE_MODULE){
@@ -76,6 +76,60 @@ if(process.env.RADAR_PGLITE_MODULE){
   assert.deepEqual(JSON.parse(JSON.stringify((await svc.planDetail(a,{id:pid})).plan.strategy)),strategy);
   assert.equal((await pg.query("SELECT COUNT(*)::int AS n FROM campaign_history")).rows[0].n,4);
  });
+ test('audience preview is inert, exact revision and brand scoped; legacy rows never confer marketing proof',async()=>{
+  const strategy={segment:'opted_in_customers',date:'2027-01-05',time:'09:30',timezone:'America/Fortaleza',audience_cap:3,daily_cap:2};
+  await svc.save(a,{...body,version:6,operation_id:'a'.repeat(32),strategy});
+  const query={id:pid,version:7};
+  assert.equal((await svc.audienceOptions(a,query)).state,'pilot_disabled');
+  process.env.NATIVE_CAMPAIGN_AUDIENCE_ENABLED='true';
+  assert.equal((await svc.audienceOptions(a,query)).state,'sources_unavailable');
+  await pg.exec(readFileSync(new URL('../docs/migrations/native-campaign-audience.sql',import.meta.url),'utf8'));
+  const {num}=await seedAudience(pg);
+  const o=await svc.audienceOptions(a,query);
+  assert.equal(o.state,'ready');assert.equal(o.dispatch_enabled,false);
+  assert.deepEqual(JSON.parse(JSON.stringify(o.instances.map(x=>[x.id,x.available]))),[['fixture-wa',true],['offline',false]]);
+  assert.equal(o.channels.find(c=>c.channel==='instagram').available,false);
+  assert.ok(!JSON.stringify(o).includes(num(0)));
+  for(const instance_id of ['foreign-brand-wa','foreign-owner-wa','affiliate-wa'])await assert.rejects(svc.audiencePreview(a,{...query,instance_id}),e=>e.code==='instance_not_found');
+  await assert.rejects(svc.audiencePreview(a,{...query,instance_id:'offline'}),e=>e.code==='instance_unavailable');
+  await assert.rejects(svc.audiencePreview(a,{...query,version:6,instance_id:'fixture-wa'}),e=>e.code==='revision_conflict');
+  await assert.rejects(svc.audiencePreview(b,{...query,instance_id:'fixture-wa'}),e=>e.code==='plan_not_found');
+  const report=await svc.audiencePreview(a,{...query,instance_id:'fixture-wa'});
+  assert.equal(report.dispatch_enabled,false);
+  assert.deepEqual(JSON.parse(JSON.stringify(report.counts)),{records:13,invalid_phone:1,unique_phones:11,duplicates:1,eligible:4,opted_out:2,self:1,blocked:1,revoked:1,no_proof:2});
+  assert.equal(report.planned,3);assert.equal(report.above_cap,1);assert.equal(report.minimum_days,2);
+  assert.ok(!JSON.stringify(report).includes('55110000'));assert.ok(!JSON.stringify(report).includes('example.invalid'));
+  await pg.query("INSERT INTO wa_message_consents VALUES($1,'owner','a','marketing',now())",[num(3)]);
+  const legacyWithdrawn=await svc.audiencePreview(a,{...query,instance_id:'fixture-wa'});
+  assert.equal(legacyWithdrawn.counts.eligible,3);assert.equal(legacyWithdrawn.counts.revoked,2);
+  await pg.query("DELETE FROM wa_message_consents WHERE phone_normalized=$1 AND revoked_at IS NOT NULL",[num(3)]);
+  // Withdrawal after preview is observed on a fresh snapshot; never an approval.
+  await pg.query("INSERT INTO lgpd_optouts VALUES($1,NULL)",[num(2)]);
+  const again=await svc.audiencePreview(a,{...query,instance_id:'fixture-wa'});
+  assert.equal(again.counts.eligible,3);assert.equal(again.counts.opted_out,3);
+  await pg.exec("ALTER TABLE lgpd_optouts RENAME TO lgpd_optouts_missing");
+  await assert.rejects(svc.audiencePreview(a,{...query,instance_id:'fixture-wa'}),e=>e.code==='audience_sources_unavailable');
+  await pg.exec("ALTER TABLE lgpd_optouts_missing RENAME TO lgpd_optouts");
+  // Other segments share the strict proof test, never infer membership consent.
+  let version=7;
+  for(const segment of ['opted_in_leads','opted_in_subscribers']){
+   await svc.save(a,{...body,version,operation_id:(version===7?'b':'c').repeat(32),strategy:{...strategy,segment}});
+   version++;
+   const r=await svc.audiencePreview(a,{id:pid,version,instance_id:'fixture-wa'});
+   assert.equal(r.counts.records,2);assert.equal(r.counts.eligible,1);assert.equal(r.counts.no_proof,1);
+  }
+  assert.equal((await pg.query("SELECT COUNT(*)::int AS n FROM campaign_history")).rows[0].n,4);
+  assert.equal((await pg.query("SELECT COUNT(*)::int AS n FROM campaign_leads")).rows[0].n,1);
+  // Never serve an incomplete census when the source exceeds the bounded scan.
+  await pg.exec("INSERT INTO subscriber_club_members SELECT 'overflow-'||n,'a','active',NULL,NULL,NULL FROM generate_series(1,20001) n");
+  await assert.rejects(svc.audiencePreview(a,{id:pid,version:9,instance_id:'fixture-wa'}),e=>e.code==='audience_scan_limit');
+  await pg.exec("DELETE FROM subscriber_club_members WHERE id LIKE 'overflow-%'");
+  // The stored sender is bound to the proof; reconnected number with the same id cannot reuse it.
+  await pg.query("UPDATE whatsapp_instances SET phone=$1 WHERE id='fixture-wa'",[num(98)]);
+  const changed=await svc.audiencePreview(a,{id:pid,version:9,instance_id:'fixture-wa'});
+  assert.equal(changed.counts.eligible,0);
+  await pg.query("UPDATE whatsapp_instances SET phone=$1 WHERE id='fixture-wa'",[num(0)]);
+ });
  test('HTTP owner/brand, module and plan gates and absence of dispatch route',async()=>{
   const express=require('express');const routes=load('../src/routes/nativeCampaignPlanning.ts',{express,
    '../middleware/auth':{authMiddleware:(req,res,next)=>{if(!req.headers.authorization)return res.status(401).end();req.user={userId:'owner',role:'org'};next();}},
@@ -89,7 +143,22 @@ if(process.env.RADAR_PGLITE_MODULE){
   const auth={Authorization:'Bearer fixture','x-brand-id':'a'};
   try{assert.equal((await post('/list',{},{})).status,401);assert.equal((await post('/list',{Authorization:'Bearer fixture'},{})).status,403);assert.equal((await post('/list',{...auth,'x-fixture-affiliate':'yes'},{})).status,403);assert.equal((await post('/list',{...auth,'x-brand-id':'b'},{})).status,403);
    const r=await post('/list',auth,{});assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal((await r.json()).dispatch_enabled,false);assert.equal((await post('/dispatch',auth,{})).status,404);
+   const preview={id:pid,version:9,instance_id:'fixture-wa'};
+   assert.equal((await post('/audience-preview',{},preview)).status,401);
+   assert.equal((await post('/audience-preview',{...auth,'x-fixture-affiliate':'yes'},preview)).status,403);
+   assert.equal((await post('/audience-preview',{...auth,'x-brand-id':'b'},preview)).status,403);
+   assert.equal((await post('/audience-preview',auth,{...preview,send:true})).status,400);
+   const report=await post('/audience-preview',auth,preview);
+   assert.equal(report.status,200);assert.equal(report.headers.get('cache-control'),'no-store');
+   assert.equal((await report.json()).counts.eligible,1);
+   assert.equal((await post('/audience-approve',auth,preview)).status,404);
   }finally{await new Promise(r=>server.close(r));}
  });
- test.after(()=>{delete process.env.NATIVE_CAMPAIGN_PLANNING_ENABLED;return pg.close();});
+ test('row-level policies cannot silently hide opt-outs from review',async()=>{
+  await pg.exec("CREATE ROLE limited_preview; GRANT SELECT ON brand_units,native_campaign_plans,native_campaign_plan_pilot_brands,whatsapp_instances,native_campaign_marketing_proofs,lgpd_optouts,wa_send_blocks,wa_message_consents,subscriber_club_members TO limited_preview; ALTER TABLE native_campaign_plans DISABLE ROW LEVEL SECURITY; ALTER TABLE native_campaign_plan_pilot_brands DISABLE ROW LEVEL SECURITY; ALTER TABLE native_campaign_marketing_proofs DISABLE ROW LEVEL SECURITY; ALTER TABLE lgpd_optouts ENABLE ROW LEVEL SECURITY; SET ROLE limited_preview");
+  try{
+   await assert.rejects(svc.audiencePreview(a,{id:pid,version:9,instance_id:'fixture-wa'}),e=>e.code==='42501'&&String(e.message).includes('lgpd_optouts'));
+  }finally{await pg.exec("RESET ROLE; ALTER TABLE lgpd_optouts DISABLE ROW LEVEL SECURITY; ALTER TABLE native_campaign_plans ENABLE ROW LEVEL SECURITY; ALTER TABLE native_campaign_plan_pilot_brands ENABLE ROW LEVEL SECURITY; ALTER TABLE native_campaign_marketing_proofs ENABLE ROW LEVEL SECURITY");}
+ });
+ test.after(()=>{delete process.env.NATIVE_CAMPAIGN_PLANNING_ENABLED;delete process.env.NATIVE_CAMPAIGN_AUDIENCE_ENABLED;return pg.close();});
 }

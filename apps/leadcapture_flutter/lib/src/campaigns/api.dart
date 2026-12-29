@@ -446,6 +446,131 @@ class CampaignReceipt {
   final int version;
 }
 
+const audienceReasons = <String, String>{
+  'opted_out': 'Descadastro LGPD',
+  'blocked': 'Bloqueios de envio',
+  'revoked': 'Consentimento retirado',
+  'self': 'Próprio número da conta',
+  'no_proof': 'Sem comprovante de opt-in',
+};
+
+class AudienceInstance {
+  AudienceInstance(JsonMap j)
+    : id = str(j['id']),
+      name = _text(j['name'], 80),
+      available = j['available'] == true,
+      status = str(j['status']) {
+    if (!_id(id) ||
+        j['available'] is! bool ||
+        !['connected', 'disconnected'].contains(status) ||
+        (available && status != 'connected')) {
+      throw _bad;
+    }
+  }
+  final String id, name, status;
+  final bool available;
+}
+
+class AudienceOptions {
+  AudienceOptions(JsonMap j, CampaignPlan p)
+    : state = str(j['state']),
+      channels = objects(j['channels']),
+      instances = objects(j['instances']).map(AudienceInstance.new).toList() {
+    if (j['id'] != p.id ||
+        j['version'] != p.version ||
+        j['dispatch_enabled'] != false ||
+        ![
+          'ready',
+          'pilot_disabled',
+          'sources_unavailable',
+          'unsupported_channels',
+          'instance_limit',
+        ].contains(state) ||
+        j['channels'] is! List ||
+        j['instances'] is! List ||
+        channels.length != (j['channels'] as List).length ||
+        instances.length != (j['instances'] as List).length ||
+        instances.length > 100 ||
+        instances.map((i) => i.id).toSet().length != instances.length ||
+        channels.map((ch) => ch['channel']).toSet().length != channels.length ||
+        channels
+            .map((ch) => ch['channel'])
+            .toSet()
+            .difference(p.blocks.map((b) => b.channel).toSet())
+            .isNotEmpty ||
+        p.blocks
+            .map((b) => b.channel)
+            .toSet()
+            .difference(channels.map((ch) => ch['channel']).toSet())
+            .isNotEmpty ||
+        channels.any(
+          (ch) =>
+              !campaignTypes.containsKey(ch['channel']) ||
+              ch['available'] != (ch['channel'] == 'whatsapp'),
+        ) ||
+        (state != 'ready' && instances.isNotEmpty)) {
+      throw _bad;
+    }
+  }
+  final String state;
+  final List<JsonMap> channels;
+  final List<AudienceInstance> instances;
+}
+
+class AudiencePreview {
+  AudiencePreview(JsonMap j, CampaignPlan p, String account)
+    : counts = {
+        for (final key in countKeys) key: _number(object(j['counts'])[key]),
+      },
+      planned = _number(j['planned']),
+      aboveCap = _number(j['above_cap']),
+      minimumDays = _number(j['minimum_days']),
+      checkedAt = str(j['checked_at']) {
+    final s = p.strategy;
+    if (s == null ||
+        j['id'] != p.id ||
+        j['version'] != p.version ||
+        j['segment'] != s.segment ||
+        j['instance_id'] != account ||
+        j['channel'] != 'whatsapp' ||
+        j['dispatch_enabled'] != false ||
+        j['daily_cap'] != s.dailyCap ||
+        j['audience_cap'] != s.audienceCap ||
+        counts.values.any((v) => v < 0 || v > 20000) ||
+        counts['records'] !=
+            counts['invalid_phone']! +
+                counts['duplicates']! +
+                counts['unique_phones']! ||
+        counts['unique_phones'] !=
+            counts['eligible']! +
+                audienceReasons.keys.fold<int>(0, (a, k) => a + counts[k]!) ||
+        planned !=
+            (counts['eligible']! < s.audienceCap
+                ? counts['eligible']!
+                : s.audienceCap) ||
+        aboveCap != counts['eligible']! - planned ||
+        minimumDays != (planned + s.dailyCap - 1) ~/ s.dailyCap ||
+        DateTime.tryParse(checkedAt) == null) {
+      throw _bad;
+    }
+  }
+  static const countKeys = [
+    'records',
+    'invalid_phone',
+    'unique_phones',
+    'duplicates',
+    'eligible',
+    'opted_out',
+    'blocked',
+    'revoked',
+    'self',
+    'no_proof',
+  ];
+  final Map<String, int> counts;
+  final int planned, aboveCap, minimumDays;
+  final String checkedAt;
+}
+
 abstract interface class CampaignBackend {
   Future<CampaignSnapshot> list(
     Session s,
@@ -457,6 +582,17 @@ abstract interface class CampaignBackend {
   Future<CampaignPlan> plan(Session s, String brand, String id);
   Future<CampaignReceipt> save(Session s, String brand, JsonMap body);
   Future<CampaignReceipt?> receipt(Session s, String brand, String operation);
+  Future<AudienceOptions> audienceOptions(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  );
+  Future<AudiencePreview> audiencePreview(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    String instance,
+  );
 }
 
 class HttpCampaignBackend implements CampaignBackend {
@@ -511,6 +647,14 @@ class HttpCampaignBackend implements CampaignBackend {
           'invalid_strategy' =>
             'Confira público, agenda e limites do planejamento.',
           'invalid_text' => 'Confira os campos obrigatórios.',
+          'audience_sources_unavailable' =>
+            'Fontes de elegibilidade indisponíveis. Nenhuma lista liberada.',
+          'audience_scan_limit' =>
+            'Segmento excede o limite de conferência. Nenhuma contagem parcial foi liberada.',
+          'instance_unavailable' =>
+            'A conta não está disponível. Reabra a revisão.',
+          'audience_plan_required' =>
+            'Salve um planejamento ativo com alcance definido.',
           _ =>
             response.statusCode == 401
                 ? 'Sua sessão expirou.'
@@ -584,4 +728,32 @@ class HttpCampaignBackend implements CampaignBackend {
     if (out.operation != operation) throw _bad;
     return out;
   }
+
+  @override
+  Future<AudienceOptions> audienceOptions(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  ) async => AudienceOptions(
+    await request(s, brand, 'audience-options', {
+      'id': p.id,
+      'version': p.version,
+    }),
+    p,
+  );
+  @override
+  Future<AudiencePreview> audiencePreview(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    String instance,
+  ) async => AudiencePreview(
+    await request(s, brand, 'audience-preview', {
+      'id': p.id,
+      'version': p.version,
+      'instance_id': instance,
+    }),
+    p,
+    instance,
+  );
 }

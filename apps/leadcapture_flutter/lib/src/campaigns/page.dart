@@ -5,6 +5,7 @@ import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
+import 'audience_review.dart';
 
 const _bg = Color(0xfff4f7f4),
     _border = Color(0xffdfe7df),
@@ -1225,9 +1226,41 @@ class _CampaignsPageState extends State<CampaignsPage> {
               ),
             ),
           const Text(
-            'Pendências reais não verificadas. Planejamento não é agendamento.',
+            'Planejamento não é agendamento. Revise o público na versão salva.',
             style: TextStyle(fontSize: 11, color: muted),
           ),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed:
+                  s != null &&
+                      p.version > 0 &&
+                      !p.archived &&
+                      c.ready &&
+                      !c.dirty &&
+                      !c.writing &&
+                      !c.stale &&
+                      c.pending == null
+                  ? () => showDialog<void>(
+                      context: context,
+                      builder: (_) => AudienceReviewDialog(
+                        api: widget.api,
+                        session: widget.session,
+                        brand: c.brand!.id,
+                        plan: p,
+                      ),
+                    )
+                  : null,
+              icon: const Icon(Icons.people_alt_outlined),
+              label: const Text('Revisar público elegível'),
+            ),
+          ),
+          if (s != null && (p.version == 0 || c.dirty))
+            const Text(
+              'Salve a versão atual para conferir a elegibilidade.',
+              style: TextStyle(fontSize: 11, color: muted),
+            ),
         ],
       ),
     );

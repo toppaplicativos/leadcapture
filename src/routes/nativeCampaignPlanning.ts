@@ -24,5 +24,7 @@ router.post("/list",endpoint((req,s)=>store.list(s,req.body)));
 router.post("/detail",endpoint((req,s)=>store.detail(s,req.body)));
 router.post("/plan",endpoint((req,s)=>store.planDetail(s,req.body)));
 router.post("/save",endpoint((req,s)=>store.save(s,req.body)));
+router.post("/audience-options",endpoint((req,s)=>store.audienceOptions(s,req.body)));
+router.post("/audience-preview",endpoint((req,s)=>store.audiencePreview(s,req.body)));
 router.post("/receipt",endpoint((req,s)=>store.receipt(s,req.body)));
 export default router;

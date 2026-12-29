@@ -115,6 +115,77 @@ class CampaignApi implements CampaignBackend {
     String brand,
     String operation,
   ) async => receipts[operation];
+  int reviews = 0;
+  @override
+  Future<AudienceOptions> audienceOptions(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  ) async => AudienceOptions({
+    'id': p.id,
+    'version': p.version,
+    'dispatch_enabled': false,
+    'state': 'ready',
+    'channels': [
+      for (final ch in p.blocks.map((b) => b.channel).toSet())
+        {'channel': ch, 'available': ch == 'whatsapp'},
+    ],
+    'instances': [
+      {
+        'id': 'fixture-wa',
+        'name': 'Conta QA',
+        'available': true,
+        'status': 'connected',
+      },
+      {
+        'id': 'offline',
+        'name': 'Outra conta',
+        'available': false,
+        'status': 'disconnected',
+      },
+    ],
+  }, p);
+  @override
+  Future<AudiencePreview> audiencePreview(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    String instance,
+  ) async {
+    expect(brand, 'brand-a');
+    expect(instance, 'fixture-wa');
+    reviews++;
+    return AudiencePreview(
+      {
+        'id': p.id,
+        'version': p.version,
+        'channel': 'whatsapp',
+        'instance_id': instance,
+        'segment': p.strategy!.segment,
+        'dispatch_enabled': false,
+        'checked_at': '2026-12-29T14:00:00Z',
+        'counts': {
+          'records': 12,
+          'invalid_phone': 1,
+          'duplicates': 1,
+          'unique_phones': 10,
+          'eligible': 4,
+          'opted_out': 2,
+          'blocked': 1,
+          'revoked': 1,
+          'self': 0,
+          'no_proof': 2,
+        },
+        'planned': 4,
+        'above_cap': 0,
+        'minimum_days': 1,
+        'daily_cap': p.strategy!.dailyCap,
+        'audience_cap': p.strategy!.audienceCap,
+      },
+      p,
+      instance,
+    );
+  }
 }
 
 Future<void> tap(WidgetTester t, String label) async {
@@ -228,6 +299,62 @@ void main() {
       isNull,
     );
   });
+  test(
+    'audience report cannot impersonate a different revision or account or misstate counts',
+    () {
+      final p = CampaignPlan.empty().copy(
+        strategy: const CampaignStrategy(
+          segment: 'opted_in_customers',
+          date: '2027-01-05',
+          time: '09:30',
+          timezone: 'America/Fortaleza',
+          audienceCap: 3,
+          dailyCap: 2,
+        ),
+      );
+      final payload = <String, dynamic>{
+        'id': p.id,
+        'version': p.version,
+        'channel': 'whatsapp',
+        'instance_id': 'fixture-wa',
+        'segment': 'opted_in_customers',
+        'dispatch_enabled': false,
+        'checked_at': '2026-12-29T14:00:00Z',
+        'counts': {
+          'records': 2,
+          'invalid_phone': 0,
+          'duplicates': 0,
+          'unique_phones': 2,
+          'eligible': 1,
+          'opted_out': 0,
+          'blocked': 0,
+          'revoked': 0,
+          'self': 0,
+          'no_proof': 1,
+        },
+        'planned': 1,
+        'above_cap': 0,
+        'minimum_days': 1,
+        'audience_cap': 3,
+        'daily_cap': 2,
+      };
+      expect(AudiencePreview(payload, p, 'fixture-wa').planned, 1);
+      for (final patch in [
+        {'version': 99},
+        {'instance_id': 'foreign'},
+        {'dispatch_enabled': true},
+        {'planned': 2},
+        {
+          'counts': {...object(payload['counts']), 'no_proof': 0},
+        },
+      ]) {
+        expect(
+          () => AudiencePreview({...payload, ...patch}, p, 'fixture-wa'),
+          throwsA(isA<ApiFailure>()),
+        );
+      }
+    },
+  );
   test('legacy delivery is unknown even with nonzero read counts', () {
     final record = CampaignRecord({
       ...historyRow(),
@@ -340,6 +467,23 @@ void main() {
         expect(api.last!['title'], 'Coleção QA');
         expect(object(api.last!['strategy'])['audience_cap'], 240);
         expect(object(api.last!['strategy'])['daily_cap'], 80);
+        final review = find.text('Revisar público elegível');
+        if (review.evaluate().isEmpty) {
+          await t.scrollUntilVisible(review, -220, scrollable: editorScroll);
+        }
+        await tap(t, 'Revisar público elegível');
+        expect(find.text('Revisão do público'), findsOneWidget);
+        await t.tap(find.byType(DropdownButtonFormField<String>).last);
+        await t.pumpAndSettle();
+        await t.tap(find.text('Conta QA · Conectada (cadastro)').last);
+        await t.pumpAndSettle();
+        await tap(t, 'Conferir público');
+        expect(find.text('Com opt-in comprovado'), findsOneWidget);
+        expect(find.text('Resultado da conferência'), findsOneWidget);
+        expect(api.reviews, 1);
+        expect(api.writes, 1);
+        await tap(t, 'Concluir');
+        expect(find.text('Revisão do público'), findsNothing);
         expect(t.takeException(), isNull);
       },
     );

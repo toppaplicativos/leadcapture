@@ -140,6 +140,124 @@ export class NativeCampaignPlanning{
    return {receipt:{operation_id:raw.operation_id,id:input.id,version}};
   },true);
  }
+ // Read-only after explicit pilot registration. Do not use the legacy
+ // requireConsentForMarketing default or hasActiveConsent (NULL brand fallback).
+ private async audiencePlan(db:Db,s:CampaignScope,raw:any){
+  if(!uuid(raw.id)||!Number.isSafeInteger(raw.version)||raw.version<1)fail("invalid_audience_revision");
+  const ctx=await this.context(db,s);
+  if(!ctx.plans)fail("plans_unavailable",503);
+  const [rows]=await db.query<any[]>(`SELECT ${draftColumns} FROM native_campaign_plans WHERE user_id=? AND brand_id=? AND id=?`,[s.userId,s.brandId,raw.id]);
+  if(rows.length!==1)fail("plan_not_found",404);
+  const p=plan(rows[0]);
+  if(p.version!==raw.version)fail("revision_conflict",409);
+  if(p.archived||!p.strategy)fail("audience_plan_required",409);
+  const blocks=p.blocks;
+  if(!Array.isArray(blocks)||!blocks.length||blocks.length>20||blocks.some((b:any)=>!allowed(b.channel,b.actionType)))fail("invalid_blocks");
+  const channels=[...new Set<string>(blocks.map((b:any)=>b.channel))].map(channel=>({channel,available:channel==="whatsapp",reason:channel==="whatsapp"?null:"channel_evidence_unavailable"}));
+  return {p,channels,enabled:ctx.enabled&&process.env.NATIVE_CAMPAIGN_AUDIENCE_ENABLED==="true"};
+ }
+ async audienceOptions(s:CampaignScope,raw:any){
+  fields(raw,["id","version"]);
+  return this.tx(async db=>{
+   const a=await this.audiencePlan(db,s,raw);
+   const empty={id:raw.id,version:raw.version,dispatch_enabled:false,channels:a.channels,instances:[]};
+   if(!a.enabled)return {...empty,state:"pilot_disabled"};
+   if(!a.channels.some(x=>x.available))return {...empty,state:"unsupported_channels"};
+   const [t]=await db.query<any[]>("SELECT to_regclass('whatsapp_instances') AS instances,to_regclass('native_campaign_marketing_proofs') AS proofs,to_regclass('lgpd_optouts') AS optouts,to_regclass('wa_send_blocks') AS blocks,to_regclass('wa_message_consents') AS consents");
+   if(Object.values(t[0]).some(v=>!v))return {...empty,state:"sources_unavailable"};
+   const [instances]=await db.query<any[]>("SELECT id,name,status,phone FROM whatsapp_instances WHERE created_by=? AND brand_id=? AND owner_type='admin' ORDER BY name,id LIMIT 101",[s.userId,s.brandId]);
+   if(instances.length>100)return {...empty,state:"instance_limit"};
+   return {...empty,state:"ready",instances:instances.filter(x=>id(x.id)).map(x=>({id:x.id,name:clip(x.name,80),available:x.status==="connected"&&/^55[1-9][0-9]{9,10}$/.test(String(x.phone||"").replace(/[^0-9]/g,""))&&/^\+?[0-9 ().-]+$/.test(String(x.phone||"")),status:x.status==="connected"?"connected":"disconnected"}))};
+  });
+ }
+ async audiencePreview(s:CampaignScope,raw:any){
+  fields(raw,["id","version","instance_id"]);
+  if(!id(raw.instance_id))fail("invalid_instance");
+  return this.tx(async db=>{
+   await db.query("SET LOCAL statement_timeout = '5s'");
+   // A role unable to see all suppression rows must error, not silently omit them.
+   await db.query("SET LOCAL row_security = off");
+   const a=await this.audiencePlan(db,s,raw);
+   if(!a.enabled)fail("pilot_disabled",403);
+   if(!a.channels.some(x=>x.available))fail("channel_evidence_unavailable",409);
+   const [t]=await db.query<any[]>("SELECT to_regclass('whatsapp_instances') AS instances,to_regclass('native_campaign_marketing_proofs') AS proofs,to_regclass('lgpd_optouts') AS optouts,to_regclass('wa_send_blocks') AS blocks,to_regclass('wa_message_consents') AS consents");
+   if(Object.values(t[0]).some(v=>!v))fail("audience_sources_unavailable",503);
+   const [instances]=await db.query<any[]>("SELECT id,name,status,phone FROM whatsapp_instances WHERE created_by=? AND brand_id=? AND owner_type='admin' AND id=?",[s.userId,s.brandId,raw.instance_id]);
+   const instance=instances[0];
+   if(instances.length!==1)fail("instance_not_found",404);
+   const sender=String(instance.phone||"").replace(/[^0-9]/g,"");
+   if(instance.status!=="connected"||!/^\+?[0-9 ().-]+$/.test(String(instance.phone||""))||!/^55[1-9][0-9]{9,10}$/.test(sender))fail("instance_unavailable",409);
+   const strategy=a.p.strategy!;
+   let source="",params:string[]=[];
+   if(strategy.segment==="opted_in_customers"){
+    source="SELECT phone,email FROM clients WHERE user_id=? AND brand_id=? AND is_active=TRUE AND status NOT IN ('lost','inactive')";
+    params=[s.userId,s.brandId];
+   }else if(strategy.segment==="opted_in_leads"){
+    const [cols]=await db.query<any[]>("SELECT column_name FROM information_schema.columns WHERE table_schema=current_schema() AND table_name='customers'");
+    const names=new Set(cols.map(x=>x.column_name));
+    const owner=names.has("owner_user_id")?"owner_user_id":names.has("user_id")?"user_id":null;
+    if(!owner||!["brand_id","phone","email","status"].every(k=>names.has(k)))fail("audience_sources_unavailable",503);
+    source=`SELECT phone,email FROM customers WHERE ${owner}=? AND brand_id=? AND status IN ('new','assigned','contact_attempted','phone_only','contacted','replied','negotiating','converted')`;
+    params=[s.userId,s.brandId];
+   }else{
+    // Club membership is brand-owned; join already verified owner, never
+    // infer a marketing subscription from paid membership or membership status.
+    source="SELECT m.phone,m.email FROM subscriber_club_members m JOIN brand_units u ON u.id=m.brand_id WHERE u.user_id=? AND m.brand_id=? AND m.status='active' AND m.cancelled_at IS NULL";
+    params=[s.userId,s.brandId];
+   }
+   const [size]=await db.query<any[]>(`SELECT count(*)::int AS n FROM (${source} LIMIT 20001) bounded`,params);
+   if(!size[0]||size[0].n>20000)fail("audience_scan_limit",409);
+   // Bounded exact aggregation: no partial results or exposed recipient IDs.
+   // Only fully specified Brazilian international numbers qualify. Opt-outs
+   // additionally check local and 0055 aliases conservatively, never merge them
+   // into an eligible destination. Any duplicate's email suppression wins.
+   const [rows]=await db.query<any[]>(`SELECT * FROM (
+    WITH candidates AS MATERIALIZED (${source} LIMIT 20001),
+    normalized AS (
+     SELECT CASE WHEN phone ~ '^[+]{0,1}[0-9 ().-]+$' AND regexp_replace(phone,'[^0-9]','','g') ~ '^55[1-9][0-9]{9,10}$'
+       THEN regexp_replace(phone,'[^0-9]','','g') ELSE NULL END AS phone,
+       regexp_replace(coalesce(phone,''),'[^0-9]','','g') AS raw_digits,
+       lower(trim(coalesce(email,''))) AS email FROM candidates
+    ), email_suppression AS (
+     SELECT DISTINCT CASE WHEN raw_digits ~ '^55[1-9][0-9]{9,10}$' THEN raw_digits
+       WHEN raw_digits ~ '^[1-9][0-9]{9,10}$' THEN '55'||raw_digits
+       WHEN raw_digits ~ '^0055[1-9][0-9]{9,10}$' THEN substring(raw_digits from 3) END AS phone
+     FROM normalized n WHERE n.email<>'' AND EXISTS(SELECT 1 FROM lgpd_optouts o WHERE o.email_normalized=n.email)
+    ), grouped AS (
+     SELECT n.phone,count(*)::int AS copies FROM normalized n WHERE n.phone IS NOT NULL GROUP BY n.phone
+    ), classified AS (
+     SELECT g.copies,CASE
+      WHEN g.phone IN (SELECT phone FROM email_suppression) OR EXISTS(SELECT 1 FROM lgpd_optouts o WHERE o.phone_normalized IN (g.phone,substring(g.phone from 3),'00'||g.phone)) THEN 'opted_out'
+      WHEN g.phone=? THEN 'self'
+      WHEN EXISTS(SELECT 1 FROM wa_send_blocks b WHERE b.phone_normalized IN (g.phone,substring(g.phone from 3),'00'||g.phone) AND b.active IS NOT FALSE
+       AND (b.expires_at IS NULL OR b.expires_at>now()) AND
+       (b.scope='global' OR (b.scope='user' AND b.user_id=?) OR (b.scope='brand' AND b.brand_id=?) OR b.scope IS NULL OR b.scope NOT IN ('global','user','brand'))) THEN 'blocked'
+      WHEN EXISTS(SELECT 1 FROM wa_message_consents c WHERE c.phone_normalized IN (g.phone,substring(g.phone from 3),'00'||g.phone)
+       AND c.purpose='marketing' AND c.revoked_at IS NOT NULL AND (c.user_id IS NULL OR c.user_id=?) AND (c.brand_id IS NULL OR c.brand_id=?)) THEN 'revoked'
+      WHEN EXISTS(SELECT 1 FROM native_campaign_marketing_proofs p WHERE p.user_id=? AND p.brand_id=? AND p.instance_id=? AND p.sender_phone=? AND p.phone=g.phone AND p.channel='whatsapp' AND p.purpose='marketing' AND p.revoked_at IS NOT NULL) THEN 'revoked'
+      WHEN EXISTS(SELECT 1 FROM native_campaign_marketing_proofs p WHERE p.user_id=? AND p.brand_id=? AND p.instance_id=? AND p.sender_phone=? AND p.phone=g.phone
+       AND p.channel='whatsapp' AND p.purpose='marketing' AND p.source='subject_double_opt_in'
+       AND p.revoked_at IS NULL AND p.granted_at<=p.verified_at AND p.verified_at<=now() AND length(trim(p.proof_ref))>=16 AND length(trim(p.notice_version))>0) THEN 'eligible'
+      ELSE 'no_proof' END AS outcome FROM grouped g
+    )
+    SELECT (SELECT count(*)::int FROM candidates) AS records,
+     (SELECT count(*)::int FROM normalized WHERE phone IS NULL) AS invalid_phone,
+     count(*)::int AS unique_phones,coalesce(sum(copies-1),0)::int AS duplicates,
+     count(*) FILTER(WHERE outcome='eligible')::int AS eligible,
+     count(*) FILTER(WHERE outcome='opted_out')::int AS opted_out,
+     count(*) FILTER(WHERE outcome='self')::int AS self,
+     count(*) FILTER(WHERE outcome='blocked')::int AS blocked,
+     count(*) FILTER(WHERE outcome='revoked')::int AS revoked,
+     count(*) FILTER(WHERE outcome='no_proof')::int AS no_proof FROM classified
+   ) result`,[...params,sender,s.userId,s.brandId,s.userId,s.brandId,s.userId,s.brandId,raw.instance_id,sender,s.userId,s.brandId,raw.instance_id,sender]);
+   const counts=rows[0];
+   if(!counts||counts.records>20000)fail("audience_scan_limit",409);
+   const planned=Math.min(counts.eligible,strategy.audience_cap);
+   return {id:a.p.id,version:a.p.version,instance_id:instance.id,segment:strategy.segment,channel:"whatsapp",counts,
+    planned,above_cap:counts.eligible-planned,daily_cap:strategy.daily_cap,audience_cap:strategy.audience_cap,
+    minimum_days:Math.ceil(planned/strategy.daily_cap),checked_at:new Date().toISOString(),dispatch_enabled:false};
+  });
+ }
  async receipt(s:CampaignScope,raw:any){
   fields(raw,["operation_id"]);if(!uuid(raw.operation_id))fail("invalid_input");
   return this.tx(async db=>{

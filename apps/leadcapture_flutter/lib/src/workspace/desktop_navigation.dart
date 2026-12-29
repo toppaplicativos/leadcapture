@@ -286,7 +286,8 @@ bool isNativeWorkspacePath(String path) =>
     path == '/pagamentos' ||
     path == '/frete' ||
     path == '/cupons' ||
-    path == '/notificacoes';
+    path == '/notificacoes' ||
+    path == '/campanhas';
 
 /// Direct navigation never sends an AI command, and an unmigrated route
 /// always opens the existing web app only after an explicit click.

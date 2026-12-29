@@ -22,6 +22,8 @@ import '../inventory/page.dart';
 import '../store_settings/api.dart';
 import '../store_settings/page.dart';
 import '../notifications/api.dart';
+import '../campaigns/api.dart';
+import '../campaigns/page.dart';
 import '../notifications/page.dart';
 import '../notifications/bell.dart';
 import '../design.dart';
@@ -50,6 +52,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.inventory,
     this.storeSettings,
     this.notifications,
+    this.campaigns,
     this.notificationSummary,
     this.storeSettingsTab = 0,
     this.openPos = false,
@@ -71,6 +74,7 @@ class WorkspaceEntry extends StatefulWidget {
   final InventoryBackend? inventory;
   final StoreSettingsBackend? storeSettings;
   final NotificationsBackend? notifications;
+  final CampaignBackend? campaigns;
   final NotificationSummaryBackend? notificationSummary;
   final int storeSettingsTab;
   final bool openPos;
@@ -136,7 +140,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.notifications != null
+    arguments: widget.campaigns != null
+        ? "/campanhas"
+        : widget.notifications != null
         ? '/notificacoes'
         : widget.storeSettings != null
         ? (widget.storeSettingsTab == 2
@@ -184,6 +190,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.campaigns != null) {
+        return CampaignsPage(
+          session: _session!,
+          workspace: widget.backend,
+          api: widget.campaigns!,
+          onLogout: _logout,
+        );
+      }
       if (widget.notifications != null) {
         return NotificationsPage(
           session: _session!,

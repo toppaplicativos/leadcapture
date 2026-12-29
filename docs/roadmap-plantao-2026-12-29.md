@@ -61,3 +61,4 @@ deixar código, testes, comparação visual mobile/tablet/PC e limites honestos.
   a janela. Se um passo depender de aprovação/credencial externa, anotar
   e avançar outra tarefa reversível; não interromper Bruna.
 - Rodada 22C: preferências canônicas da conta admin, controles de eventos ativos e obrigatórios, revisão e confirmação de lote, recuperação por leitura, contador por marca. 222 Flutter e 175 Node; Chromium nos três tamanhos. Registro nativo/push permanece desativado até corrigir escopo e revogação do legado.
+- Rodada 23: histórico canônico de campanhas com contadores armazenados e detalhe sem destinatários; compositor de planejamento multicanal com blocos ordenáveis, prévia fictícia, arquivo/restauro, revisão e recibo idempotente. 227 Flutter e 179 Node. Pilot desativado; nenhum disparo, ativação, uso de IA, cobrança ou publicação.

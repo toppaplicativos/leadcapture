@@ -575,21 +575,28 @@ class _CampaignsPageState extends State<CampaignsPage> {
       ),
       const SizedBox(height: 12),
       LayoutBuilder(
-        builder: (context, box) => Wrap(
-          spacing: 10,
-          runSpacing: 10,
-          children: [
-            for (final e in campaignCounters.entries)
-              SizedBox(
-                width: (box.maxWidth - 10) / 2,
-                child: metric(
-                  e.value,
-                  '${d.record.counters[e.key] ?? '—'}',
-                  Icons.analytics_outlined,
+        builder: (context, box) {
+          final columns = box.maxWidth >= 850
+              ? 5
+              : box.maxWidth >= 550
+              ? 3
+              : 2;
+          return Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final e in campaignCounters.entries)
+                SizedBox(
+                  width: (box.maxWidth - 10 * (columns - 1)) / columns,
+                  child: metric(
+                    e.value,
+                    '${d.record.counters[e.key] ?? '—'}',
+                    Icons.analytics_outlined,
+                  ),
                 ),
-              ),
-          ],
-        ),
+            ],
+          );
+        },
       ),
       const SizedBox(height: 15),
       title(
@@ -599,6 +606,7 @@ class _CampaignsPageState extends State<CampaignsPage> {
       const SizedBox(height: 10),
       LayoutBuilder(
         builder: (context, box) {
+          final columns = box.maxWidth >= 850 ? 4 : 2;
           final ratios = [
             ('Entrega / envio', 'delivered_count', 'sent_count'),
             ('Leitura / entrega', 'read_count', 'delivered_count'),
@@ -611,7 +619,7 @@ class _CampaignsPageState extends State<CampaignsPage> {
             children: [
               for (final r in ratios)
                 SizedBox(
-                  width: (box.maxWidth - 10) / 2,
+                  width: (box.maxWidth - 10 * (columns - 1)) / columns,
                   child: panel(
                     Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1055,6 +1063,7 @@ class _CampaignsPageState extends State<CampaignsPage> {
                     const SizedBox(height: 12),
                     TextFormField(
                       initialValue: date,
+                      keyboardType: TextInputType.datetime,
                       maxLength: 10,
                       decoration: const InputDecoration(
                         labelText: 'Data pretendida (AAAA-MM-DD)',
@@ -1065,6 +1074,7 @@ class _CampaignsPageState extends State<CampaignsPage> {
                     const SizedBox(height: 12),
                     TextFormField(
                       initialValue: time,
+                      keyboardType: TextInputType.datetime,
                       maxLength: 5,
                       decoration: const InputDecoration(
                         labelText: 'Horário local (HH:mm)',
@@ -1175,7 +1185,7 @@ class _CampaignsPageState extends State<CampaignsPage> {
             ),
             const SizedBox(height: 10),
             Text(
-              'Teto teórico: ${p.personTouchBlocks * s.audienceCap} etapas por pessoa somadas • ${p.socialBlocks} etapas Instagram não-Direct (sem estimativa de alcance).',
+              'Teto teórico: ${p.personTouchBlocks * s.audienceCap} etapas de contato no total • ${p.socialBlocks} etapas Instagram não-Direct (sem estimativa de alcance).',
               style: const TextStyle(color: muted, fontSize: 12),
             ),
           ],

@@ -53,3 +53,6 @@ frontend/tsconfig.tsbuildinfo
 # Python static build audit
 __pycache__/
 *.pyc
+
+# Generated local QA browser output
+qa-artifacts/

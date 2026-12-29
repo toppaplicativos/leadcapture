@@ -16,8 +16,9 @@ Não é alternativa de autenticação geral nem substituição de todos os servi
   recusados. Limite 72 bytes UTF-8, comparação fictícia para usuário inexistente,
   rate limit por HMAC de e-mail e global (5/60 por quinze minutos). Não cria,
   altera ou importa credenciais, nem libera organizações automaticamente.
-- Segredo `RADAR_SESSION_SECRET` forte e exclusivo e segredo de rate limit
-  separado dos tokens legados, tickets e worker. Revisar rotação e revogação
+- Segredo `RADAR_SESSION_SECRET` forte e exclusivo, separado dos tokens
+  legados, tickets e worker. A chave de rate HMAC usa domínio próprio sob
+  a chave de sessão (prefixo radar-login-rate). Revisar rotação e revogação
   antes de disponibilizar. Sessão até 8h, cinco simultâneas; registro de sessão
   verifica acesso ativo, marca, plano e fingerprint de senha. Desabilitação ou
   troca de senha invalida sessões observadas. Token tem issuer/audience/scope

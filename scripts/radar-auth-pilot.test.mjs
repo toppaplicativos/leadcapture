@@ -1,0 +1,93 @@
+import test from 'node:test';import assert from 'node:assert/strict';import {createHmac} from 'node:crypto';import {readFile} from 'node:fs/promises';import {createRequire} from 'node:module';import {createHandler} from '../supabase/functions/radar-pilot/core.mjs';
+const require=createRequire(import.meta.url),bcrypt=require('bcryptjs');
+const path=process.env.RADAR_PGLITE_MODULE;if(!path)throw Error('RADAR_PGLITE_MODULE required for pgcrypto QA');
+const {PGlite}=await import(path),{pgcrypto}=await import(new URL('./contrib/pgcrypto.js','file://'+path).href);
+const db=new PGlite({extensions:{pgcrypto}});await db.waitReady;
+const legacySecret='fixture-only-legacy-signing-secret-long',ticketSecret='fixture-only-separate-radar-ticket-long',sessionSecret='fixture-only-radar-login-signing-secret-long';
+const fixturePassword='Senha ágil 🔐 QA',hash=await bcrypt.hash(fixturePassword,12),secondHash=await bcrypt.hash('Outra senha fixture',12);
+let tail=Promise.resolve();
+const transaction=work=>{const p=tail.then(async()=>{await db.exec('BEGIN; SET LOCAL ROLE leadcapture_radar_edge');try{const v=await work(db);await db.exec('COMMIT');return v;}catch(e){await db.exec('ROLLBACK');throw e;}});tail=p.catch(()=>{});return p;};
+let providerCalls=0;
+const provider=async()=>{providerCalls++;return [{id:'qa-place',displayName:{text:'Loja fictícia'},formattedAddress:'Rua QA, Fortaleza',internationalPhoneNumber:'85999991111',location:{latitude:-3.73,longitude:-38.52},rating:4.8,userRatingCount:5}];};
+const make=(enabled=true,authEnabled=true,session=sessionSecret)=>createHandler({transaction,provider,jwtSecret:legacySecret,ticketSecret,sessionSecret:session,enabled,authEnabled,origins:['https://qa.example.test']});
+const handler=make();
+const req=async(route,body,headers={},h=handler)=>{const r=await h(new Request('https://edge.qa.test/functions/v1/radar-pilot/'+route,{method:body===undefined?'GET':'POST',headers:{'Content-Type':'application/json',...headers},...(body===undefined?{}:{body:JSON.stringify(body)})}));return {status:r.status,data:await r.json(),headers:r.headers};};
+const login=(email='owner@example.invalid',password=fixturePassword,h=handler)=>req('radar-login',{email,password,confirm:true},{},h);
+const auth=(token,brand='a')=>({Authorization:'Bearer '+token,...(brand?{'x-brand-id':brand}:{})});
+const explore={query:'tatuagem',latitude:-3.73,longitude:-38.52,radius:3000,maxResults:10};
+let session;
+await db.exec(`
+ CREATE ROLE anon; CREATE ROLE authenticated;
+ CREATE TABLE users(id text primary key,is_active boolean,account_kind text,role text,email text,password_hash text,is_super_admin boolean default false);
+ CREATE TABLE brand_units(id text primary key,user_id text,status text,name text);
+ CREATE TABLE user_brand_context(user_id text primary key,active_brand_id text);
+ CREATE TABLE master_settings(key text primary key,value jsonb);
+ CREATE TABLE plans(id text primary key,limits jsonb);
+ CREATE TABLE subscriptions(id text primary key,user_id text,account_id text,brand_id text,status text,current_period_end timestamptz,trial_ends_at timestamptz,plan_id text,updated_at timestamptz default now());
+ CREATE TABLE customers(id text primary key,owner_user_id text,user_id text,brand_id text,google_place_id text,name text,phone text,address text,website text,latitude double precision,longitude double precision,category text,google_rating numeric,google_reviews_count integer,google_maps_uri text,business_status text,source text,status text,source_details jsonb,tags jsonb,created_at timestamptz default now());
+ CREATE TABLE lgpd_optouts(phone_normalized text);
+ INSERT INTO brand_units VALUES('a','owner','active','Aurora QA'),('b','owner','active','Brisa QA'),('c','other','active','Outra QA'),('d','staff','active','Staff QA');
+ INSERT INTO user_brand_context VALUES('owner','a'),('other','c'),('staff','d'),('super','d');
+ INSERT INTO master_settings VALUES('platform_tools','{"maintenance_mode":false,"modules":{"prospect_radar":true}}');
+ ALTER TABLE users ENABLE ROW LEVEL SECURITY;ALTER TABLE brand_units ENABLE ROW LEVEL SECURITY;ALTER TABLE user_brand_context ENABLE ROW LEVEL SECURITY;ALTER TABLE master_settings ENABLE ROW LEVEL SECURITY;ALTER TABLE plans ENABLE ROW LEVEL SECURITY;ALTER TABLE subscriptions ENABLE ROW LEVEL SECURITY;ALTER TABLE customers ENABLE ROW LEVEL SECURITY;ALTER TABLE lgpd_optouts ENABLE ROW LEVEL SECURITY;
+ `);
+for(const [id,kind,role,email,superAdmin] of [['owner','org','org','owner@example.invalid',false],['other','org','org','other@example.invalid',false],['staff','staff','manager','staff@example.invalid',false],['super','org','admin','super@example.invalid',true]])await db.query('INSERT INTO users VALUES($1,true,$2,$3,$4,$5,$6)',[id,kind,role,email,hash,superAdmin]);
+await db.exec(await readFile(new URL('../docs/migrations/native-radar-pilot.sql',import.meta.url),'utf8'));
+await db.exec(await readFile(new URL('../docs/migrations/native-radar-auth.sql',import.meta.url),'utf8'));
+await db.exec("INSERT INTO radar_pilot_brands VALUES('owner','a',true,20,20),('owner','b',true,20,20),('other','c',true,20,20),('staff','d',true,20,20); INSERT INTO radar_pilot_private.login_enabled_brands VALUES('owner','a',true),('owner','b',true),('staff','d',true)");
+test('scope pilot default off, no password hash access, invalid/other/staff login stays generic',async()=>{
+ assert.ok((await login('owner@example.invalid',fixturePassword,make(true,false))).status>=400);
+ assert.ok((await login('owner@example.invalid',fixturePassword,make(true,true,legacySecret))).status>=400);
+ await assert.rejects(transaction(db=>db.query('SELECT password_hash FROM users')),/permission denied/i);
+ assert.equal((await login('owner@example.invalid','wrong-password')).status,401);
+ assert.equal((await login('other@example.invalid')).status,401);
+ assert.equal((await login('staff@example.invalid')).status,401);
+ assert.equal((await login('super@example.invalid')).status,401);
+ assert.equal(providerCalls,0);
+});
+test('fresh login with UTF-8 bcryptjs cost-12 password, unique limited JWT and no legacy API compatibility',async()=>{
+ const r=await login(' OWNER@EXAMPLE.INVALID ',fixturePassword);
+ assert.equal(r.status,200,JSON.stringify(r.data));assert.equal(r.data.scope,'radar_only');assert.equal(r.data.brand_id,'a');assert.equal(r.data.user.radar_only,true);
+ session=r.data.token;const [h,p,s]=session.split('.');
+ const claims=JSON.parse(Buffer.from(p,'base64url').toString());
+ assert.equal(JSON.parse(Buffer.from(h,'base64url').toString()).typ,'RADAR-JWT');assert.equal(claims.aud,'leadcapture-radar');assert.equal(claims.brand,'a');assert.ok(claims.exp-claims.iat<=8*3600+1);
+ assert.notEqual(createHmac('sha256',legacySecret).update(h+'.'+p).digest('base64url'),s);
+ assert.equal((await req('radar-context',undefined,auth(session,''))).data.user.radar_only,true);
+ assert.equal((await req('radar-explore',explore,auth(session,'b'))).status,403);
+ assert.equal((await req('radar-context',undefined,auth(session,''),make(true,false))).status,401);
+ const r2=await req('radar-explore',explore,auth(session));assert.equal(r2.status,200,JSON.stringify(r2.data));assert.equal(r2.data.leads.length,1);const lead=r2.data.leads[0];
+ const cap=await req('radar-capture-v2',{operationId:'f'.repeat(32),mode:'crm_only',validateWhatsApp:false,query:explore.query,location:'Fortaleza',radius:3000,leads:[lead]},auth(session));
+ assert.equal(cap.status,200,JSON.stringify(cap.data));assert.equal(cap.data.operation.receipt.created,1);assert.equal(cap.data.operation.receipt.validation_queued,0);
+ assert.equal((await db.query("SELECT count(*)::int n FROM customers WHERE brand_id='a'")).rows[0].n,1);
+ // Session registry is inaccessible to pilot role.
+ await assert.rejects(transaction(db=>db.query('SELECT password_fingerprint FROM radar_pilot_private.radar_sessions')),/permission denied/i);
+});
+test('revocation on active brand change, password update, opt-out of login and explicit logout',async()=>{
+ await db.exec("UPDATE user_brand_context SET active_brand_id='b' WHERE user_id='owner'");
+ assert.equal((await req('radar-context',undefined,auth(session,''))).status,401);
+ await db.exec("UPDATE user_brand_context SET active_brand_id='a' WHERE user_id='owner'");
+ assert.equal((await req('radar-context',undefined,auth(session,''))).status,401);
+ const reLogin=await login();assert.equal(reLogin.status,200);session=reLogin.data.token;
+ await db.query("UPDATE users SET password_hash=$1 WHERE id='owner'",[secondHash]);
+ assert.equal((await req('radar-context',undefined,auth(session,''))).status,401);
+ await db.query("UPDATE users SET password_hash=$1 WHERE id='owner'",[hash]);
+ // The observed invalid token stays revoked even if a credential snapshot is restored.
+ assert.equal((await req('radar-context',undefined,auth(session,''))).status,401);
+ assert.equal((await req('radar-logout',{},auth(session))).status,200);
+ assert.equal((await req('radar-context',undefined,auth(session,''))).status,401);
+ const next=await login();assert.equal(next.status,200,JSON.stringify(next.data));session=next.data.token;
+ await db.exec("UPDATE radar_pilot_private.login_enabled_brands SET enabled=false WHERE user_id='owner' AND brand_id='a'");
+ assert.equal((await req('radar-context',undefined,auth(session,''))).status,401);
+ await db.exec("UPDATE radar_pilot_private.login_enabled_brands SET enabled=true WHERE user_id='owner' AND brand_id='a'");
+ // Logout works for exact previously issued principal even when revoked by a setting.
+ assert.equal((await req('radar-logout',{},auth(session))).status,200);
+});
+test('bounded rate across unknown credentials, no raw email or password stored, no provider requests',async()=>{
+ const before=providerCalls;
+ for(let i=0;i<5;i++)assert.equal((await login('missing@example.invalid','fake-password')).status,401);
+ const limited=await login('missing@example.invalid','fake-password');assert.equal(limited.status,429);
+ const rate=await db.query('SELECT rate_key,attempts FROM radar_pilot_private.login_rate');
+ assert.ok(rate.rows.every(r=>r.rate_key==='global'||/^[A-Za-z0-9_-]{43}$/.test(r.rate_key)));
+ assert.ok(!JSON.stringify(rate.rows).includes('example.invalid'));assert.equal(providerCalls,before);
+});
+test.after(()=>db.close());

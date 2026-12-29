@@ -112,3 +112,7 @@ código não prova que a função foi implantada.
 Referências: [Edge + PostgreSQL](https://supabase.com/docs/guides/functions/connect-to-postgres),
 [limites Edge](https://supabase.com/docs/guides/functions/limits),
 [Cron](https://supabase.com/docs/guides/cron).
+
+**R27:** o piloto opcional de login independente permite abrir /busca sem sessão
+legada anterior. Consulte [Radar auth](radar-auth-pilot.md); continua desativado
+por padrão e exige homologação do banco/Edge, do provedor e dos controles.

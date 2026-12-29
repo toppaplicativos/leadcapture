@@ -103,7 +103,15 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   void initState() {
     super.initState();
-    if (widget.verified != null) {
+    if (widget.verified != null &&
+        widget.verified!.user['radar_only'] == true &&
+        !(widget.radar is HttpRadarBackend &&
+            (widget.radar as HttpRadarBackend).canPilotLogin)) {
+      // Never forward a restricted Radar token to the organization backend.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _login();
+      });
+    } else if (widget.verified != null) {
       _session = widget.verified;
       _checking = false;
     } else {
@@ -149,51 +157,74 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
     }
   }
 
-  void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
-    '/login',
-    (r) => false,
-    arguments: widget.affiliates != null
-        ? "/afiliados"
-        : widget.flows != null
-        ? "/fluxos"
-        : widget.automations != null
-        ? "/automacoes"
-        : widget.campaigns != null
-        ? "/campanhas"
-        : widget.notifications != null
-        ? '/notificacoes'
-        : widget.storeSettings != null
-        ? (widget.storeSettingsTab == 2
-              ? '/pagamentos'
-              : widget.storeSettingsTab == 3
-              ? '/frete'
-              : widget.storeSettingsTab == 4
-              ? '/cupons'
-              : '/loja')
-        : widget.inventory != null
-        ? '/estoque'
-        : widget.catalog != null
-        ? '/produtos'
-        : widget.orders != null
-        ? (widget.openPos ? '/tirar-pedido' : '/pedidos')
-        : widget.dashboard != null
-        ? '/dashboard'
-        : widget.clients != null
-        ? '/clientes'
-        : widget.connections != null
-        ? '/whatsapp'
-        : widget.inbox != null
-        ? '/mensagens'
-        : widget.radar != null
-        ? '/busca'
-        : widget.crm != null
-        ? '/leads'
-        : '/assistente',
-  );
+  bool get _radarLogin =>
+      widget.radar is HttpRadarBackend &&
+      (widget.radar as HttpRadarBackend).canPilotLogin;
+  void _login({bool radarWarning = false}) {
+    if (_radarLogin) {
+      Navigator.of(context).pushNamedAndRemoveUntil(
+        '/radar-login',
+        (r) => false,
+        arguments: radarWarning,
+      );
+      return;
+    }
+    Navigator.of(context).pushNamedAndRemoveUntil(
+      '/login',
+      (r) => false,
+      arguments: widget.affiliates != null
+          ? "/afiliados"
+          : widget.flows != null
+          ? "/fluxos"
+          : widget.automations != null
+          ? "/automacoes"
+          : widget.campaigns != null
+          ? "/campanhas"
+          : widget.notifications != null
+          ? '/notificacoes'
+          : widget.storeSettings != null
+          ? (widget.storeSettingsTab == 2
+                ? '/pagamentos'
+                : widget.storeSettingsTab == 3
+                ? '/frete'
+                : widget.storeSettingsTab == 4
+                ? '/cupons'
+                : '/loja')
+          : widget.inventory != null
+          ? '/estoque'
+          : widget.catalog != null
+          ? '/produtos'
+          : widget.orders != null
+          ? (widget.openPos ? '/tirar-pedido' : '/pedidos')
+          : widget.dashboard != null
+          ? '/dashboard'
+          : widget.clients != null
+          ? '/clientes'
+          : widget.connections != null
+          ? '/whatsapp'
+          : widget.inbox != null
+          ? '/mensagens'
+          : widget.radar != null
+          ? '/busca'
+          : widget.crm != null
+          ? '/leads'
+          : '/assistente',
+    );
+  }
+
   Future<void> _logout() async {
     try {
+      var warning = false;
+      final current = _session;
+      if (_radarLogin && current?.user['radar_only'] == true) {
+        try {
+          await (widget.radar as HttpRadarBackend).logoutPilot(current!);
+        } catch (_) {
+          warning = true;
+        }
+      }
       await widget.store.clear();
-      if (mounted) _login();
+      if (mounted) _login(radarWarning: warning);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

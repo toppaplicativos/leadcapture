@@ -7,6 +7,7 @@ import 'src/login.dart';
 import 'src/workspace/api.dart';
 import 'src/crm/api.dart';
 import 'src/radar/api.dart';
+import 'src/radar/login.dart';
 import 'src/inbox/api.dart';
 import 'src/connections/api.dart';
 import 'src/clients/api.dart';
@@ -53,6 +54,7 @@ class LeadCaptureApp extends StatelessWidget {
     required this.workspace,
     this.crm,
     this.radar,
+    this.radarStore = const SecureRadarSessionStore(),
     this.inbox,
     this.connections,
     this.clients,
@@ -77,6 +79,7 @@ class LeadCaptureApp extends StatelessWidget {
   final WorkspaceBackend workspace;
   final CrmBackend? crm;
   final RadarBackend? radar;
+  final SessionStore radarStore;
   final InboxBackend? inbox;
   final ConnectionsBackend? connections;
   final ClientsBackend? clients;
@@ -170,14 +173,34 @@ class LeadCaptureApp extends StatelessWidget {
             : engine is HttpRadarBackend && engine.independent);
   }
 
+  bool get _pilotLoginAvailable {
+    final engine = radar;
+    return engine is HttpRadarBackend
+        ? engine.canPilotLogin
+        : engine == null && radarPilotUrl.isNotEmpty && radarPilotLogin;
+  }
+
+  RadarBackend _radarEngine() => radar ?? HttpRadarBackend();
   Route<dynamic> _initialRadarRoute() => MaterialPageRoute(
     settings: const RouteSettings(name: '/busca'),
     builder: (_) => WorkspaceEntry(
       auth: backend,
-      store: store,
+      store: _pilotLoginAvailable ? radarStore : store,
       backend: workspace,
-      radar: radar ?? HttpRadarBackend(),
+      radar: _radarEngine(),
     ),
+  );
+  Route<dynamic> _initialRadarLoginRoute() => MaterialPageRoute(
+    settings: const RouteSettings(name: '/radar-login'),
+    builder: (_) {
+      final engine = _radarEngine();
+      return RadarPilotLoginPage(
+        api: engine is HttpRadarBackend
+            ? engine
+            : HttpRadarBackend(pilotLogin: false),
+        store: radarStore,
+      );
+    },
   );
 
   @override
@@ -193,6 +216,15 @@ class LeadCaptureApp extends StatelessWidget {
             WidgetsBinding.instance.platformDispatcher.defaultRouteName,
           )
           ? (name) => [_initialRadarRoute()]
+          : _pilotLoginAvailable &&
+                Uri.tryParse(
+                      WidgetsBinding
+                          .instance
+                          .platformDispatcher
+                          .defaultRouteName,
+                    )?.path ==
+                    '/radar-login'
+          ? (name) => [_initialRadarLoginRoute()]
           : _validStoreUri(
                   WidgetsBinding.instance.platformDispatcher.defaultRouteName,
                 ) !=
@@ -243,14 +275,29 @@ class LeadCaptureApp extends StatelessWidget {
             verified: args is Session ? args : null,
           );
         },
+        '/radar-login': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments,
+              engine = _radarEngine();
+          return RadarPilotLoginPage(
+            api: engine is HttpRadarBackend
+                ? engine
+                : HttpRadarBackend(pilotLogin: false),
+            store: radarStore,
+            warning: args == true,
+          );
+        },
         '/busca': (c) {
           final args = ModalRoute.of(c)?.settings.arguments;
           return WorkspaceEntry(
             auth: backend,
-            store: store,
+            store: _pilotLoginAvailable ? radarStore : store,
             backend: workspace,
-            radar: radar ?? HttpRadarBackend(),
-            verified: args is Session ? args : null,
+            radar: _radarEngine(),
+            verified:
+                args is Session &&
+                    (!_pilotLoginAvailable || args.user['radar_only'] == true)
+                ? args
+                : null,
           );
         },
         for (final entry in {

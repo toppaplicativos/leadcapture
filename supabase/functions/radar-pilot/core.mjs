@@ -33,9 +33,40 @@ async function authenticate(req,k,now){
   if(rest.length||header?.alg!=='HS256'||!s||!(await valid(k,h+'.'+p,s))||
     !Number.isFinite(claims?.exp)||claims.exp<=now/1000||
     (claims.nbf!==undefined&&(!Number.isFinite(claims.nbf)||claims.nbf>now/1000))||
-    claims.account_kind!=='org'||!['org','admin'].includes(claims.role)||claims.credential_type||claims.owner_user_id||
+    claims.account_kind!=='org'||!['org','admin'].includes(claims.role)||claims.is_super_admin===true||claims.credential_type||claims.owner_user_id||
     !safe(claims.userId,100)||claims.userId.length>100)fail('invalid_session',401);
   return claims.userId;
+}
+// New limited session tokens have a separate signing key, issuer, audience,
+ // exact brand and revocable registry. Never accepted by the legacy API.
+const textId=v=>typeof v==='string'&&/^[A-Za-z0-9_-]{1,100}$/.test(v);
+async function principal(req,legacyKey,radarKey,now){
+  const token=req.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1];
+  if(!token||token.length>4096)fail('invalid_session',401);
+  const [h,p,s,...rest]=token.split('.');let header,claims;
+  try{header=parse64(h);claims=parse64(p);}catch{fail('invalid_session',401);}
+  if(header?.typ!=='RADAR-JWT')return {u:await authenticate(req,legacyKey,now),restricted:false};
+  if(!radarKey||rest.length||header.alg!=='HS256'||!s||!await valid(radarKey,h+'.'+p,s)||
+    claims?.iss!=='leadcapture-radar-edge'||claims.aud!=='leadcapture-radar'||claims.scope!=='radar'||
+    !textId(claims.sub)||!textId(claims.brand)||!id(claims.sid)||!Number.isInteger(claims.iat)||!Number.isInteger(claims.exp)||
+    claims.exp<=now/1000||claims.iat>now/1000+5||claims.exp-claims.iat>8*3600+5)fail('invalid_session',401);
+  return {u:claims.sub,brand:claims.brand,sid:claims.sid,restricted:true};
+}
+async function limitedToken(k,owner,brand,sid,expires,now){
+  const header=json64({alg:'HS256',typ:'RADAR-JWT'}),payload=json64({
+    iss:'leadcapture-radar-edge',aud:'leadcapture-radar',scope:'radar',sub:owner,brand,sid,
+    iat:Math.floor(now/1000),exp:Math.floor(new Date(expires).getTime()/1000)
+  });
+  return header+'.'+payload+'.'+await sign(k,header+'.'+payload);
+}
+async function readJson(req,max){
+  const reader=req.body?.getReader();let length=0;const chunks=[];
+  if(!reader)fail('invalid_body');
+  while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;
+    if(length>max){await reader.cancel();fail('body_too_large',413);}chunks.push(value);}
+  const all=new Uint8Array(length);let offset=0;for(const c of chunks){all.set(c,offset);offset+=c.length;}
+  let data;try{data=JSON.parse(dec.decode(all));}catch{fail('invalid_body');}
+  if(!data||typeof data!=='object'||Array.isArray(data))fail('invalid_body');return data;
 }
 const row=async(db,sql,args=[])=> (await db.query(sql,args)).rows[0]??null;
 const rows=async(db,sql,args=[])=> (await db.query(sql,args)).rows;
@@ -188,9 +219,11 @@ async function capture(db,u,b,body,k,now){
     VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12::jsonb) RETURNING *`,
     [u,b,op,fingerprint,crypto.randomUUID(),review?'review':'completed',JSON.stringify(ids),ids.length,auto?.runId??null,auto?.limit??null,sig,JSON.stringify(receipt)]);
 }
-export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabled=false,jobsEnabled=false,workerSecret='',origins=[],clock=Date.now}){
+export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabled=false,jobsEnabled=false,workerSecret='',authEnabled=false,sessionSecret='',origins=[],clock=Date.now}){
   // Fail closed before requests if no separate strong ticket secret.
   let keys;
+  const authReady=authEnabled&&typeof sessionSecret==='string'&&enc.encode(sessionSecret).length>=32&&![jwtSecret,ticketSecret,workerSecret].includes(sessionSecret);
+  let sessionKey;
   const jobReady=jobsEnabled&&typeof workerSecret==='string'&&workerSecret.length>=32&&workerSecret!==jwtSecret&&workerSecret!==ticketSecret;
   return async req=>{
     const origin=req.headers.get('origin'),headers={'Content-Type':'application/json','Cache-Control':'no-store','Vary':'Origin'};
@@ -267,14 +300,71 @@ export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabl
           return reply({success:true,state:'stopped'});
         }
       }
-      const u=await authenticate(req,jwt,now),b=safe(req.headers.get('x-brand-id'),100);
+      if(authReady)sessionKey??=key(sessionSecret);
+      const rk=sessionKey?await sessionKey:null;
+      if(req.method==='POST'&&route==='radar-login'){
+        if(!authReady||!rk||req.headers.has('authorization')||req.headers.has('x-brand-id'))fail('radar_login_disabled',503);
+        const body=await readJson(req,4096);
+        if(Object.keys(body).some(k=>!['email','password','confirm'].includes(k))||body.confirm!==true||
+          typeof body.email!=='string'||typeof body.password!=='string')fail('invalid_credentials',401);
+        const email=body.email.trim().toLowerCase(),password=body.password.trim();
+        if(email.length<3||email.length>190||!/^\S+@\S+\.\S+$/.test(email)||password.length<1||enc.encode(password).length>72||password.includes('\0'))fail('invalid_credentials',401);
+        const rate=await sign(rk,'radar-login-rate:'+email),sid=crypto.randomUUID().replace(/-/g,'');
+        // The definer commits both rate buckets even for unknown/wrong credentials.
+        // No password hash is returned to the Edge; never log login inputs.
+        const issued=await transaction(db=>row(db,'SELECT * FROM radar_pilot_private.issue_radar_session($1,$2,$3,$4)',[email,password,rate,sid]));
+        if(issued?.outcome==='rate_limited'||issued?.outcome==='session_limit')fail('radar_login_rate',429);
+        if(issued?.outcome==='unavailable')fail('radar_login_unavailable',503);
+        if(issued?.outcome!=='issued'||!textId(issued.owner_id)||!textId(issued.active_brand_id))fail('invalid_credentials',401);
+        const uid=issued.owner_id,bid=issued.active_brand_id;
+        let allowed;
+        try{allowed=await transaction(async db=>{
+          const active=await row(db,'SELECT radar_pilot_private.radar_session_active($1,$2,$3) AS active',[sid,uid,bid]);
+          if(active?.active!==true)fail('invalid_session',401);
+          return authorize(db,uid,bid);
+        });}catch(e){
+          await transaction(db=>row(db,'SELECT radar_pilot_private.revoke_radar_session($1,$2,$3) AS revoked',[sid,uid,bid])).catch(()=>{});
+          throw e;
+        }
+        const token=await limitedToken(rk,uid,bid,sid,issued.session_expires,clock());
+        return reply({success:true,scope:'radar_only',brand_id:bid,token,expires_at:issued.session_expires,
+          user:{id:uid,name:allowed.brand_name,account_kind:'org',radar_only:true,brand_id:bid}});
+      }
+      const actor=await principal(req,jwt,rk,now),u=actor.u,b=safe(req.headers.get('x-brand-id'),100);
+      if(actor.restricted&&b&&b!==actor.brand)fail('brand_context_mismatch',403);
+      if(req.method==='POST'&&route==='radar-logout'){
+        if(!actor.restricted||b!==actor.brand)fail('invalid_session',401);
+        const body=await readJson(req,1024);if(Object.keys(body).length)fail('invalid_body');
+        const r=await transaction(db=>row(db,'SELECT radar_pilot_private.revoke_radar_session($1,$2,$3) AS revoked',[actor.sid,u,actor.brand]));
+        if(r?.revoked!==true)fail('invalid_session',401);
+        return reply({success:true,brand_id:actor.brand,revoked:true});
+      }
+      // Commit revocation for an observed invalid restricted session, even
+      // when its account/brand is later restored. A wrong brand header alone
+      // does not revoke a legitimate session.
+      if(actor.restricted){
+        const active=await transaction(async db=>{
+          const r=await row(db,'SELECT radar_pilot_private.radar_session_active($1,$2,$3) AS active',[actor.sid,u,actor.brand]);
+          if(r?.active!==true)await row(db,'SELECT radar_pilot_private.revoke_radar_session($1,$2,$3) AS revoked',[actor.sid,u,actor.brand]);
+          return r?.active===true;
+        });
+        if(!active)fail('invalid_session',401);
+      }
+      const authorizeRequest=async(db,owner,brand)=>{
+        if(actor.restricted){
+          if(owner!==u||brand!==actor.brand)fail('brand_context_mismatch',403);
+          const active=await row(db,'SELECT radar_pilot_private.radar_session_active($1,$2,$3) AS active',[actor.sid,u,brand]);
+          if(active?.active!==true)fail('invalid_session',401);
+        }
+        return authorize(db,owner,brand);
+      };
       if(req.method==='GET'&&route==='radar-context'){
         return await transaction(async db=>{
           await scopeDb(db,u,'');
           const context=await row(db,'SELECT active_brand_id FROM public.user_brand_context WHERE user_id=$1',[u]);
           if(!context?.active_brand_id)fail('brand_context_mismatch',403);
-          const active=context.active_brand_id,allowed=await authorize(db,u,active);
-          return reply({success:true,brand_id:active,user:{id:u,name:allowed.brand_name,account_kind:'org'},
+          const active=context.active_brand_id,allowed=await authorizeRequest(db,u,active);
+          return reply({success:true,brand_id:active,user:{id:u,name:allowed.brand_name,account_kind:'org',...(actor.restricted?{radar_only:true,brand_id:active}:{})},
             brand:{id:active,name:allowed.brand_name,status:'active'},jobs_enabled:jobReady,entitlements:{brand:{active:true},
             maintenance_mode:false,is_super_admin:false,modules:{prospect_radar:true,whatsapp:false,agent_workspace:false,
             campaigns:false,automations:false,catalog:false,lead_import:false},features:{agent_workspace:false}}});
@@ -282,26 +372,17 @@ export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabl
       }
       if(!b)fail('brand_context_mismatch',403);
       let body={};
-      if(req.method==='POST'){
-        // Bound streamed request size before parsing even with no Content-Length.
-        const reader=req.body?.getReader();let length=0;const chunks=[];
-        if(!reader)fail('invalid_body');
-        while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;
-          if(length>512000){await reader.cancel();fail('body_too_large',413);}chunks.push(value);}
-        const all=new Uint8Array(length);let offset=0;for(const c of chunks){all.set(c,offset);offset+=c.length;}
-        try{body=JSON.parse(dec.decode(all));}catch{fail('invalid_body');}
-        if(!body||typeof body!=='object'||Array.isArray(body))fail('invalid_body');
-      }
+      if(req.method==='POST')body=await readJson(req,512000);
       if((req.method==='GET'&&route==='radar-location')||(req.method==='POST'&&route==='radar-explore')){
         const location=route==='radar-location',q=safe(location?url.searchParams.get('q'):body.query,location?160:120);
         const lat=body.latitude,lng=body.longitude,r=body.radius,limit=location?Math.min(10,Math.max(1,Number(url.searchParams.get('limit'))||6)):body.maxResults;
         if(q.length<2||!integer(limit,1,location?10:40)||(!location&&(!coordinate(lat,lng)||!integer(r,100,50000))))fail('invalid_search');
-        await transaction(async db=>{await lock(db,u,b);const a=await authorize(db,u,b);await budget(db,u,b,a.daily_provider_requests);});
+        await transaction(async db=>{await lock(db,u,b);const a=await authorizeRequest(db,u,b);await budget(db,u,b,a.daily_provider_requests);});
         // No DB connection held during provider IO. Budget reserved before call.
         const found=await provider({query:q,location,lat,lng,radius:r,limit});
         const unique=[...new Map(found.map(prospect).filter(Boolean).map(p=>[p.id,p])).values()];
         return await transaction(async db=>{
-          await authorize(db,u,b);
+          await authorizeRequest(db,u,b);
           if(location)return reply({brand_id:b,locations:unique.slice(0,limit).map(p=>({id:p.id,label:p.address||p.name,shortLabel:p.name,...p.location,source:'places'}))});
           const leads=[];
           for(const p of unique){
@@ -317,7 +398,7 @@ export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabl
         });
       }
       return await transaction(async db=>{
-        await lock(db,u,b);await authorize(db,u,b);
+        await lock(db,u,b);await authorizeRequest(db,u,b);
         if(['radar-jobs','radar-jobs-create','radar-jobs-cancel'].includes(route)){
           if(!jobReady)fail('radar_jobs_disabled',503);
           if(req.method==='GET'&&route==='radar-jobs')return reply({success:true,brand_id:b,jobs:await listJobs(db,u,b)});

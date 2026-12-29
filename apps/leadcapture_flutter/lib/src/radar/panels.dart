@@ -598,7 +598,7 @@ class _Results extends StatelessWidget {
                 )
               : state.changed || state.items.isEmpty
               ? Center(
-                  child: Padding(
+                  child: SingleChildScrollView(
                     padding: const EdgeInsets.all(12),
                     child: Column(
                       mainAxisSize: MainAxisSize.min,

@@ -39,6 +39,7 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
     return backend is HttpRadarBackend && backend.independent;
   }
 
+  bool get limitedSession => widget.session.user["radar_only"] == true;
   final queryField = TextEditingController();
   bool dark = true, listOnly = false, immersive = false;
   double? mapZoom;
@@ -248,6 +249,7 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
   }
 
   void path(String p) {
+    if (limitedSession) return;
     autoExplore?.cancel();
     state.pauseAuto("Sessão pausada ao abrir outra ferramenta.");
     openDesktopDestination(
@@ -461,15 +463,24 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                   child: Row(
                     children: [
                       IconButton(
-                        tooltip: 'Assistente',
+                        tooltip: limitedSession
+                            ? 'Sair do Radar'
+                            : 'Assistente',
                         onPressed: state.writing
                             ? null
+                            : limitedSession
+                            ? widget.onLogout
                             : () => Navigator.pushReplacementNamed(
                                 context,
                                 '/assistente',
                                 arguments: widget.session,
                               ),
-                        icon: const Icon(Icons.arrow_back_ios_new, size: 19),
+                        icon: Icon(
+                          limitedSession
+                              ? Icons.logout
+                              : Icons.arrow_back_ios_new,
+                          size: 19,
+                        ),
                       ),
                       const Icon(Icons.radar, color: emerald, size: 28),
                       const SizedBox(width: 8),
@@ -486,7 +497,9 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                             ),
                             if (!mobile || independentPilot)
                               Text(
-                                independentPilot
+                                limitedSession
+                                    ? 'Sessão exclusiva do Radar'
+                                    : independentPilot
                                     ? 'Piloto independente'
                                     : 'Prospecção inteligente',
                                 style: const TextStyle(
@@ -518,7 +531,7 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                           ),
                         ),
                       ),
-                      if (!mobile)
+                      if (!mobile && !limitedSession)
                         IconButton(
                           tooltip: 'Sair',
                           onPressed: state.writing ? null : widget.onLogout,
@@ -531,9 +544,12 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                 Expanded(
                   child: DesktopMenuFrame(
                     currentPath: '/busca',
-                    access: state.access,
+                    access: limitedSession ? null : state.access,
                     enabled:
-                        !state.writing && !state.connecting && !state.expired,
+                        !limitedSession &&
+                        !state.writing &&
+                        !state.connecting &&
+                        !state.expired,
                     onPath: path,
                     child: state.connecting
                         ? const Center(
@@ -720,10 +736,11 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                                       ),
                                     toggle,
                                     Expanded(
-                                      child: immersive
-                                          ? map
-                                          : wide && !listOnly
-                                          ? Row(
+                                      child: LayoutBuilder(
+                                        builder: (context, available) {
+                                          if (immersive) return map;
+                                          if (wide && !listOnly)
+                                            return Row(
                                               crossAxisAlignment:
                                                   CrossAxisAlignment.stretch,
                                               children: [
@@ -734,22 +751,26 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                                                   child: results,
                                                 ),
                                               ],
-                                            )
-                                          : listOnly
-                                          ? results
-                                          : Column(
-                                              children: [
-                                                Expanded(
-                                                  flex: compact ? 6 : 7,
-                                                  child: map,
-                                                ),
-                                                const SizedBox(height: 10),
-                                                Expanded(
-                                                  flex: compact ? 4 : 4,
-                                                  child: results,
-                                                ),
-                                              ],
-                                            ),
+                                            );
+                                          if (listOnly) return results;
+                                          // On short mobile workspaces, avoid compressing the result card
+                                          // below its readable height. The existing map/list toggle
+                                          // still exposes the complete results and capture controls.
+                                          if (compact &&
+                                              available.maxHeight < 330)
+                                            return map;
+                                          return Column(
+                                            children: [
+                                              Expanded(
+                                                flex: compact ? 6 : 7,
+                                                child: map,
+                                              ),
+                                              const SizedBox(height: 10),
+                                              Expanded(flex: 4, child: results),
+                                            ],
+                                          );
+                                        },
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -758,7 +779,7 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                           ),
                   ),
                 ),
-                if (!desktop)
+                if (!desktop && !limitedSession)
                   Container(
                     decoration: const BoxDecoration(
                       color: Colors.white,

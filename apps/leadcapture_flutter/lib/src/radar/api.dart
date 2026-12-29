@@ -260,6 +260,23 @@ class SecureRadarPreferenceStore implements RadarPreferenceStore {
 
 // Empty by default. A staging build explicitly selects the independent engine.
 const radarPilotUrl = String.fromEnvironment('RADAR_PILOT_URL');
+const radarPilotLogin = bool.fromEnvironment(
+  'RADAR_PILOT_LOGIN',
+  defaultValue: false,
+);
+
+/// A restricted Edge token never enters the full organization session store.
+class SecureRadarSessionStore implements SessionStore {
+  const SecureRadarSessionStore();
+  static const _storage = FlutterSecureStorage();
+  static const _key = 'leadcapture.flutter.radar-only.session.v1';
+  @override
+  Future<String?> read() => _storage.read(key: _key);
+  @override
+  Future<void> write(String value) => _storage.write(key: _key, value: value);
+  @override
+  Future<void> clear() => _storage.delete(key: _key);
+}
 
 class RadarJob {
   RadarJob(JsonMap raw)
@@ -302,9 +319,11 @@ class HttpRadarBackend implements RadarBackend {
     http.Client? client,
     String origin = apiOrigin,
     String pilotUrl = radarPilotUrl,
+    bool pilotLogin = radarPilotLogin,
   }) : _client = client ?? http.Client(),
        _origin = Uri.parse(origin),
-       _pilot = pilotUrl.isEmpty ? null : Uri.parse(pilotUrl) {
+       _pilot = pilotUrl.isEmpty ? null : Uri.parse(pilotUrl),
+       _pilotLogin = pilotLogin {
     if ((_origin.scheme != 'https' &&
             !(_origin.scheme == 'http' &&
                 ['localhost', '127.0.0.1'].contains(_origin.host))) ||
@@ -331,6 +350,8 @@ class HttpRadarBackend implements RadarBackend {
   }
   final Uri? _pilot;
   bool get independent => _pilot != null;
+  final bool _pilotLogin;
+  bool get canPilotLogin => independent && _pilotLogin;
   Uri _target(String path, Map<String, String>? query) {
     final pilot = _pilot;
     if (pilot == null) {
@@ -454,6 +475,102 @@ class HttpRadarBackend implements RadarBackend {
     return job;
   }
 
+  /// Explicit opt-in fresh sign-in to the dedicated Edge service, never the
+  /// legacy auth API. The password is sent once over the configured HTTPS
+  /// origin and is not persisted. No fallback or redirect is followed.
+  Future<Session> loginPilot(String email, String password) async {
+    if (!canPilotLogin) {
+      throw const ApiFailure('Acesso independente ainda não habilitado.');
+    }
+    final normalized = email.trim().toLowerCase(), secret = password.trim();
+    if (normalized.length > 190 ||
+        !RegExp(r'^\S+@\S+\.\S+$').hasMatch(normalized) ||
+        secret.isEmpty ||
+        utf8.encode(secret).length > 72) {
+      throw const ApiFailure('Confira o e-mail e a senha.');
+    }
+    try {
+      final req = http.Request('POST', _target('/api/leads/radar-login', null))
+        ..followRedirects = false
+        ..headers.addAll({
+          'Accept': 'application/json',
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        })
+        ..body = jsonEncode({
+          'email': normalized,
+          'password': secret,
+          'confirm': true,
+        });
+      final response = await http.Response.fromStream(
+        await _client.send(req).timeout(const Duration(seconds: 22)),
+      ).timeout(const Duration(seconds: 12));
+      if (response.bodyBytes.length > 16000) {
+        throw const ApiFailure('Resposta de acesso inválida.');
+      }
+      final data = object(jsonDecode(utf8.decode(response.bodyBytes)));
+      if (response.statusCode != 200 || data['success'] != true) {
+        throw ApiFailure(switch (response.statusCode) {
+          401 => 'E-mail ou senha inválidos, ou acesso Radar não habilitado.',
+          403 => 'Radar indisponível para esta organização.',
+          429 => 'Limite de tentativas ou sessões atingido. Aguarde.',
+          _ => 'Acesso independente temporariamente indisponível.',
+        }, status: response.statusCode);
+      }
+      final user = object(data['user']),
+          token = data['token'],
+          brand = str(data['brand_id']);
+      if (data['scope'] != 'radar_only' ||
+          token is! String ||
+          token.length > 4096 ||
+          !RegExp(
+            r'^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$',
+          ).hasMatch(token) ||
+          brand.isEmpty ||
+          user['radar_only'] != true ||
+          user['account_kind'] != 'org' ||
+          user['brand_id'] != brand ||
+          str(user['id']).isEmpty ||
+          DateTime.tryParse(str(data['expires_at'])) == null) {
+        throw const ApiFailure('Sessão Radar não confirmada.');
+      }
+      final session = Session(token, user);
+      try {
+        final current = await pilotContext(session);
+        if (object(current['user'])['radar_only'] != true ||
+            current['brand_id'] != brand) {
+          throw const ApiFailure('Escopo de sessão divergente.');
+        }
+      } catch (_) {
+        await logoutPilot(session).catchError((_) {});
+        rethrow;
+      }
+      return session;
+    } on ApiFailure {
+      rethrow;
+    } catch (_) {
+      throw const ApiFailure(
+        'Não foi possível conectar ao acesso Radar. Tente novamente.',
+      );
+    }
+  }
+
+  Future<void> logoutPilot(Session session) async {
+    if (!canPilotLogin || session.user['radar_only'] != true) {
+      throw const ApiFailure('Sessão Radar não confirmada.');
+    }
+    final brand = str(session.user['brand_id']);
+    final data = await _request(
+      session,
+      brand,
+      '/api/leads/radar-logout',
+      body: {},
+    );
+    if (data['success'] != true || data['revoked'] != true) {
+      throw const ApiFailure('Revogação não confirmada.');
+    }
+  }
+
   Future<JsonMap> pilotContext(Session session) async {
     if (!independent) throw const ApiFailure('Piloto não habilitado.');
     final j = await _request(
@@ -468,6 +585,9 @@ class HttpRadarBackend implements RadarBackend {
         str(brand['id']).isEmpty ||
         j['brand_id'] != brand['id'] ||
         user['account_kind'] != 'org' ||
+        (session.user['radar_only'] == true &&
+            (user['radar_only'] != true ||
+                j['brand_id'] != session.user['brand_id'])) ||
         (session.user['id'] != null && session.user['id'] != user['id'])) {
       throw const ApiFailure('Identidade do Radar não confirmada.');
     }

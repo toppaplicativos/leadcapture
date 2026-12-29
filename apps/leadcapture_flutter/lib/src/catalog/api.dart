@@ -74,6 +74,11 @@ class HttpCatalogBackend implements CatalogBackend {
           'pilot_disabled' =>
             'Edição nativa ainda não habilitada nesta organização.',
           'invalid_input' => 'Confira os campos e valores.',
+          'invalid_presentation' =>
+            'Confira apresentação, formato e preços por quantidade.',
+          'invalid_media' =>
+            'Uma foto não pôde ser processada. Use JPEG, PNG ou WebP.',
+          'media_unavailable' => 'A galeria mudou. Atualize antes de editar.',
           'operation_conflict' =>
             'Operação já encerrada; consulte o resultado.',
           _ =>

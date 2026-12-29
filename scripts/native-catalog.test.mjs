@@ -1,18 +1,19 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createRequire} from 'node:module';import vm from 'node:vm';import crypto from 'node:crypto';
 const require=createRequire(import.meta.url),ts=require('typescript');
-function load(file,modules={}){const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});vm.runInNewContext(r.outputText,{exports,Date,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
+function load(file,modules={}){const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});vm.runInNewContext(r.outputText,{exports,Date,Buffer,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
 const scope={userId:'owner',brandId:'a'},op=i=>(i).toString(16).padStart(32,'0');
 const payload={name:'Novo kit QA',description:'Descrição QA',category_id:'cat-a',price_cents:12345,promo_cents:11200,unit:'unidade'};
-const basic=load('../src/services/nativeCatalog.ts',{'../config/database':{}});
+const presentation=load('../src/services/nativeCatalogPresentation.ts',{'./productVolumePricing':load('../src/services/productVolumePricing.ts')});
+const basic=load('../src/services/nativeCatalog.ts',{'../config/database':{},'./nativeCatalogPresentation':presentation});
 test('strict product filters',()=>{assert.equal(basic.catalogFilters({page:'2',type:'physical_product'}).page,2);for(const q of [{page:'0'},{type:'bad'},{q:['a']},{category:'../x'},{status:'published'}])assert.throws(()=>basic.catalogFilters(q));});
 if(process.env.RADAR_PGLITE_MODULE){
  const {PGlite}=await import(process.env.RADAR_PGLITE_MODULE);const pg=new PGlite();await pg.waitReady;
  const run=async(sql,args=[])=>{let n=0;const r=await pg.query(sql.replace(/\?/g,()=>'$'+(++n)),args);return [/^\s*(SELECT|WITH)/i.test(sql)?r.rows:{affectedRows:r.affectedRows}];};
  const db={getPool:()=>({getConnection:async()=>({query:run,release:()=>{}})}),query:async(s,a)=>(await run(s,a))[0],queryOne:async(s,a)=>(await run(s,a))[0][0]||null};
- const {NativeCatalog,catalogFilters}=load('../src/services/nativeCatalog.ts',{'../config/database':db});const store=new NativeCatalog();
+ const {NativeCatalog,catalogFilters}=load('../src/services/nativeCatalog.ts',{'../config/database':db,'./nativeCatalogPresentation':presentation});const store=new NativeCatalog();
  await pg.exec(`
  CREATE TABLE categories(id text PRIMARY KEY,user_id text,brand_id text,name text);
- CREATE TABLE products(id text PRIMARY KEY,user_id text,brand_id text,name text,description text,subtitle text,category text,price numeric(12,2),promo_price numeric(12,2),unit text,type text,cta_type text,metadata_json jsonb DEFAULT '{}',configurator_json jsonb DEFAULT '{}',bundle_items_json jsonb DEFAULT '[]',service_config_json jsonb DEFAULT '{}',currency_prices_json jsonb DEFAULT '{}',seo_json jsonb DEFAULT '{}',media_json jsonb DEFAULT '{}',stock_quantity int,stock_threshold_low int DEFAULT 5,stock_status text,active boolean,image_url text,created_at timestamp,updated_at timestamp);
+ CREATE TABLE products(id text PRIMARY KEY,user_id text,brand_id text,name text,description text,subtitle text,features jsonb DEFAULT '[]',category text,price numeric(12,2),promo_price numeric(12,2),unit text,type text,cta_type text,metadata_json jsonb DEFAULT '{}',configurator_json jsonb DEFAULT '{}',bundle_items_json jsonb DEFAULT '[]',service_config_json jsonb DEFAULT '{}',currency_prices_json jsonb DEFAULT '{}',seo_json jsonb DEFAULT '{}',media_json jsonb DEFAULT '{}',stock_quantity int,stock_threshold_low int DEFAULT 5,stock_status text,active boolean,image_url text,created_at timestamp,updated_at timestamp);
  CREATE TABLE product_variants(id text PRIMARY KEY,product_id text,name text,sku text,attributes_json jsonb,price numeric,promo_price numeric,stock_quantity int,is_active boolean,position int);
  CREATE TABLE price_tables(id text PRIMARY KEY,user_id text,brand_id text,name text,active boolean);
  CREATE TABLE price_table_items(product_id text,price_table_id text,custom_price numeric,custom_promo_price numeric);
@@ -69,6 +70,27 @@ if(process.env.RADAR_PGLITE_MODULE){
   const p=await store.detail(scope,'draft');assert.equal(p.editable,false);await assert.rejects(save(6,{product_id:'draft',revision:p.revision}),e=>e.code==='specialized_product');
  });
  test('retire creates tombstone; committed receipt wins',async()=>{assert.equal((await store.retire(scope,op(7),true)).state,'retired');await assert.rejects(save(7),e=>e.code==='operation_conflict');assert.equal((await store.retire(scope,op(3),true)).product_id,created.product_id);});
+ test('rich draft stores real canonical presentation, validated private photo, price ladder, no publish',async()=>{
+  const png=await require('sharp')({create:{width:80,height:80,channels:3,background:'#aabbcc'}}).png().toBuffer();
+  const draft={...payload,presentation:{type:'physical_product',cta_type:'buy',subtitle:'Kit para profissionais',features:['Benefício 1','Benefício 2'],seo:{meta_title:'Kit QA',meta_description:'Descrição SEO QA'},volume:{minimum:5,price_cents:9900},images:[{base64:png.toString('base64')}]}};
+  const r=await save(20,{draft});assert.equal((await save(20,{draft})).product_id,r.product_id);
+  const d=await store.detail(scope,r.product_id);assert.equal(d.product.subtitle,'Kit para profissionais');assert.deepEqual(Array.from(d.product.features),['Benefício 1','Benefício 2']);assert.equal(d.presentation.seo.meta_title,'Kit QA');assert.equal(d.presentation.native_volume.minimum,5);assert.equal(d.private_gallery.length,1);assert.equal(d.product.active,false);
+  const format=await require('sharp')(Buffer.from(d.private_gallery[0].base64,'base64')).metadata();assert.equal(format.format,'webp');
+  assert.equal(await store.detail({userId:'owner',brandId:'b'},r.product_id),null);
+  const imageId=d.private_gallery[0].id;
+  await save(21,{product_id:r.product_id,revision:d.revision,draft:{...draft,presentation:{...draft.presentation,images:[{existing_id:imageId}]}}});
+  const d2=await store.detail(scope,r.product_id);assert.equal(d2.private_gallery[0].base64,d.private_gallery[0].base64);
+  await assert.rejects(save(22,{draft:{...draft,presentation:{...draft.presentation,images:[{existing_id:imageId}]}}}),e=>e.code==='media_unavailable');
+  await assert.rejects(save(23,{draft:{...draft,presentation:{...draft.presentation,images:[{base64:Buffer.from('not an image').toString('base64')}]}}}),e=>e.code==='invalid_media');
+  assert.equal(await store.receipt(scope,op(23)),null);
+ });
+ test('specialized offer drafts keep type/CTA, refuse type change, invalid price and volume',async()=>{
+  const rich={type:'appointment',cta_type:'schedule',subtitle:'Consulta',features:[],seo:{meta_title:'',meta_description:''},images:[]};
+  const d=await save(24,{draft:{...payload,presentation:rich}});const p=await store.detail(scope,d.product_id);assert.equal(p.product.type,'appointment');assert.equal(p.product.cta_type,'schedule');assert.equal(p.editable,true);assert.equal(p.product.active,false);
+  await assert.rejects(save(25,{draft:{...payload,presentation:{...rich,cta_type:'buy'}}}),e=>e.code==='invalid_presentation');
+  await assert.rejects(save(26,{product_id:d.product_id,revision:p.revision,draft:{...payload,presentation:{...rich,type:'physical_product',cta_type:'buy'}}}),e=>e.code==='specialized_product');
+  await assert.rejects(save(27,{draft:{...payload,presentation:{...rich,type:'physical_product',cta_type:'buy',volume:{minimum:5,price_cents:12000}}}}),e=>e.code==='invalid_presentation');
+ });
  test.after(()=>pg.close());
 }
 test('HTTP exact brand, permission and no-store',async()=>{

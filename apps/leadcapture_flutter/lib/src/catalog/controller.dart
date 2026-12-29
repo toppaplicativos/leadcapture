@@ -15,7 +15,7 @@ class CatalogController extends ChangeNotifier {
   BrandChoice? brand;
   WorkspaceAccess? access;
   JsonMap? snapshot, detail;
-  String? selected, error, detailError, pending, notice;
+  String? selected, error, detailError, pending, notice, receiptState;
   String search = '', status = '', type = '', category = '';
   int page = 1, _epoch = 0, _list = 0, _detail = 0;
   bool initializing = true,
@@ -213,6 +213,7 @@ class CatalogController extends ChangeNotifier {
   }
 
   Future<void> save(JsonMap draft, {String? id, String? revision}) async {
+    receiptState = null;
     if (!canWrite ||
         id != null &&
             (selected != id ||
@@ -223,6 +224,7 @@ class CatalogController extends ChangeNotifier {
     final e = _epoch, b = brand!.id;
     busy = true;
     notice = null;
+    receiptState = null;
     change();
     try {
       pending = await marker.read(session, b);
@@ -256,10 +258,12 @@ class CatalogController extends ChangeNotifier {
   }
 
   Future<void> recover({bool retire = false}) async {
+    receiptState = null;
     if (!ready || busy || pending == null) return;
     final e = _epoch, b = brand!.id, op = pending!;
     busy = true;
     notice = null;
+    receiptState = null;
     change();
     try {
       final d = retire
@@ -299,6 +303,7 @@ class CatalogController extends ChangeNotifier {
     }
     await marker.clear(session, b);
     pending = null;
+    receiptState = str(receipt['state']);
     notice = receipt['state'] == 'saved'
         ? 'Rascunho salvo. Nenhuma publicação realizada.'
         : 'Tentativa encerrada sem novo produto.';

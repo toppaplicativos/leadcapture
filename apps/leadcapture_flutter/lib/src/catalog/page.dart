@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import '../backend.dart';
 import '../design.dart';
@@ -7,53 +8,14 @@ import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
+import 'format.dart';
+import 'draft_editor.dart';
+export 'format.dart';
+export 'draft_editor.dart' show DraftEditor;
 
 const _bg = Color(0xfff4f7f5),
     _green = Color(0xff174b39),
     _pale = Color(0xffe4f2e9);
-const labels = {
-  'physical': 'Produto físico',
-  'physical_product': 'Produto físico',
-  'digital_product': 'Digital',
-  'service': 'Serviço',
-  'vehicle': 'Veículo',
-  'real_estate': 'Imóvel',
-  'subscription': 'Assinatura',
-  'consortium': 'Consórcio',
-  'food': 'Alimentação',
-  'custom_quote': 'Orçamento',
-  'appointment': 'Agendamento',
-  'course': 'Curso',
-  'event': 'Evento',
-  'bundle': 'Kit / combo',
-};
-String statusLabel(dynamic x) => switch (str(x)) {
-  'active' => 'Ativo',
-  'draft' => 'Rascunho',
-  _ => 'Inativo',
-};
-String money(dynamic x) {
-  final n = int.tryParse(str(x));
-  if (n == null || n.abs() > 9007199254740991) return '—';
-  final whole = (n.abs() ~/ 100).toString().replaceAllMapped(
-    RegExp(r'\B(?=(\d{3})+(?!\d))'),
-    (_) => '.',
-  );
-  return '${n < 0 ? '-' : ''}R\$ $whole,${(n.abs() % 100).toString().padLeft(2, '0')}';
-}
-
-int? cents(String x) {
-  final s = x.trim().replaceAll(',', '.');
-  if (!RegExp(r'^\d{1,10}(\.\d{1,2})?$').hasMatch(s)) return null;
-  final p = s.split('.');
-  return int.parse(p[0]) * 100 +
-      (p.length == 2 ? int.parse(p[1].padRight(2, '0')) : 0);
-}
-
-String displayCents(dynamic x) {
-  final n = int.tryParse(str(x));
-  return n == null ? '' : '${n ~/ 100},${(n % 100).toString().padLeft(2, '0')}';
-}
 
 class CatalogPage extends StatefulWidget {
   const CatalogPage({
@@ -142,7 +104,7 @@ class _CatalogPageState extends State<CatalogPage> {
       builder: (c) => AlertDialog(
         title: const Text('Gestão especializada'),
         content: const Text(
-          'Ativação, imagens, estoque, variantes e configurações avançadas continuam no web. Confira a organização antes de alterar o catálogo.',
+          'Ativação, publicação de imagens, estoque, variantes e configurações avançadas continuam no web. Confira a organização antes de alterar o catálogo.',
         ),
         actions: [
           TextButton(
@@ -164,17 +126,45 @@ class _CatalogPageState extends State<CatalogPage> {
     final b = state.brand?.id,
         rev = state.detail?['revision']?.toString(),
         id = existing?['id']?.toString();
-    final draft = await showDialog<JsonMap>(
-      context: context,
-      barrierDismissible: false,
-      builder: (c) => DraftEditor(
-        product: existing,
-        categories: objects(state.snapshot?['categories']),
+    DraftSubmission result() => DraftSubmission(
+      saved: state.receiptState == 'saved',
+      pending: state.pending != null,
+      message:
+          state.notice ?? 'Não foi possível confirmar. Atualize a organização.',
+    );
+    await Navigator.of(context).push<JsonMap>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (c) => DraftEditor(
+          product: existing,
+          categories: objects(state.snapshot?['categories']),
+          details: existing == null ? null : state.detail,
+          brandName: state.brand?.name ?? 'Organização',
+          onSubmit: (draft) async {
+            if (!mounted || b != state.brand?.id || !state.canWrite) {
+              return const DraftSubmission(
+                saved: false,
+                pending: false,
+                message: 'Organização não confirmada. Volte ao catálogo.',
+              );
+            }
+            await state.save(draft, id: id, revision: id == null ? null : rev);
+            return result();
+          },
+          onRecover: (retire) async {
+            if (!mounted || b != state.brand?.id) {
+              return const DraftSubmission(
+                saved: false,
+                pending: true,
+                message: 'Organização não confirmada.',
+              );
+            }
+            await state.recover(retire: retire);
+            return result();
+          },
+        ),
       ),
     );
-    if (mounted && draft != null && b == state.brand?.id) {
-      await state.save(draft, id: id, revision: id == null ? null : rev);
-    }
   }
 
   Future<void> retire() async {
@@ -394,7 +384,7 @@ class _CatalogPageState extends State<CatalogPage> {
                 FilledButton.icon(
                   onPressed: state.canWrite ? () => edit() : null,
                   icon: const Icon(Icons.add, size: 18),
-                  label: Text(split ? 'Novo rascunho' : 'Novo'),
+                  label: Text(split ? 'Novo produto' : 'Novo'),
                 ),
               if (state.snapshot?['mutation_enabled'] != true)
                 OutlinedButton(
@@ -933,7 +923,12 @@ class _CatalogPageState extends State<CatalogPage> {
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                _productIcon(p, 76),
+                objects(d['private_gallery']).isNotEmpty
+                    ? _privatePhoto(
+                        objects(d['private_gallery']).first,
+                        size: 76,
+                      )
+                    : _productIcon(p, 76),
                 const SizedBox(width: 14),
                 Expanded(
                   child: Column(
@@ -986,8 +981,77 @@ class _CatalogPageState extends State<CatalogPage> {
               ),
             ]),
             _section('Descrição', [
+              if (str(p['subtitle']).isNotEmpty)
+                Text(
+                  str(p['subtitle']),
+                  style: const TextStyle(fontWeight: FontWeight.w600),
+                ),
               Text(str(p['description'], 'Nenhuma descrição cadastrada.')),
+              if (p['features'] is List)
+                for (final f in (p['features'] as List).take(8))
+                  Padding(
+                    padding: const EdgeInsets.only(top: 5),
+                    child: Text('• ${str(f)}'),
+                  ),
             ]),
+            if (objects(d['private_gallery']).isNotEmpty)
+              _section('Imagens do rascunho', [
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final image in objects(d['private_gallery']))
+                      _privatePhoto(image),
+                  ],
+                ),
+                const Text(
+                  'Galeria privada · ainda não publicada na loja.',
+                  style: TextStyle(color: muted, fontSize: 11),
+                ),
+              ]),
+            if (object(d['presentation'])['native_volume'] is Map)
+              _section('Preço por quantidade', [
+                _kv(
+                  'A partir de',
+                  str(
+                    object(
+                      object(d['presentation'])['native_volume'],
+                    )['minimum'],
+                  ),
+                ),
+                _kv(
+                  'Por unidade',
+                  money(
+                    object(
+                      object(d['presentation'])['native_volume'],
+                    )['price_cents'],
+                  ),
+                ),
+              ]),
+            if (object(d['presentation'])['seo'] is Map &&
+                str(
+                  object(object(d['presentation'])['seo'])['meta_title'],
+                ).isNotEmpty)
+              _section('Apresentação para busca', [
+                Text(
+                  str(object(object(d['presentation'])['seo'])['meta_title']),
+                  style: const TextStyle(
+                    color: emerald,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  str(
+                    object(
+                      object(d['presentation'])['seo'],
+                    )['meta_description'],
+                  ),
+                ),
+                const Text(
+                  'Prévia privada · não indexado.',
+                  style: TextStyle(color: muted, fontSize: 11),
+                ),
+              ]),
             if (advanced['gallery'] is List &&
                 (advanced['gallery'] as List).isNotEmpty)
               _section('Galeria', [
@@ -1123,6 +1187,35 @@ class _CatalogPageState extends State<CatalogPage> {
     );
   }
 
+  Widget _privatePhoto(JsonMap image, {double size = 76}) {
+    try {
+      final value = str(image['base64']);
+      if (value.length > 620000 || value.isEmpty) throw const FormatException();
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(12),
+        child: Image.memory(
+          base64Decode(value),
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          errorBuilder: (_, _, _) => Container(
+            width: size,
+            height: size,
+            color: _pale,
+            child: const Icon(Icons.broken_image_outlined),
+          ),
+        ),
+      );
+    } catch (_) {
+      return Container(
+        width: size,
+        height: size,
+        color: _pale,
+        child: const Icon(Icons.broken_image_outlined),
+      );
+    }
+  }
+
   Widget _section(String title, List<Widget> children) => Container(
     margin: const EdgeInsets.only(bottom: 14),
     padding: const EdgeInsets.all(14),
@@ -1158,203 +1251,6 @@ class _CatalogPageState extends State<CatalogPage> {
           ),
         ),
       ],
-    ),
-  );
-}
-
-class DraftEditor extends StatefulWidget {
-  const DraftEditor({super.key, this.product, required this.categories});
-  final JsonMap? product;
-  final List<JsonMap> categories;
-  @override
-  State<DraftEditor> createState() => _DraftEditorState();
-}
-
-class _DraftEditorState extends State<DraftEditor> {
-  late final TextEditingController name, desc, price, promo, unit;
-  String? category, error;
-  final form = GlobalKey<FormState>();
-  @override
-  void initState() {
-    super.initState();
-    final p = widget.product ?? {};
-    name = TextEditingController(text: str(p['name']));
-    desc = TextEditingController(text: str(p['description']));
-    price = TextEditingController(text: displayCents(p['price_cents']));
-    promo = TextEditingController(text: displayCents(p['promo_cents']));
-    unit = TextEditingController(text: str(p['unit'], 'unidade'));
-    category = widget.categories.any((x) => x['id'] == p['category_id'])
-        ? str(p['category_id'])
-        : null;
-  }
-
-  @override
-  void dispose() {
-    for (final c in [name, desc, price, promo, unit]) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  void save() {
-    final p = cents(price.text),
-        pp = promo.text.trim().isEmpty ? null : cents(promo.text);
-    if (!form.currentState!.validate() ||
-        p == null ||
-        promo.text.trim().isNotEmpty && (pp == null || pp <= 0 || pp >= p)) {
-      setState(
-        () => error = 'Confira nome, preço e promoção inferior ao preço base.',
-      );
-      return;
-    }
-    Navigator.pop(context, {
-      'name': name.text.trim(),
-      'description': desc.text.trim(),
-      'category_id': category,
-      'price_cents': p,
-      'promo_cents': pp,
-      'unit': unit.text.trim(),
-    });
-  }
-
-  @override
-  Widget build(BuildContext context) => Dialog(
-    insetPadding: const EdgeInsets.all(16),
-    child: ConstrainedBox(
-      constraints: const BoxConstraints(maxWidth: 560),
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: Form(
-          key: form,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Row(
-                children: [
-                  Expanded(
-                    child: Text(
-                      widget.product == null
-                          ? 'Novo rascunho'
-                          : 'Editar rascunho',
-                      style: const TextStyle(
-                        fontSize: 23,
-                        fontWeight: FontWeight.bold,
-                      ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: 'Fechar',
-                    onPressed: () => Navigator.pop(context),
-                    icon: const Icon(Icons.close),
-                  ),
-                ],
-              ),
-              const Text(
-                'Produto físico · não será publicado',
-                style: TextStyle(color: muted),
-              ),
-              const SizedBox(height: 18),
-              TextFormField(
-                controller: name,
-                maxLength: 180,
-                decoration: const InputDecoration(
-                  labelText: 'Nome do produto',
-                  counterText: '',
-                ),
-                validator: (v) =>
-                    v == null || v.trim().isEmpty ? 'Informe o nome' : null,
-              ),
-              const SizedBox(height: 12),
-              DropdownButtonFormField<String?>(
-                initialValue: category,
-                isExpanded: true,
-                decoration: const InputDecoration(labelText: 'Categoria'),
-                items: [
-                  const DropdownMenuItem(
-                    value: null,
-                    child: Text('Sem categoria'),
-                  ),
-                  for (final e in widget.categories)
-                    DropdownMenuItem(
-                      value: str(e['id']),
-                      child: Text(
-                        str(e['name']),
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                ],
-                onChanged: (v) => setState(() => category = v),
-              ),
-              const SizedBox(height: 12),
-              Row(
-                children: [
-                  Expanded(
-                    child: TextFormField(
-                      controller: price,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: const InputDecoration(
-                        labelText: 'Preço (R\$)',
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 10),
-                  Expanded(
-                    child: TextFormField(
-                      controller: promo,
-                      keyboardType: const TextInputType.numberWithOptions(
-                        decimal: true,
-                      ),
-                      decoration: const InputDecoration(
-                        labelText: 'Promoção (R\$)',
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: unit,
-                maxLength: 40,
-                decoration: const InputDecoration(
-                  labelText: 'Unidade',
-                  counterText: '',
-                ),
-                validator: (v) =>
-                    v == null || v.trim().isEmpty ? 'Informe a unidade' : null,
-              ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: desc,
-                maxLength: 5000,
-                minLines: 3,
-                maxLines: 4,
-                decoration: const InputDecoration(
-                  labelText: 'Descrição',
-                  alignLabelWithHint: true,
-                  counterText: '',
-                ),
-              ),
-              if (error != null)
-                Padding(
-                  padding: const EdgeInsets.only(top: 10),
-                  child: Text(
-                    error!,
-                    style: const TextStyle(color: Colors.red),
-                  ),
-                ),
-              const SizedBox(height: 18),
-              FilledButton.icon(
-                onPressed: save,
-                icon: const Icon(Icons.save_outlined),
-                label: const Text('Salvar sem publicar'),
-              ),
-            ],
-          ),
-        ),
-      ),
     ),
   );
 }

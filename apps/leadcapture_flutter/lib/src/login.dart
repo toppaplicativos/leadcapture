@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'backend.dart';
 import 'design.dart';
 import 'landing.dart';
+import 'workspace/desktop_navigation.dart' show isNativeWorkspacePath;
 
 class LoginPage extends StatefulWidget {
   const LoginPage({
@@ -104,22 +105,7 @@ class _LoginPageState extends State<LoginPage> {
   }
 
   void _enter(Session session) => Navigator.of(context).pushNamedAndRemoveUntil(
-    [
-          '/leads',
-          '/busca',
-          '/mensagens',
-          '/whatsapp',
-          '/clientes',
-          '/dashboard',
-          '/pedidos',
-          '/produtos',
-          '/estoque',
-          '/loja',
-          '/pagamentos',
-          '/frete',
-          '/cupons',
-          '/tirar-pedido',
-        ].contains(widget.returnPath)
+    isNativeWorkspacePath(widget.returnPath)
         ? widget.returnPath
         : '/assistente',
     (route) => false,

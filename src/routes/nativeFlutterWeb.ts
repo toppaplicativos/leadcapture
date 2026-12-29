@@ -4,7 +4,7 @@ import path from "path";
 import {validSlug} from "../services/nativeStorefront";
 import {readStorePage,readBrandAsset,StorePageReader,PublicAssetReader,manifestFor,renderPwaIcon,renderStoreHtml,parseStorePath,canonicalStorePath} from "../services/nativePwa";
 
-const shellRoutes=new Set(["/","/inicio","/login","/planos","/assistente","/leads","/busca","/mensagens","/whatsapp","/clientes","/dashboard","/pedidos","/produtos","/estoque","/tirar-pedido","/loja","/pagamentos","/frete","/cupons","/index.html"]);
+const shellRoutes=new Set(["/","/inicio","/login","/planos","/assistente","/leads","/busca","/mensagens","/whatsapp","/clientes","/dashboard","/pedidos","/produtos","/estoque","/tirar-pedido","/loja","/pagamentos","/frete","/cupons","/notificacoes","/index.html"]);
 const files=new Set(["/main.dart.js","/flutter_bootstrap.js","/flutter.js","/manifest.json","/favicon.png","/version.json","/lc-shell-worker.js","/lc-install.js","/lc-entry.css"]);
 const validQuery=["ref","cupom","utm_source","utm_medium","utm_campaign","utm_content","utm_term"];
 function redirectQuery(req:Request,tracking:boolean){

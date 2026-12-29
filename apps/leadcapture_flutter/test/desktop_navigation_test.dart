@@ -86,6 +86,7 @@ void main() {
       expect(isNativeWorkspacePath('/whatsapp'), isTrue);
       expect(isNativeWorkspacePath('/dashboard'), isTrue);
       expect(isNativeWorkspacePath('/produtos'), isTrue);
+      expect(isNativeWorkspacePath('/notificacoes'), isTrue);
       expect(legacyPath('https://external.invalid/leads'), isNull);
     },
   );
@@ -162,10 +163,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Todas as ferramentas'), findsOneWidget);
       expect(find.text('Web'), findsWidgets);
-      await tester.ensureVisible(find.text('Notificações').last);
-      await tester.tap(find.text('Notificações').last);
+      await tester.ensureVisible(find.text('Automações').last);
+      await tester.tap(find.text('Automações').last);
       await tester.pumpAndSettle();
-      expect(find.text('Abrir Notificações?'), findsOneWidget);
+      expect(find.text('Abrir Automações?'), findsOneWidget);
       await tester.tap(find.text('Cancelar'));
       await tester.pumpAndSettle();
       expect(find.byType(CrmPage), findsOneWidget);

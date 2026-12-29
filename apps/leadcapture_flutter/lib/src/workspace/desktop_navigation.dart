@@ -259,6 +259,7 @@ const desktopPrimaryTools = [
     '/pedidos',
     module: 'catalog',
   ),
+  WorkspaceTool('Notificações', Icons.notifications_none, '/notificacoes'),
 ];
 
 bool desktopToolAllowed(WorkspaceAccess? access, WorkspaceTool tool) {
@@ -284,7 +285,8 @@ bool isNativeWorkspacePath(String path) =>
     path == '/loja' ||
     path == '/pagamentos' ||
     path == '/frete' ||
-    path == '/cupons';
+    path == '/cupons' ||
+    path == '/notificacoes';
 
 /// Direct navigation never sends an AI command, and an unmigrated route
 /// always opens the existing web app only after an explicit click.

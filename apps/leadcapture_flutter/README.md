@@ -157,3 +157,13 @@ O build JS é o primeiro alvo; WebAssembly ainda não está homologado devido à
 - Configuração, testes e limites em
   [docs/native-pwa-preview.md](../../docs/native-pwa-preview.md). Sem deploy,
   instalação real ou alterações no PWA/rotas de produção.
+
+### Rodada 22A — Central de notificações
+- Avisos in-app em /notificacoes com dono/marca/app/loja exatos, mais
+  eventos de pedidos nativos da organização; contadores, categoria, busca,
+  leitura, não lida, arquivo e restauração, e marcação em lote com cutoff.
+  Links permitidos para páginas Flutter, sem payloads privados ou URLs antigas.
+- O login usa a mesma allowlist de rotas do menu, inclusive retorno de link
+  direto após autenticação. Layout lista/detalhe e sino no Assistente.
+- [Escopo e homologação](../../docs/native-notifications.md). Ações SLA
+  e preferências/push são processos separados; sem disparos ou produção.

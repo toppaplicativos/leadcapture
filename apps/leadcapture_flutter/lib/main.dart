@@ -16,6 +16,7 @@ import 'src/catalog/api.dart';
 import 'src/inventory/api.dart';
 import 'src/storefront/api.dart';
 import 'src/store_settings/api.dart';
+import 'src/notifications/api.dart';
 import 'src/storefront/page.dart';
 import 'src/storefront/tracking.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -55,6 +56,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.inventory,
     this.storefront,
     this.storeSettings,
+    this.notifications,
     this.shoppingStore = const SecureShoppingStore(),
     this.desktopMenuStore = const SecureDesktopMenuStore(),
     this.initialTrackingUri,
@@ -73,6 +75,7 @@ class LeadCaptureApp extends StatelessWidget {
   final InventoryBackend? inventory;
   final StorefrontBackend? storefront;
   final StoreSettingsBackend? storeSettings;
+  final NotificationsBackend? notifications;
   final ShoppingStore shoppingStore;
   final DesktopMenuStore desktopMenuStore;
   final Uri? initialTrackingUri;
@@ -194,29 +197,26 @@ class LeadCaptureApp extends StatelessWidget {
           showPlans: true,
           onLogin: () => Navigator.pushNamed(c, '/login'),
         ),
-        '/login': (c) => LoginPage(
-          backend: backend,
-          store: store,
-          returnPath:
-              [
-                '/leads',
-                '/busca',
-                '/mensagens',
-                '/whatsapp',
-                '/clientes',
-                '/dashboard',
-                '/pedidos',
-                '/produtos',
-                '/estoque',
-                '/tirar-pedido',
-                '/loja',
-                '/pagamentos',
-                '/frete',
-                '/cupons',
-              ].contains(ModalRoute.of(c)?.settings.arguments)
-              ? ModalRoute.of(c)!.settings.arguments as String
-              : '/assistente',
-        ),
+        '/login': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return LoginPage(
+            backend: backend,
+            store: store,
+            returnPath: args is String && isNativeWorkspacePath(args)
+                ? args
+                : '/assistente',
+          );
+        },
+        '/notificacoes': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            notifications: notifications ?? HttpNotificationsBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
         '/leads': (c) {
           final args = ModalRoute.of(c)?.settings.arguments;
           return WorkspaceEntry(

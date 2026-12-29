@@ -158,6 +158,7 @@ import leadCategoriesRoutes from "./routes/leadCategories";
 import flowBuilderRoutes from "./routes/flowBuilder";
 import { FlowExecutorService } from "./services/flowExecutor";
 import notificationsRoutes from "./routes/notifications";
+import nativeNotificationsRoutes from "./routes/nativeNotifications";
 import actionsRoutes from "./routes/actions";
 import videoStudioRoutes from "./routes/videoStudio";
 import supportRoutes from "./routes/support";
@@ -886,6 +887,7 @@ app.use("/api/lead-categories", leadCategoriesRoutes);
 // guard e preserve acesso para contratos Pro anteriores ao flag flow_builder.
 app.use("/api/flows", authMiddleware, requireModuleAndPlan("automations"), flowBuilderRoutes);
 app.use("/api/notifications", notificationsRoutes);
+app.use("/api/notifications-native", nativeNotificationsRoutes);
 app.use("/api/actions", actionsRoutes);
 app.use("/api/support", supportRoutes);
 app.use("/api/integrations", authMiddleware, integrationsRoutes);

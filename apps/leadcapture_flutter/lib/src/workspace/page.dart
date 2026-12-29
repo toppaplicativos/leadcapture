@@ -21,6 +21,8 @@ import '../inventory/api.dart';
 import '../inventory/page.dart';
 import '../store_settings/api.dart';
 import '../store_settings/page.dart';
+import '../notifications/api.dart';
+import '../notifications/page.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -46,6 +48,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.catalog,
     this.inventory,
     this.storeSettings,
+    this.notifications,
     this.storeSettingsTab = 0,
     this.openPos = false,
     this.analysisLaunch,
@@ -65,6 +68,7 @@ class WorkspaceEntry extends StatefulWidget {
   final CatalogBackend? catalog;
   final InventoryBackend? inventory;
   final StoreSettingsBackend? storeSettings;
+  final NotificationsBackend? notifications;
   final int storeSettingsTab;
   final bool openPos;
   final DashboardAnalysisLaunch? analysisLaunch;
@@ -129,7 +133,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.storeSettings != null
+    arguments: widget.notifications != null
+        ? '/notificacoes'
+        : widget.storeSettings != null
         ? (widget.storeSettingsTab == 2
               ? '/pagamentos'
               : widget.storeSettingsTab == 3
@@ -175,6 +181,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.notifications != null) {
+        return NotificationsPage(
+          session: _session!,
+          workspace: widget.backend,
+          backend: widget.notifications!,
+          onLogout: _logout,
+        );
+      }
       if (widget.storeSettings != null) {
         return StoreSettingsPage(
           session: _session!,
@@ -424,22 +438,8 @@ class _WorkspacePageState extends State<WorkspacePage> {
         state.access?.allows(allowed.first.module) == false) {
       return;
     }
-    if ([
-          '/leads',
-          '/busca',
-          '/mensagens',
-          '/whatsapp',
-          '/clientes',
-          '/dashboard',
-          '/pedidos',
-          '/produtos',
-          '/estoque',
-          '/tirar-pedido',
-          '/loja',
-          '/pagamentos',
-          '/frete',
-          '/cupons',
-        ].contains(safe) &&
+    if (safe != '/assistente' &&
+        isNativeWorkspacePath(safe) &&
         state.access?.brandActive == true &&
         state.access?.maintenance == false &&
         !state.busy &&
@@ -807,6 +807,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
                         const DesktopMenuSwitch(),
                         const SizedBox(width: 12),
                       ],
+                      IconButton(
+                        tooltip: 'Notificações',
+                        onPressed: state.ready && !state.sending
+                            ? () => _path('/notificacoes')
+                            : null,
+                        icon: const Icon(Icons.notifications_none),
+                      ),
                       if (desktop)
                         TextButton.icon(
                           onPressed: _account,

@@ -23,6 +23,8 @@ import '../store_settings/api.dart';
 import '../store_settings/page.dart';
 import '../notifications/api.dart';
 import '../campaigns/api.dart';
+import '../automations/api.dart';
+import '../automations/page.dart';
 import '../campaigns/page.dart';
 import '../notifications/page.dart';
 import '../notifications/bell.dart';
@@ -53,6 +55,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.storeSettings,
     this.notifications,
     this.campaigns,
+    this.automations,
     this.notificationSummary,
     this.storeSettingsTab = 0,
     this.openPos = false,
@@ -75,6 +78,7 @@ class WorkspaceEntry extends StatefulWidget {
   final StoreSettingsBackend? storeSettings;
   final NotificationsBackend? notifications;
   final CampaignBackend? campaigns;
+  final AutomationBackend? automations;
   final NotificationSummaryBackend? notificationSummary;
   final int storeSettingsTab;
   final bool openPos;
@@ -140,7 +144,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.campaigns != null
+    arguments: widget.automations != null
+        ? "/automacoes"
+        : widget.campaigns != null
         ? "/campanhas"
         : widget.notifications != null
         ? '/notificacoes'
@@ -190,6 +196,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.automations != null) {
+        return AutomationsPage(
+          session: _session!,
+          workspace: widget.backend,
+          api: widget.automations!,
+          onLogout: _logout,
+        );
+      }
       if (widget.campaigns != null) {
         return CampaignsPage(
           session: _session!,

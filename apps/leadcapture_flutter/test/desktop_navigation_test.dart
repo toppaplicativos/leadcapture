@@ -163,10 +163,17 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Todas as ferramentas'), findsOneWidget);
       expect(find.text('Web'), findsWidgets);
-      await tester.ensureVisible(find.text('Automações').last);
-      await tester.tap(find.text('Automações').last);
+      if (find.text('Galeria').evaluate().isEmpty) {
+        await tester.scrollUntilVisible(
+          find.text('Galeria'),
+          260,
+          scrollable: find.byType(Scrollable).last,
+        );
+      }
+      await tester.ensureVisible(find.text('Galeria').last);
+      await tester.tap(find.text('Galeria').last);
       await tester.pumpAndSettle();
-      expect(find.text('Abrir Automações?'), findsOneWidget);
+      expect(find.text('Abrir Galeria?'), findsOneWidget);
       await tester.tap(find.text('Cancelar'));
       await tester.pumpAndSettle();
       expect(find.byType(CrmPage), findsOneWidget);

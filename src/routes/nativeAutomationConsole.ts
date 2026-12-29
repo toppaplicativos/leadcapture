@@ -23,4 +23,5 @@ function endpoint(fn:(req:BrandRequest,s:AutomationScope)=>Promise<any>){
 router.post("/list",endpoint((req,s)=>store.list(s,req.body)));
 router.post("/detail",endpoint((req,s)=>store.detail(s,req.body)));
 router.post("/simulate",endpoint((req,s)=>store.simulate(s,req.body)));
+router.post("/simulate-matrix",endpoint((req,s)=>store.simulate(s,req.body,true)));
 export default router;

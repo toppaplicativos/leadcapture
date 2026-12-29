@@ -16,6 +16,7 @@ class AutomationController extends ChangeNotifier {
   List<AutomationCatalog> catalog = [];
   AutomationDetail? detail;
   AutomationSimulation? simulation;
+  AutomationMatrix? matrix;
   bool initializing = true,
       loading = false,
       opening = false,
@@ -45,6 +46,7 @@ class AutomationController extends ChangeNotifier {
       catalog = [];
       detail = null;
       simulation = null;
+      matrix = null;
       snapshot = null;
     }
     return e is ApiFailure
@@ -67,6 +69,7 @@ class AutomationController extends ChangeNotifier {
     catalog = [];
     detail = null;
     simulation = null;
+    matrix = null;
     error = null;
     simulationError = null;
     stale = false;
@@ -104,6 +107,7 @@ class AutomationController extends ChangeNotifier {
     if (!ready || loading) return;
     final e = _epoch, b = brand!.id;
     loading = true;
+    clearSimulation();
     error = null;
     changed();
     try {
@@ -166,27 +170,45 @@ class AutomationController extends ChangeNotifier {
   void clearSimulation() {
     _simEpoch++;
     simulation = null;
+    matrix = null;
     simulating = false;
     simulationError = null;
     changed();
   }
 
-  Future<void> simulate(String event, String messageText, JsonMap stats) async {
-    if (!ready || simulating || stale) return;
+  Future<void> simulate(
+    String event,
+    String messageText,
+    JsonMap stats, {
+    bool comparison = false,
+  }) async {
+    if (!ready || simulating || stale || loading) return;
     final e = _epoch, k = ++_simEpoch;
     simulating = true;
     simulation = null;
+    matrix = null;
     simulationError = null;
     changed();
     try {
-      final result = await api.simulate(
-        session,
-        brand!.id,
-        event,
-        messageText,
-        stats,
-      );
-      if (_valid(e) && k == _simEpoch) simulation = result;
+      if (comparison) {
+        final result = await api.compare(
+          session,
+          brand!.id,
+          event,
+          messageText,
+          stats,
+        );
+        if (_valid(e) && k == _simEpoch) matrix = result;
+      } else {
+        final result = await api.simulate(
+          session,
+          brand!.id,
+          event,
+          messageText,
+          stats,
+        );
+        if (_valid(e) && k == _simEpoch) simulation = result;
+      }
     } catch (x) {
       if (_valid(e) && k == _simEpoch) simulationError = message(x);
     } finally {

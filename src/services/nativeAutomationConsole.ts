@@ -94,7 +94,7 @@ export class NativeAutomationConsole{
    return {source:"catalog",catalog:catalog(c[0]),runs_available:!!t.catalog_runs&&!!c[0].state_id,runs:runs.slice(0,50).map(runView),runs_more:runs.length>50};
   });
  }
- async simulate(s:AutomationScope,raw:any){
+ async simulate(s:AutomationScope,raw:any,comparison=false){
   fields(raw,["event","message","synthetic","stats"]);
   if(raw.synthetic!==true||!id(raw.event)||typeof raw.message!=="string"||!raw.message.trim()||raw.message.length>400)fail("simulation_input_required");
   fields(raw.stats,["count_window","count_hour","count_day","seconds_since_success"]);
@@ -108,15 +108,26 @@ export class NativeAutomationConsole{
    if(rows.length>100)fail("simulation_limit",409);
    const mods=rows.map(matchDef);
    const candidates=sortDefinitionsForMatch(mods.filter((x,i)=>x.ativa===true&&["live","erro"].includes(rows[i].status)));
+   const evaluate=(scenarioStats:typeof stats)=>{
    const winners=selectWinnersBySurface(candidates,raw.message);
-   const results=sortDefinitionsForMatch(mods).map(m=>{
+   return sortDefinitionsForMatch(mods).map(m=>{
     const r=rows.find(x=>x.id===m.id),eligible=candidates.some(x=>x.id===m.id),matched=keywordMatches(raw.message,m.trigger?.palavrasChave??[]);
     const winner=winners.some(x=>x.id===m.id);
-    const limit=winner?evaluateLimits(m,stats,n):null;
+    const limit=winner?evaluateLimits(m,scenarioStats,n):null;
     const outcome=!eligible?"inactive":!matched?"keyword_mismatch":!winner?"surface_conflict":limit&&!limit.allow?limit.reason:"would_pass_definition_gate";
     return {id:m.id,title:clip(r.nome,200),surface:primarySurface(m),keyword_match:matched,selected:winner,outcome};
    });
-   return {mode:"synthetic_definition_gate",platform:"instagram",event:raw.event,host_timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,scenario_at:n.toISOString(),results,execution_enabled:false,actual_dispatch_unverified:true};
+   };
+   const base={platform:"instagram",event:raw.event,host_timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,scenario_at:n.toISOString(),execution_enabled:false,actual_dispatch_unverified:true};
+   if(!comparison)return {...base,mode:"synthetic_definition_gate",results:evaluate(stats)};
+   // All scenarios use the exact same read-only snapshot, event, message and instant.
+   const scenarios=[
+    {key:"custom",stats},
+    {key:"first_contact",stats:{successCountInMaxWindow:0,successCountLastHour:0,successCountLastDay:0,lastSuccessAt:null}},
+    {key:"repeat_recent",stats:{successCountInMaxWindow:1,successCountLastHour:1,successCountLastDay:1,lastSuccessAt:new Date(n.getTime()-60000)}},
+    {key:"saturation",stats:{successCountInMaxWindow:10000,successCountLastHour:10000,successCountLastDay:10000,lastSuccessAt:null}},
+   ];
+   return {...base,mode:"synthetic_definition_matrix",scenarios:scenarios.map(x=>({key:x.key,results:evaluate(x.stats)}))};
   });
  }
 }

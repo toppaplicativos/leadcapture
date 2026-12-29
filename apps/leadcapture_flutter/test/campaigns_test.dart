@@ -187,6 +187,42 @@ void main() {
       );
     },
   );
+  test('strategy dates, caps, and funnel ratios fail closed', () {
+    final data = {
+      'segment': 'opted_in_customers',
+      'date': '2027-01-05',
+      'time': '09:30',
+      'timezone': 'America/Fortaleza',
+      'audience_cap': 240,
+      'daily_cap': 80,
+    };
+    final strategy = CampaignStrategy.from(data);
+    expect(strategy.minimumDays, 3);
+    for (final invalid in [
+      {'date': '2027-02-30'},
+      {'time': '25:00'},
+      {'daily_cap': 241},
+      {'segment': 'all_contacts'},
+      {'timezone': 'UTC'},
+    ]) {
+      expect(
+        () => CampaignStrategy.from({...data, ...invalid}),
+        throwsA(isA<ApiFailure>()),
+      );
+    }
+    final p = CampaignPlan.empty().copy(strategy: strategy);
+    expect(p.body('x')['strategy'], data);
+    final record = CampaignRecord(historyRow());
+    expect(record.rate('read_count', 'delivered_count'), isNull);
+    expect(record.rate('delivered_count', 'sent_count'), 1);
+    expect(
+      CampaignRecord({
+        ...historyRow(),
+        'counters': {...object(historyRow()['counters']), 'sent_count': 0},
+      }).rate('delivered_count', 'sent_count'),
+      isNull,
+    );
+  });
   for (final size in [
     const Size(390, 844),
     const Size(820, 1180),
@@ -226,13 +262,41 @@ void main() {
         await t.ensureVisible(field('Objetivo'));
         await t.enterText(field('Objetivo'), 'Apresentar novidades');
         await t.pumpAndSettle();
+        final editorScroll = find
+            .descendant(
+              of: find.byKey(const PageStorageKey('campaign-editor')),
+              matching: find.byType(Scrollable),
+            )
+            .first;
+        final configure = find.text('Definir alcance');
+        if (configure.evaluate().isEmpty) {
+          await t.scrollUntilVisible(configure, 220, scrollable: editorScroll);
+        }
+        await tap(t, 'Definir alcance');
+        expect(find.text('Público, agenda e limites'), findsOneWidget);
+        final cap = field('Teto total de pessoas'),
+            daily = field('Teto diário de pessoas');
+        await t.ensureVisible(cap);
+        await t.enterText(cap, '240');
+        await t.pumpAndSettle();
+        await t.ensureVisible(daily);
+        await t.enterText(daily, '241');
+        await t.pumpAndSettle();
+        expect(
+          t
+              .widget<FilledButton>(
+                find.widgetWithText(FilledButton, 'Aplicar planejamento'),
+              )
+              .onPressed,
+          isNull,
+        );
+        await t.enterText(daily, '80');
+        await t.pumpAndSettle();
+        await tap(t, 'Aplicar planejamento');
+        expect(find.textContaining('240 pessoas no total'), findsOneWidget);
         final content = field('Conteúdo da mensagem');
         if (content.evaluate().isEmpty) {
-          await t.scrollUntilVisible(
-            content,
-            240,
-            scrollable: find.byType(Scrollable).last,
-          );
+          await t.scrollUntilVisible(content, 240, scrollable: editorScroll);
         }
         await t.ensureVisible(content);
         await t.enterText(content, 'Olá {{nome}}!');
@@ -245,6 +309,8 @@ void main() {
         expect(api.writes, 1);
         expect(api.records.length, 1);
         expect(api.last!['title'], 'Coleção QA');
+        expect(object(api.last!['strategy'])['audience_cap'], 240);
+        expect(object(api.last!['strategy'])['daily_cap'], 80);
         expect(t.takeException(), isNull);
       },
     );

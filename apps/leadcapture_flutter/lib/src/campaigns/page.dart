@@ -593,6 +593,69 @@ class _CampaignsPageState extends State<CampaignsPage> {
       ),
       const SizedBox(height: 15),
       title(
+        'Indicadores de resposta',
+        'Razões dos contadores registrados, não atribuição de vendas.',
+      ),
+      const SizedBox(height: 10),
+      LayoutBuilder(
+        builder: (context, box) {
+          final ratios = [
+            ('Entrega / envio', 'delivered_count', 'sent_count'),
+            ('Leitura / entrega', 'read_count', 'delivered_count'),
+            ('Resposta / entrega', 'replied_count', 'delivered_count'),
+            ('Descadastro / envio', 'opted_out_count', 'sent_count'),
+          ];
+          return Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final r in ratios)
+                SizedBox(
+                  width: (box.maxWidth - 10) / 2,
+                  child: panel(
+                    Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          r.$1,
+                          style: const TextStyle(color: muted, fontSize: 12),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          d.record.rate(r.$2, r.$3) == null
+                              ? '—'
+                              : '${(d.record.rate(r.$2, r.$3)! * 100).toStringAsFixed(1).replaceAll('.', ',')}%',
+                          style: const TextStyle(
+                            fontSize: 22,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        if (d.record.rate(r.$2, r.$3) != null) ...[
+                          const SizedBox(height: 8),
+                          LinearProgressIndicator(
+                            value: d.record.rate(r.$2, r.$3),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            '${d.record.counters[r.$2]} de ${d.record.counters[r.$3]}',
+                            style: const TextStyle(fontSize: 11, color: muted),
+                          ),
+                        ] else
+                          const Text(
+                            'Base ausente ou inconsistente',
+                            style: TextStyle(fontSize: 11, color: muted),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          );
+        },
+      ),
+      const SizedBox(height: 15),
+      title(
         'Composição registrada',
         d.record.usesAI
             ? 'IA registrada no legado • somente consulta'
@@ -917,6 +980,238 @@ class _CampaignsPageState extends State<CampaignsPage> {
       ],
     ],
   );
+  Future<void> configureStrategy(CampaignPlan p) async {
+    final current = p.strategy;
+    final tomorrow = DateTime.now()
+        .add(const Duration(days: 1))
+        .toIso8601String()
+        .substring(0, 10);
+    var segment = current?.segment ?? 'opted_in_customers';
+    var zone = current?.timezone ?? 'America/Fortaleza';
+    var date = current?.date ?? tomorrow;
+    var time = current?.time ?? '09:00';
+    var cap = '${current?.audienceCap ?? 100}';
+    var daily = '${current?.dailyCap ?? 25}';
+    final result = await showDialog<CampaignStrategy>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setModal) {
+          final candidate = CampaignStrategy(
+            segment: segment,
+            date: date,
+            time: time,
+            timezone: zone,
+            audienceCap: int.tryParse(cap) ?? 0,
+            dailyCap: int.tryParse(daily) ?? 0,
+          );
+          return AlertDialog(
+            title: const Text('Público, agenda e limites'),
+            content: SizedBox(
+              width: 440,
+              child: SingleChildScrollView(
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Defina a intenção da campanha. Nenhum contato será selecionado e nada será agendado.',
+                    ),
+                    const SizedBox(height: 16),
+                    DropdownButtonFormField<String>(
+                      initialValue: segment,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Segmento pretendido',
+                      ),
+                      items: [
+                        for (final e in campaignSegments.entries)
+                          DropdownMenuItem(
+                            value: e.key,
+                            child: Text(
+                              e.value,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setModal(() => segment = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    DropdownButtonFormField<String>(
+                      initialValue: zone,
+                      isExpanded: true,
+                      decoration: const InputDecoration(
+                        labelText: 'Fuso horário',
+                      ),
+                      items: [
+                        for (final e in campaignZones.entries)
+                          DropdownMenuItem(value: e.key, child: Text(e.value)),
+                      ],
+                      onChanged: (v) {
+                        if (v != null) setModal(() => zone = v);
+                      },
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      initialValue: date,
+                      maxLength: 10,
+                      decoration: const InputDecoration(
+                        labelText: 'Data pretendida (AAAA-MM-DD)',
+                        counterText: '',
+                      ),
+                      onChanged: (v) => setModal(() => date = v.trim()),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      initialValue: time,
+                      maxLength: 5,
+                      decoration: const InputDecoration(
+                        labelText: 'Horário local (HH:mm)',
+                        counterText: '',
+                      ),
+                      onChanged: (v) => setModal(() => time = v.trim()),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      initialValue: cap,
+                      keyboardType: TextInputType.number,
+                      maxLength: 5,
+                      decoration: const InputDecoration(
+                        labelText: 'Teto total de pessoas',
+                        counterText: '',
+                        helperText: '1 a 10.000; não seleciona pessoas.',
+                      ),
+                      onChanged: (v) => setModal(() => cap = v),
+                    ),
+                    const SizedBox(height: 12),
+                    TextFormField(
+                      initialValue: daily,
+                      keyboardType: TextInputType.number,
+                      maxLength: 5,
+                      decoration: const InputDecoration(
+                        labelText: 'Teto diário de pessoas',
+                        counterText: '',
+                      ),
+                      onChanged: (v) => setModal(() => daily = v),
+                    ),
+                    const SizedBox(height: 16),
+                    notice(
+                      candidate.valid
+                          ? 'No mínimo ${candidate.minimumDays} dia(s) para alcançar o teto, antes de restrições de canal e consentimento.'
+                          : 'Preencha data e horário válidos e um teto diário entre 1 e o total.',
+                      icon: Icons.calendar_today_outlined,
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(ctx),
+                child: const Text('Cancelar'),
+              ),
+              FilledButton(
+                onPressed: candidate.valid
+                    ? () => Navigator.pop(ctx, candidate)
+                    : null,
+                child: const Text('Aplicar planejamento'),
+              ),
+            ],
+          );
+        },
+      ),
+    );
+    if (mounted &&
+        result != null &&
+        c.draft?.id == p.id &&
+        c.draft?.version == p.version &&
+        c.editable) {
+      c.edit(c.draft!.copy(strategy: result));
+    }
+  }
+
+  Widget strategyCard(CampaignPlan p, bool enabled) {
+    final s = p.strategy;
+    return panel(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.event_available_outlined, color: emerald),
+              const SizedBox(width: 8),
+              Expanded(
+                child: title('Plano de alcance', 'Público, agenda e ritmo'),
+              ),
+              IconButton(
+                tooltip: 'Configurar plano de alcance',
+                onPressed: enabled ? () => configureStrategy(p) : null,
+                icon: const Icon(Icons.tune),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (s == null) ...[
+            const Text(
+              'Sem plano de alcance. Defina o segmento, a data e os tetos antes de revisar a sequência.',
+            ),
+            const SizedBox(height: 10),
+            OutlinedButton.icon(
+              onPressed: enabled ? () => configureStrategy(p) : null,
+              icon: const Icon(Icons.add),
+              label: const Text('Definir alcance'),
+            ),
+          ] else ...[
+            _pill(campaignSegments[s.segment]!, _mint),
+            const SizedBox(height: 10),
+            Text(
+              '${s.date.split('-').reversed.join('/')} às ${s.time} • ${campaignZones[s.timezone]}',
+              style: const TextStyle(fontWeight: FontWeight.w700),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              '${s.audienceCap} pessoas no total • ${s.dailyCap}/dia • mínimo de ${s.minimumDays} dia(s)',
+            ),
+            const SizedBox(height: 10),
+            Text(
+              'Teto teórico: ${p.personTouchBlocks * s.audienceCap} etapas por pessoa somadas • ${p.socialBlocks} etapas Instagram não-Direct (sem estimativa de alcance).',
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+          ],
+          const SizedBox(height: 10),
+          const Divider(),
+          const Text(
+            'Obrigatório antes de enviar',
+            style: TextStyle(fontWeight: FontWeight.w800),
+          ),
+          const SizedBox(height: 6),
+          for (final msg in [
+            'Consentimento individual e descadastro',
+            'Conta e limite de cada canal',
+            'Revisão humana e autorização de envio',
+          ])
+            Padding(
+              padding: const EdgeInsets.only(bottom: 6),
+              child: Row(
+                children: [
+                  const Icon(Icons.lock_outline, size: 16, color: _amber),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(msg, style: const TextStyle(fontSize: 12)),
+                  ),
+                ],
+              ),
+            ),
+          const Text(
+            'Pendências reais não verificadas. Planejamento não é agendamento.',
+            style: TextStyle(fontSize: 11, color: muted),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget composer(CampaignPlan p, bool compact) {
     final enabled = c.editable && !p.archived;
     return Column(
@@ -1001,6 +1296,8 @@ class _CampaignsPageState extends State<CampaignsPage> {
                       ],
                     ),
                   ),
+                  const SizedBox(height: 12),
+                  strategyCard(p, enabled),
                   const SizedBox(height: 20),
                   Row(
                     children: [

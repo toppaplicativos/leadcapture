@@ -135,6 +135,38 @@ class AutoApi implements AutomationBackend {
       ],
     });
   }
+
+  @override
+  Future<AutomationMatrix> compare(
+    Session s,
+    String b,
+    String event,
+    String message,
+    JsonMap stats,
+  ) async {
+    final custom = await simulate(s, b, event, message, stats);
+    final clean = await simulate(s, b, event, message, {
+      'seconds_since_success': null,
+    });
+    final repeat = await simulate(s, b, event, message, {
+      'seconds_since_success': 60,
+    });
+    return AutomationMatrix({
+      'mode': 'synthetic_definition_matrix',
+      'platform': 'instagram',
+      'event': event,
+      'host_timezone': 'UTC',
+      'scenario_at': '2026-12-29T12:00:00Z',
+      'execution_enabled': false,
+      'actual_dispatch_unverified': true,
+      'scenarios': [
+        {'key': 'custom', 'results': custom.results},
+        {'key': 'first_contact', 'results': clean.results},
+        {'key': 'repeat_recent', 'results': repeat.results},
+        {'key': 'saturation', 'results': repeat.results},
+      ],
+    });
+  }
 }
 
 Future<void> tap(WidgetTester t, String label) async {
@@ -206,6 +238,19 @@ void main() {
       );
     },
   );
+  test('matrix compares outcomes and clears on context changes', () async {
+    final c = AutomationController(session, FakeWorkspace(), AutoApi());
+    await c.initialize();
+    await c.simulate('comentario', 'promoção', {
+      'seconds_since_success': null,
+    }, comparison: true);
+    expect(c.matrix!.passes('first_contact'), 1);
+    expect(c.matrix!.passes('repeat_recent'), 0);
+    expect(c.simulation, isNull);
+    await c.initialize(const BrandChoice('brand-b', 'Outra'));
+    expect(c.matrix, isNull);
+    c.dispose();
+  });
   for (final size in [
     const Size(390, 844),
     const Size(820, 1180),
@@ -269,6 +314,25 @@ void main() {
       expect(api.simCalls, 1);
       expect(api.lastStats!['seconds_since_success'], 60);
       expect(find.text('Intervalo mínimo não atingido'), findsOneWidget);
+      if (size.width < 720) {
+        Navigator.of(
+          t.element(find.text('Intervalo mínimo não atingido')),
+        ).pop();
+        await t.pumpAndSettle();
+      }
+      final comparison = find.text('Comparar 4 cenários');
+      if (comparison.evaluate().isEmpty) {
+        await t.scrollUntilVisible(
+          comparison,
+          200,
+          scrollable: find.byType(Scrollable).first,
+        );
+      }
+      await tap(t, 'Comparar 4 cenários');
+      if (size.width < 720) await tap(t, 'Ver comparação de cenários');
+      expect(find.text('Comparação de cenários'), findsOneWidget);
+      expect(find.textContaining('Primeiro contato'), findsWidgets);
+      expect(find.textContaining('Repetição em 1 min'), findsWidgets);
       expect(t.takeException(), isNull);
     });
   }

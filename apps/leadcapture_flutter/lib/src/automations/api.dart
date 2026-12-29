@@ -224,6 +224,63 @@ class AutomationSimulation {
   final List<JsonMap> results;
 }
 
+const automationCases = {
+  'custom': 'Seu cenário',
+  'first_contact': 'Primeiro contato',
+  'repeat_recent': 'Repetição em 1 min',
+  'saturation': 'Contadores em 10 mil',
+};
+
+class AutomationMatrix {
+  AutomationMatrix(JsonMap j)
+    : event = str(j['event']),
+      timezone = _text(j['host_timezone'], 120),
+      at = str(j['scenario_at']) {
+    if (j['mode'] != 'synthetic_definition_matrix' ||
+        j['execution_enabled'] != false ||
+        j['actual_dispatch_unverified'] != true ||
+        j['platform'] != 'instagram' ||
+        !_id(event) ||
+        DateTime.tryParse(at) == null) {
+      throw _bad;
+    }
+    final rows = _rows(j['scenarios'], 4);
+    if (rows.length != 4 ||
+        rows.map((r) => r['key']).join(',') != automationCases.keys.join(',')) {
+      throw _bad;
+    }
+    for (final row in rows) {
+      final result = AutomationSimulation({
+        ...j,
+        'mode': 'synthetic_definition_gate',
+        'results': row['results'],
+      });
+      cases[row['key'] as String] = result;
+    }
+    final base = cases['custom']!.results;
+    if (base.map((r) => r['id']).toSet().length != base.length) throw _bad;
+    for (final c in cases.values) {
+      if (c.results.length != base.length) throw _bad;
+      for (var i = 0; i < base.length; i++) {
+        for (final k in [
+          'id',
+          'title',
+          'surface',
+          'keyword_match',
+          'selected',
+        ]) {
+          if (c.results[i][k] != base[i][k]) throw _bad;
+        }
+      }
+    }
+  }
+  final String event, timezone, at;
+  final Map<String, AutomationSimulation> cases = {};
+  int passes(String key) => cases[key]!.results
+      .where((x) => x['outcome'] == 'would_pass_definition_gate')
+      .length;
+}
+
 abstract interface class AutomationBackend {
   Future<AutomationSnapshot> list(Session s, String brand, int offset);
   Future<AutomationDetail> detail(
@@ -233,6 +290,13 @@ abstract interface class AutomationBackend {
     String id,
   );
   Future<AutomationSimulation> simulate(
+    Session s,
+    String brand,
+    String event,
+    String message,
+    JsonMap stats,
+  );
+  Future<AutomationMatrix> compare(
     Session s,
     String brand,
     String event,
@@ -332,6 +396,26 @@ class HttpAutomationBackend implements AutomationBackend {
   ) async {
     final r = AutomationSimulation(
       await request(s, b, 'simulate', {
+        'event': event,
+        'message': message,
+        'synthetic': true,
+        'stats': stats,
+      }),
+    );
+    if (r.event != event) throw _bad;
+    return r;
+  }
+
+  @override
+  Future<AutomationMatrix> compare(
+    Session s,
+    String b,
+    String event,
+    String message,
+    JsonMap stats,
+  ) async {
+    final r = AutomationMatrix(
+      await request(s, b, 'simulate-matrix', {
         'event': event,
         'message': message,
         'synthetic': true,

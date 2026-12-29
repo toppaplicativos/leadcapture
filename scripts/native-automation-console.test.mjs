@@ -49,6 +49,18 @@ if(process.env.RADAR_PGLITE_MODULE){
   await assert.rejects(svc.simulate(a,{...scenario,synthetic:false}),e=>e.code==='simulation_input_required');
   await assert.rejects(svc.simulate(a,{...scenario,stats:{...scenario.stats,count_hour:2,count_day:1}}),e=>e.code==='inconsistent_simulation_stats');
  });
+ test('four hypothetical scenarios use one snapshot, highlight conflict and cooldown without writes',async()=>{
+  const start=sqlCalls.length,x=await svc.simulate(a,scenario,true);
+  assert.equal(x.mode,'synthetic_definition_matrix');assert.equal(x.execution_enabled,false);assert.equal(x.actual_dispatch_unverified,true);
+  assert.deepEqual(Array.from(x.scenarios,c=>c.key),['custom','first_contact','repeat_recent','saturation']);
+  const by=(k,id)=>x.scenarios.find(c=>c.key===k).results.find(r=>r.id===id).outcome;
+  assert.equal(by('first_contact','d1'),'would_pass_definition_gate');
+  assert.equal(by('repeat_recent','d1'),'cooldown');assert.equal(by('saturation','d1'),'max_por_usuario');
+  assert.equal(by('repeat_recent','d2'),'surface_conflict');assert.equal(by('saturation','d3'),'would_pass_definition_gate');
+  assert.equal(sqlCalls.slice(start).filter(s=>s.includes("trigger_json->>'tipo'")).length,1);
+  assert.ok(sqlCalls.slice(start).every(sql=>/^(SELECT|BEGIN|COMMIT|ROLLBACK)/i.test(sql)));
+  assert.ok(!JSON.stringify(x).includes('SECRET'));
+ });
  test('HTTP rejects missing auth, scope, affiliate and plan; no execute route',async()=>{
   const express=require('express');const routes=load('../src/routes/nativeAutomationConsole.ts',{express,
    '../middleware/auth':{authMiddleware:(req,res,next)=>{if(!req.headers.authorization)return res.status(401).end();req.user={userId:'owner',role:'org'};next();}},
@@ -60,7 +72,7 @@ if(process.env.RADAR_PGLITE_MODULE){
   const post=(path,headers,body)=>fetch('http://127.0.0.1:'+server.address().port+'/api/automations-native'+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});
   const auth={Authorization:'Bearer fixture','x-brand-id':'a'};
   try{assert.equal((await post('/list',{},{})).status,401);assert.equal((await post('/list',{Authorization:'Bearer fixture'},{})).status,403);assert.equal((await post('/list',{...auth,'x-fixture-affiliate':'yes'},{})).status,403);assert.equal((await post('/list',{...auth,'x-brand-id':'b'},{})).status,403);
-   const r=await post('/simulate',auth,scenario);assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal((await r.json()).execution_enabled,false);assert.equal((await post('/execute',auth,{})).status,404);
+   const r=await post('/simulate',auth,scenario);assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal((await r.json()).execution_enabled,false);assert.equal((await post('/execute',auth,{})).status,404);const m=await post('/simulate-matrix',auth,scenario);assert.equal(m.status,200);assert.equal((await m.json()).scenarios.length,4);
   }finally{await new Promise(r=>server.close(r));}
  });
  test.after(()=>pg.close());

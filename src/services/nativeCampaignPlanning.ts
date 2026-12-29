@@ -22,7 +22,20 @@ export const channelTypes={
 const countFields=["target_count","sent_count","delivered_count","read_count","replied_count","failed_count","interested_count","neutral_count","negative_count","opted_out_count"] as const;
 const statusList=["draft","scheduled","running","paused","completed","cancelled"];
 const historyColumns="id,name,status,campaign_mode,use_ai,scheduled_at,created_at,updated_at,"+countFields.join(",");
-const draftColumns="id,version,title,goal,audience_note,blocks,archived,updated_at";
+const draftColumns="id,version,title,goal,audience_note,blocks,archived,updated_at,strategy";
+const segments=["opted_in_customers","opted_in_leads","opted_in_subscribers"];
+const zones=["America/Fortaleza","America/Sao_Paulo","America/Manaus","America/Rio_Branco"];
+function parseStrategy(v:any){
+ fields(v,["segment","date","time","timezone","audience_cap","daily_cap"]);
+ if(!segments.includes(v.segment)||!zones.includes(v.timezone)||
+ typeof v.date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v.date)||
+ !Number.isFinite(Date.parse(v.date))||new Date(v.date).toISOString().slice(0,10)!==v.date||
+ v.date<"2020-01-01"||v.date>"2100-12-31"||
+ typeof v.time!=="string"||!/^([01]\d|2[0-3]):[0-5]\d$/.test(v.time)||
+ !Number.isSafeInteger(v.audience_cap)||v.audience_cap<1||v.audience_cap>10000||
+ !Number.isSafeInteger(v.daily_cap)||v.daily_cap<1||v.daily_cap>v.audience_cap)fail("invalid_strategy");
+ return {segment:v.segment,date:v.date,time:v.time,timezone:v.timezone,audience_cap:v.audience_cap,daily_cap:v.daily_cap};
+}
 function counters(r:any){return Object.fromEntries(countFields.map(k=>[k,r[k]!==null&&r[k]!==undefined&&Number.isSafeInteger(Number(r[k]))&&Number(r[k])>=0?Number(r[k]):null]));}
 function history(r:any){return {id:r.id,title:clip(r.name,200),status:statusList.includes(r.status)?r.status:"unknown",mode:clip(r.campaign_mode,40),uses_ai:r.use_ai===true||Number(r.use_ai)===1,scheduled_at:r.scheduled_at,created_at:r.created_at,updated_at:r.updated_at,counters:counters(r)};}
 function allowed(channel:any,kind:any){return typeof channel==="string"&&Object.prototype.hasOwnProperty.call(channelTypes,channel)&&(channelTypes as Record<string,readonly string[]>)[channel].includes(kind);}
@@ -50,7 +63,7 @@ function historicBlocks(r:any){
  const blocks=list.slice(0,20).filter(b=>b&&allowed(b.channel,b.actionType)).map(b=>({channel:b.channel,actionType:b.actionType,content:clip(b.content,1600),uses_ai:b.useAi===true,configuration_available:false}));
  return {blocks,omitted:list.length-blocks.length};
 }
-function plan(r:any){return {id:r.id,version:Number(r.version),title:r.title,goal:r.goal,audience_note:r.audience_note,blocks:obj(r.blocks),archived:r.archived===true,updated_at:r.updated_at,dispatch_enabled:false};}
+function plan(r:any){return {id:r.id,version:Number(r.version),title:r.title,goal:r.goal,audience_note:r.audience_note,blocks:obj(r.blocks),archived:r.archived===true,updated_at:r.updated_at,strategy:r.strategy==null?null:parseStrategy(obj(r.strategy)),dispatch_enabled:false};}
 export class NativeCampaignPlanning{
  constructor(private pool=getPool){}
  private async tx<T>(fn:(db:Db)=>Promise<T>,write=false){
@@ -101,10 +114,11 @@ export class NativeCampaignPlanning{
   });
  }
  async save(s:CampaignScope,raw:any){
-  fields(raw,["id","operation_id","version","title","goal","audience_note","blocks","archived","confirm"]);
+  fields(raw,["id","operation_id","version","title","goal","audience_note","blocks","archived","confirm","strategy"]);
   if(!uuid(raw.id)||!uuid(raw.operation_id)||!Number.isSafeInteger(raw.version)||raw.version<0||raw.version>1000000||typeof raw.archived!=="boolean"||raw.confirm!==true)fail("confirmation_required");
   const input={id:raw.id,version:raw.version,title:text(raw.title,120,1),goal:text(raw.goal,800,1),audience_note:text(raw.audience_note,800),blocks:parseBlocks(raw.blocks),archived:raw.archived};
-  const fingerprint=createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  const strategy=raw.strategy===undefined?undefined:parseStrategy(raw.strategy);
+  const fingerprint=createHash("sha256").update(JSON.stringify(strategy===undefined?input:{...input,strategy})).digest("hex");
   return this.tx(async db=>{
    await this.context(db,s,true);
    await db.query("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))",[s.userId,s.brandId+":native_campaign_planning"]);
@@ -119,8 +133,8 @@ export class NativeCampaignPlanning{
     if(input.archived)fail("invalid_input");
     const [totals]=await db.query<any[]>("SELECT COUNT(*)::int AS count FROM native_campaign_plans WHERE user_id=? AND brand_id=?",[s.userId,s.brandId]);
     if(Number(totals[0]?.count)>=200)fail("plan_limit",409);
-    await db.query("INSERT INTO native_campaign_plans(user_id,brand_id,id,title,goal,audience_note,blocks) VALUES(?,?,?,?,?,?,?::jsonb)",[s.userId,s.brandId,input.id,input.title,input.goal,input.audience_note,JSON.stringify(input.blocks)]);
-   }else await db.query("UPDATE native_campaign_plans SET title=?,goal=?,audience_note=?,blocks=?::jsonb,archived=?,version=version+1,updated_at=NOW() WHERE user_id=? AND brand_id=? AND id=? AND version=?",[input.title,input.goal,input.audience_note,JSON.stringify(input.blocks),input.archived,s.userId,s.brandId,input.id,input.version]);
+    await db.query("INSERT INTO native_campaign_plans(user_id,brand_id,id,title,goal,audience_note,blocks,strategy) VALUES(?,?,?,?,?,?,?::jsonb,?::jsonb)",[s.userId,s.brandId,input.id,input.title,input.goal,input.audience_note,JSON.stringify(input.blocks),strategy===undefined?null:JSON.stringify(strategy)]);
+   }else await db.query("UPDATE native_campaign_plans SET title=?,goal=?,audience_note=?,blocks=?::jsonb,archived=?,strategy=COALESCE(?::jsonb,strategy),version=version+1,updated_at=NOW() WHERE user_id=? AND brand_id=? AND id=? AND version=?",[input.title,input.goal,input.audience_note,JSON.stringify(input.blocks),input.archived,strategy===undefined?null:JSON.stringify(strategy),s.userId,s.brandId,input.id,input.version]);
    const version=input.version+1;
    await db.query("INSERT INTO native_campaign_plan_receipts(user_id,brand_id,operation_id,fingerprint,plan_id,version) VALUES(?,?,?,?,?,?)",[s.userId,s.brandId,raw.operation_id,fingerprint,input.id,version]);
    return {receipt:{operation_id:raw.operation_id,id:input.id,version}};

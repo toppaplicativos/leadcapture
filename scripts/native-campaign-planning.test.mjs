@@ -22,6 +22,7 @@ if(process.env.RADAR_PGLITE_MODULE){
  INSERT INTO campaign_leads VALUES('secret','SECRET_PHONE');
  `);
  await pg.exec(readFileSync(new URL('../docs/migrations/native-campaign-planning.sql',import.meta.url),'utf8'));
+ await pg.exec(readFileSync(new URL('../docs/migrations/native-campaign-strategy.sql',import.meta.url),'utf8'));
  const pid='1'.repeat(32),op='2'.repeat(32),body={id:pid,operation_id:op,version:0,title:'Coleção QA',goal:'Apresentar coleção',audience_note:'Consentimento a confirmar',archived:false,confirm:true,blocks:[{id:'3'.repeat(32),channel:'whatsapp',actionType:'buttons',content:'Olá, {{nome}}!',config:{options:['Ver novidades','Agora não']}},{id:'4'.repeat(32),channel:'instagram',actionType:'story',content:'Imagem planejada',config:{options:[]}}]};
  test('canonical history exact scope, stored/unknown counters and safe detail projection',async()=>{
   const r=await svc.list(a,{});assert.equal(r.history.length,1);assert.equal(r.history[0].id,'ha');assert.equal(r.history[0].counters.read_count,null);assert.equal(r.history[0].counters.replied_count,5);assert.equal(r.dispatch_enabled,false);assert.equal(r.mutation_enabled,false);
@@ -59,6 +60,21 @@ if(process.env.RADAR_PGLITE_MODULE){
   await svc.save(a,{...update,version:3,operation_id:'7'.repeat(32),archived:false});assert.equal((await svc.planDetail(a,{id:pid})).plan.archived,false);
   assert.equal((await svc.receipt(a,{operation_id:op})).receipt.version,1);
   assert.equal((await pg.query("SELECT status FROM campaign_history WHERE id='ha'")).rows[0].status,'completed');
+ });
+ test('strategy persists exactly, rejects invalid planning and cannot activate dispatch',async()=>{
+  const strategy={segment:'opted_in_customers',date:'2027-01-05',time:'09:30',timezone:'America/Fortaleza',audience_cap:240,daily_cap:80};
+  const update={...body,version:4,operation_id:'8'.repeat(32),strategy};
+  for(const invalid of [{...strategy,segment:'all_contacts'},{...strategy,date:'2027-02-30'},{...strategy,time:'25:00'},{...strategy,daily_cap:241},{...strategy,timezone:'invalid'},{...strategy,send_now:true}]){
+   await assert.rejects(svc.save(a,{...update,strategy:invalid}),e=>['invalid_input','invalid_strategy'].includes(e.code));
+  }
+  const r=await svc.save(a,update);assert.equal(r.receipt.version,5);
+  const p=await svc.planDetail(a,{id:pid});assert.deepEqual(JSON.parse(JSON.stringify(p.plan.strategy)),strategy);assert.equal(p.plan.dispatch_enabled,false);
+  assert.deepEqual(JSON.parse(JSON.stringify(await svc.save(a,update))),JSON.parse(JSON.stringify(r)));
+  await assert.rejects(svc.save(a,{...update,strategy:{...strategy,daily_cap:81}}),e=>e.code==='idempotency_conflict');
+  // Older clients that omit planning metadata must not silently erase it.
+  await svc.save(a,{...body,version:5,operation_id:'9'.repeat(32)});
+  assert.deepEqual(JSON.parse(JSON.stringify((await svc.planDetail(a,{id:pid})).plan.strategy)),strategy);
+  assert.equal((await pg.query("SELECT COUNT(*)::int AS n FROM campaign_history")).rows[0].n,4);
  });
  test('HTTP owner/brand, module and plan gates and absence of dispatch route',async()=>{
   const express=require('express');const routes=load('../src/routes/nativeCampaignPlanning.ts',{express,

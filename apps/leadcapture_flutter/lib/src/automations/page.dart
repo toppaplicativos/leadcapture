@@ -727,7 +727,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
           isDense: true,
         ),
       );
-  void run(String selected) {
+  void run(String selected, {bool comparison = false}) {
     final w = int.tryParse(window.text),
         h = int.tryParse(hour.text),
         d = int.tryParse(day.text),
@@ -753,7 +753,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
       'count_hour': h,
       'count_day': d,
       'seconds_since_success': a,
-    });
+    }, comparison: comparison);
   }
 
   Widget simForm() {
@@ -847,12 +847,30 @@ class _AutomationsPageState extends State<AutomationsPage> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: c.simulating || c.stale || selected == null
+                    onPressed:
+                        c.simulating || c.stale || c.loading || selected == null
                         ? null
                         : () => run(selected),
                     icon: const Icon(Icons.play_arrow),
                     label: const Text('Simular sem executar'),
                   ),
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        c.simulating || c.stale || c.loading || selected == null
+                        ? null
+                        : () => run(selected, comparison: true),
+                    icon: const Icon(Icons.compare_arrows),
+                    label: const Text('Comparar 4 cenários'),
+                  ),
+                ),
+                const SizedBox(height: 6),
+                const Text(
+                  'Primeiro contato, repetição recente, saturação e seu cenário. Mesma mensagem, regras e instante.',
+                  style: TextStyle(color: muted, fontSize: 11),
                 ),
               ],
             ),
@@ -874,7 +892,129 @@ class _AutomationsPageState extends State<AutomationsPage> {
     );
   }
 
+  Widget matrixResults(AutomationMatrix m) {
+    final base = m.cases['custom']!.results;
+    return ListView(
+      padding: const EdgeInsets.all(18),
+      children: [
+        heading(
+          'Comparação de cenários',
+          'Teste de resistência • mesma revisão das regras',
+        ),
+        const SizedBox(height: 12),
+        notice(
+          'Resultados hipotéticos. A mesma mensagem foi avaliada contra quatro situações fictícias. Não confirma consentimento, conta, capacidade real ou autorização de despacho.',
+          icon: Icons.shield_outlined,
+        ),
+        const SizedBox(height: 12),
+        Text(
+          '${m.event} • ${m.timezone} • ${DateTime.parse(m.at).toUtc().toIso8601String().substring(0, 16).replaceFirst('T', ' ')} UTC',
+          style: const TextStyle(fontSize: 11, color: muted),
+        ),
+        const SizedBox(height: 10),
+        LayoutBuilder(
+          builder: (context, box) => Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final e in automationCases.entries)
+                SizedBox(
+                  width: (box.maxWidth - 8) / 2,
+                  child: metric(
+                    '${e.value} • passariam',
+                    '${m.passes(e.key)}/${base.length}',
+                    Icons.rule_outlined,
+                  ),
+                ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 16),
+        heading(
+          'Decisão por regra',
+          'Bloqueios e conflitos de prioridade detalhados',
+        ),
+        const SizedBox(height: 10),
+        if (base.isEmpty) notice('Nenhuma regra para o evento escolhido.'),
+        for (int i = 0; i < base.length; i++) ...[
+          panel(
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        str(base[i]['title']),
+                        style: const TextStyle(fontWeight: FontWeight.w800),
+                      ),
+                    ),
+                    badge(autoSurfaces[base[i]['surface']]!),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                for (final e in automationCases.entries) ...[
+                  const Divider(height: 12),
+                  Builder(
+                    builder: (context) {
+                      final outcome = str(
+                        m.cases[e.key]!.results[i]['outcome'],
+                      );
+                      final passed = outcome == 'would_pass_definition_gate';
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Icon(
+                            passed
+                                ? Icons.check_circle_outline
+                                : Icons.info_outline,
+                            color: passed ? emerald : _warning,
+                            size: 18,
+                          ),
+                          const SizedBox(width: 7),
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  e.value,
+                                  style: const TextStyle(
+                                    fontSize: 11,
+                                    color: muted,
+                                  ),
+                                ),
+                                Text(
+                                  autoOutcomes[outcome]!,
+                                  style: TextStyle(
+                                    color: passed ? emerald : _warning,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
+        notice(
+          'Nenhuma alteração no banco ou ação real. Uma regra que vence a prioridade mas é bloqueada por limite não libera outra regra da mesma superfície.',
+          icon: Icons.info_outline,
+        ),
+      ],
+    );
+  }
+
   Widget simResults() {
+    final matrix = c.matrix;
+    if (matrix != null) return matrixResults(matrix);
     final s = c.simulation;
     return ListView(
       padding: const EdgeInsets.all(18),
@@ -997,7 +1137,7 @@ class _AutomationsPageState extends State<AutomationsPage> {
       return Column(
         children: [
           Expanded(child: simForm()),
-          if (c.simulation != null)
+          if (c.simulation != null || c.matrix != null)
             Container(
               color: Colors.white,
               padding: const EdgeInsets.all(12),
@@ -1016,7 +1156,9 @@ class _AutomationsPageState extends State<AutomationsPage> {
                   ),
                   icon: const Icon(Icons.insights_outlined),
                   label: Text(
-                    'Ver resultado • ${c.simulation!.results.length} regras',
+                    c.matrix != null
+                        ? 'Ver comparação de cenários'
+                        : 'Ver resultado • ${c.simulation!.results.length} regras',
                   ),
                 ),
               ),

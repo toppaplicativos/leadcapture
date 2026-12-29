@@ -98,6 +98,10 @@ class CampaignRecord {
   final String id, title, status, created, scheduled;
   final bool usesAI;
   final Map<String, int?> counters;
+  double? rate(String numerator, String denominator) {
+    final n = counters[numerator], d = counters[denominator];
+    return n == null || d == null || d == 0 || n > d ? null : n / d;
+  }
 }
 
 class CampaignBlock {
@@ -194,6 +198,79 @@ class PlanSummary {
   final bool archived;
 }
 
+const campaignSegments = {
+  'opted_in_customers': 'Clientes com consentimento',
+  'opted_in_leads': 'Leads com consentimento',
+  'opted_in_subscribers': 'Inscritos com consentimento',
+};
+const campaignZones = {
+  'America/Fortaleza': 'Fortaleza',
+  'America/Sao_Paulo': 'Brasília',
+  'America/Manaus': 'Manaus',
+  'America/Rio_Branco': 'Rio Branco',
+};
+
+class CampaignStrategy {
+  const CampaignStrategy({
+    required this.segment,
+    required this.date,
+    required this.time,
+    required this.timezone,
+    required this.audienceCap,
+    required this.dailyCap,
+  });
+  factory CampaignStrategy.from(JsonMap j) {
+    if (j.length != 6 ||
+        ![
+          'segment',
+          'date',
+          'time',
+          'timezone',
+          'audience_cap',
+          'daily_cap',
+        ].every(j.containsKey)) {
+      throw _bad;
+    }
+    final s = CampaignStrategy(
+      segment: str(j['segment']),
+      date: str(j['date']),
+      time: str(j['time']),
+      timezone: str(j['timezone']),
+      audienceCap: _number(j['audience_cap']),
+      dailyCap: _number(j['daily_cap']),
+    );
+    if (!s.valid) throw _bad;
+    return s;
+  }
+  final String segment, date, time, timezone;
+  final int audienceCap, dailyCap;
+  bool get valid {
+    final parsed = DateTime.tryParse(date);
+    return campaignSegments.containsKey(segment) &&
+        campaignZones.containsKey(timezone) &&
+        RegExp(r'^\d{4}-\d{2}-\d{2}$').hasMatch(date) &&
+        parsed != null &&
+        parsed.toIso8601String().substring(0, 10) == date &&
+        date.compareTo('2020-01-01') >= 0 &&
+        date.compareTo('2100-12-31') <= 0 &&
+        RegExp(r'^([01]\d|2[0-3]):[0-5]\d$').hasMatch(time) &&
+        audienceCap >= 1 &&
+        audienceCap <= 10000 &&
+        dailyCap >= 1 &&
+        dailyCap <= audienceCap;
+  }
+
+  int get minimumDays => (audienceCap + dailyCap - 1) ~/ dailyCap;
+  JsonMap toJson() => {
+    'segment': segment,
+    'date': date,
+    'time': time,
+    'timezone': timezone,
+    'audience_cap': audienceCap,
+    'daily_cap': dailyCap,
+  };
+}
+
 class CampaignPlan {
   CampaignPlan({
     required this.id,
@@ -203,6 +280,7 @@ class CampaignPlan {
     required this.audience,
     required this.archived,
     required this.blocks,
+    this.strategy,
   });
   factory CampaignPlan.from(JsonMap j) {
     final p = CampaignPlan(
@@ -213,6 +291,9 @@ class CampaignPlan {
       audience: _text(j['audience_note'], 800),
       archived: j['archived'] == true,
       blocks: objects(j['blocks']).map(CampaignBlock.from).toList(),
+      strategy: j['strategy'] == null
+          ? null
+          : CampaignStrategy.from(object(j['strategy'])),
     );
     if (!campaignId(p.id) ||
         p.version < 1 ||
@@ -241,12 +322,21 @@ class CampaignPlan {
   final int version;
   final bool archived;
   final List<CampaignBlock> blocks;
+  final CampaignStrategy? strategy;
+  int get personTouchBlocks => blocks
+      .where((b) => b.channel != 'instagram' || b.type == 'direct')
+      .where((b) => b.type != 'divider')
+      .length;
+  int get socialBlocks => blocks
+      .where((b) => b.channel == 'instagram' && b.type != 'direct')
+      .length;
   CampaignPlan copy({
     String? title,
     String? goal,
     String? audience,
     bool? archived,
     List<CampaignBlock>? blocks,
+    CampaignStrategy? strategy,
   }) => CampaignPlan(
     id: id,
     version: version,
@@ -255,6 +345,7 @@ class CampaignPlan {
     audience: audience ?? this.audience,
     archived: archived ?? this.archived,
     blocks: blocks ?? this.blocks,
+    strategy: strategy ?? this.strategy,
   );
   bool get valid =>
       title.trim().isNotEmpty &&
@@ -264,7 +355,8 @@ class CampaignPlan {
       audience.length <= 800 &&
       blocks.isNotEmpty &&
       blocks.length <= 20 &&
-      blocks.every((b) => b.valid);
+      blocks.every((b) => b.valid) &&
+      (strategy?.valid ?? true);
   JsonMap body(String operation) => {
     'id': id,
     'operation_id': operation,
@@ -274,6 +366,7 @@ class CampaignPlan {
     'audience_note': audience.trim(),
     'archived': archived,
     'confirm': true,
+    if (strategy != null) 'strategy': strategy!.toJson(),
     'blocks': blocks.map((b) => b.toJson()).toList(),
   };
 }
@@ -409,6 +502,8 @@ class HttpCampaignBackend implements CampaignBackend {
           'pilot_disabled' => 'Edição ainda não habilitada.',
           'plan_limit' => 'Limite de 200 planejamentos por organização.',
           'invalid_options' => 'Confira as opções dos blocos.',
+          'invalid_strategy' =>
+            'Confira público, agenda e limites do planejamento.',
           'invalid_text' => 'Confira os campos obrigatórios.',
           _ =>
             response.statusCode == 401

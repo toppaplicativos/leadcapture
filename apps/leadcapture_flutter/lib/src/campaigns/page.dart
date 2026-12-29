@@ -6,6 +6,7 @@ import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
 import 'audience_review.dart';
+import 'sandbox_queue.dart';
 
 const _bg = Color(0xfff4f7f4),
     _border = Color(0xffdfe7df),
@@ -1254,6 +1255,33 @@ class _CampaignsPageState extends State<CampaignsPage> {
                   : null,
               icon: const Icon(Icons.people_alt_outlined),
               label: const Text('Revisar público elegível'),
+            ),
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed:
+                  s != null &&
+                      p.version > 0 &&
+                      !p.archived &&
+                      c.ready &&
+                      !c.dirty &&
+                      !c.writing &&
+                      !c.stale &&
+                      c.pending == null
+                  ? () => showDialog<void>(
+                      context: context,
+                      builder: (_) => SandboxQueueDialog(
+                        api: widget.api,
+                        session: widget.session,
+                        brand: c.brand!.id,
+                        plan: p,
+                      ),
+                    )
+                  : null,
+              icon: const Icon(Icons.playlist_play),
+              label: const Text('Laboratório de fila'),
             ),
           ),
           if (s != null && (p.version == 0 || c.dirty))

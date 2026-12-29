@@ -571,6 +571,186 @@ class AudiencePreview {
   final String checkedAt;
 }
 
+const sandboxStates = {
+  'paused': 'Pausada',
+  'running': 'Ativa (manual)',
+  'completed': 'Concluída',
+  'stopped': 'Interrompida',
+};
+const sandboxTaskStates = {
+  'queued': 'Na fila',
+  'leased': 'Reservada',
+  'uncertain': 'Em confirmação',
+  'confirmed': 'Confirmada (QA)',
+  'failed': 'Falha comprovada',
+  'blocked': 'Sem consentimento',
+  'cancelled': 'Cancelada',
+};
+const sandboxScenarios = {
+  'normal': 'Aceite normal',
+  'lost_ack': 'Perda de confirmação',
+  'not_accepted': 'Falha sem aceite',
+  'interrupted': 'Interrupção após reserva',
+};
+bool _sandboxMode(JsonMap j) =>
+    j['synthetic'] == true && j['dispatch_enabled'] == false;
+
+class SandboxListing {
+  SandboxListing(JsonMap j, CampaignPlan p)
+    : available = j['available'] == true,
+      enabled = j['enabled'] == true,
+      runs = objects(j['runs']) {
+    if (!_sandboxMode(j) ||
+        j['available'] is! bool ||
+        j['enabled'] is! bool ||
+        j['runs'] is! List ||
+        runs.length != (j['runs'] as List).length ||
+        runs.length > 20 ||
+        (!available && (enabled || runs.isNotEmpty)) ||
+        runs.map((x) => x['id']).toSet().length != runs.length ||
+        runs.any(
+          (x) =>
+              !campaignId(str(x['id'])) ||
+              x['plan_id'] != p.id ||
+              _number(x['plan_version']) < 1 ||
+              _number(x['plan_version']) > p.version ||
+              !sandboxStates.containsKey(x['state']),
+        )) {
+      throw _bad;
+    }
+  }
+  final bool available, enabled;
+  final List<JsonMap> runs;
+}
+
+class SandboxRun {
+  SandboxRun(JsonMap j, String planId, {String? runId})
+    : data = object(j['run']) {
+    if (!_sandboxMode(j) ||
+        id.isEmpty ||
+        !campaignId(id) ||
+        data['plan_id'] != planId ||
+        (runId != null && id != runId) ||
+        version < 1 ||
+        revision < 1 ||
+        data['account'] != 'sandbox-whatsapp' ||
+        !sandboxStates.containsKey(state) ||
+        data['source_current'] is! bool ||
+        data['mutation_enabled'] is! bool ||
+        data['actors'] is! List ||
+        data['tasks'] is! List ||
+        data['events'] is! List ||
+        actors.length != (data['actors'] as List).length ||
+        tasks.length != (data['tasks'] as List).length ||
+        events.length != (data['events'] as List).length ||
+        actorCount < 1 ||
+        actorCount > 3 ||
+        blockCount < 1 ||
+        blockCount > 20 ||
+        _number(data['omitted_count']) > 19 ||
+        actors.length != actorCount ||
+        tasks.length != actorCount * blockCount ||
+        events.length > tasks.length * 3 ||
+        actors.any((a) => a['consent'] is! bool) ||
+        actors.map((a) => _number(a['actor'])).toSet().length != actorCount ||
+        actors.any(
+          (a) => _number(a['actor']) < 1 || _number(a['actor']) > actorCount,
+        ) ||
+        tasks.map((t) => _number(t['seq'])).toSet().length != tasks.length ||
+        tasks.any(
+          (t) =>
+              !sandboxTaskStates.containsKey(t['state']) ||
+              !campaignTypes['whatsapp']!.contains(t['block_type']) ||
+              _number(t['seq']) < 1 ||
+              _number(t['seq']) > tasks.length ||
+              _number(t['actor']) < 1 ||
+              _number(t['actor']) > actorCount ||
+              _number(t['block_order']) < 1 ||
+              _number(t['block_order']) > 20 ||
+              _number(t['attempts']) > 3 ||
+              t.containsKey('lease_token'),
+        ) ||
+        events.any(
+          (e) =>
+              !['accepted', 'not_accepted'].contains(e['outcome']) ||
+              !RegExp(
+                r'^fake-[a-f0-9]{20}$',
+              ).hasMatch(str(e['fake_receipt'])) ||
+              _number(e['seq']) < 1 ||
+              _number(e['seq']) > tasks.length ||
+              _number(e['attempt']) < 1 ||
+              _number(e['attempt']) > 3,
+        )) {
+      throw _bad;
+    }
+    if (tasks.asMap().entries.any((e) => e.value['seq'] != e.key + 1) ||
+        tasks
+                .where(
+                  (t) => ['leased', 'uncertain', 'failed'].contains(t['state']),
+                )
+                .length >
+            1 ||
+        events.map((e) => "${e['seq']}:${e['attempt']}").toSet().length !=
+            events.length ||
+        events
+                .where((e) => e['outcome'] == 'accepted')
+                .map((e) => e['seq'])
+                .toSet()
+                .length !=
+            events.where((e) => e['outcome'] == 'accepted').length ||
+        events.any(
+          (e) =>
+              _number(e['attempt']) >
+              _number(tasks[_number(e['seq']) - 1]['attempts']),
+        ) ||
+        tasks.any(
+          (t) =>
+              t['state'] == 'confirmed' &&
+              !events.any(
+                (e) => e['seq'] == t['seq'] && e['outcome'] == 'accepted',
+              ),
+        ) ||
+        tasks.any(
+          (t) =>
+              t['state'] == 'failed' &&
+              !events.any(
+                (e) =>
+                    e['seq'] == t['seq'] &&
+                    e['attempt'] == t['attempts'] &&
+                    e['outcome'] == 'not_accepted',
+              ),
+        ) ||
+        (state == 'completed' &&
+            tasks.any(
+              (t) =>
+                  !['confirmed', 'blocked', 'cancelled'].contains(t['state']),
+            )) ||
+        (state == 'stopped' &&
+            tasks.any((t) => ['queued', 'failed'].contains(t['state'])))) {
+      throw _bad;
+    }
+  }
+  final JsonMap data;
+  String get id => str(data['id']);
+  String get state => str(data['state']);
+  String get title => str(data['title']);
+  int get version => _number(data['plan_version']);
+  int get revision => _number(data['revision']);
+  int get actorCount => _number(data['actor_count']);
+  int get blockCount => _number(data['block_count']);
+  int get omitted => _number(data['omitted_count']);
+  bool get current => data['source_current'] == true;
+  bool get enabled => data['mutation_enabled'] == true;
+  List<JsonMap> get actors => objects(data['actors']);
+  List<JsonMap> get tasks => objects(data['tasks']);
+  List<JsonMap> get events => objects(data['events']);
+  JsonMap? get pending => tasks
+      .where((t) => ['leased', 'uncertain', 'failed'].contains(t['state']))
+      .firstOrNull;
+  int count(String state) => tasks.where((t) => t['state'] == state).length;
+  bool get terminal => ['completed', 'stopped'].contains(state);
+}
+
 abstract interface class CampaignBackend {
   Future<CampaignSnapshot> list(
     Session s,
@@ -582,6 +762,20 @@ abstract interface class CampaignBackend {
   Future<CampaignPlan> plan(Session s, String brand, String id);
   Future<CampaignReceipt> save(Session s, String brand, JsonMap body);
   Future<CampaignReceipt?> receipt(Session s, String brand, String operation);
+  Future<SandboxListing> sandboxList(Session s, String brand, CampaignPlan p);
+  Future<SandboxRun> sandboxDetail(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    String id,
+  );
+  Future<SandboxRun> sandboxCreate(Session s, String brand, CampaignPlan p);
+  Future<SandboxRun> sandboxCommand(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    JsonMap command,
+  );
   Future<AudienceOptions> audienceOptions(
     Session s,
     String brand,
@@ -647,6 +841,20 @@ class HttpCampaignBackend implements CampaignBackend {
           'invalid_strategy' =>
             'Confira público, agenda e limites do planejamento.',
           'invalid_text' => 'Confira os campos obrigatórios.',
+          'sandbox_disabled' =>
+            'Laboratório não habilitado para esta organização.',
+          'sandbox_pending_confirmation' =>
+            'Há uma etapa pendente ou a fila não está ativa. Confira o estado antes de avançar.',
+          'sandbox_lease_active' =>
+            'A reserva ainda está vigente. Atualize o estado após o prazo.',
+          'sandbox_state_conflict' =>
+            'A fila mudou de estado. Atualize antes de continuar.',
+          'sandbox_channel_unavailable' =>
+            'O planejamento não possui bloco WhatsApp para simulação.',
+          'sandbox_plan_required' =>
+            'Salve um planejamento ativo com alcance definido.',
+          'sandbox_limit' => 'Limite de filas de laboratório atingido.',
+
           'audience_sources_unavailable' =>
             'Fontes de elegibilidade indisponíveis. Nenhuma lista liberada.',
           'audience_scan_limit' =>
@@ -755,5 +963,58 @@ class HttpCampaignBackend implements CampaignBackend {
     }),
     p,
     instance,
+  );
+  @override
+  Future<SandboxListing> sandboxList(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  ) async => SandboxListing(
+    await request(s, brand, 'sandbox-list', {
+      'plan_id': p.id,
+      'version': p.version,
+    }),
+    p,
+  );
+  @override
+  Future<SandboxRun> sandboxDetail(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    String id,
+  ) async => SandboxRun(
+    await request(s, brand, 'sandbox-detail', {'run_id': id}),
+    p.id,
+    runId: id,
+  );
+  @override
+  Future<SandboxRun> sandboxCreate(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  ) async {
+    final r = SandboxRun(
+      await request(s, brand, 'sandbox-create', {
+        'plan_id': p.id,
+        'version': p.version,
+        'synthetic': true,
+        'confirm': true,
+      }),
+      p.id,
+    );
+    if (r.version != p.version) throw _bad;
+    return r;
+  }
+
+  @override
+  Future<SandboxRun> sandboxCommand(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    JsonMap command,
+  ) async => SandboxRun(
+    await request(s, brand, 'sandbox-command', command),
+    p.id,
+    runId: str(command['run_id']),
   );
 }

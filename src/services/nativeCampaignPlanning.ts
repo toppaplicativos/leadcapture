@@ -25,7 +25,7 @@ const historyColumns="id,name,status,campaign_mode,use_ai,scheduled_at,created_a
 const draftColumns="id,version,title,goal,audience_note,blocks,archived,updated_at,strategy";
 const segments=["opted_in_customers","opted_in_leads","opted_in_subscribers"];
 const zones=["America/Fortaleza","America/Sao_Paulo","America/Manaus","America/Rio_Branco"];
-function parseStrategy(v:any){
+export function parseStrategy(v:any){
  fields(v,["segment","date","time","timezone","audience_cap","daily_cap"]);
  if(!segments.includes(v.segment)||!zones.includes(v.timezone)||
  typeof v.date!=="string"||!/^\d{4}-\d{2}-\d{2}$/.test(v.date)||
@@ -39,7 +39,7 @@ function parseStrategy(v:any){
 function counters(r:any){return Object.fromEntries(countFields.map(k=>[k,r[k]!==null&&r[k]!==undefined&&Number.isSafeInteger(Number(r[k]))&&Number(r[k])>=0?Number(r[k]):null]));}
 function history(r:any){return {id:r.id,title:clip(r.name,200),status:statusList.includes(r.status)?r.status:"unknown",mode:clip(r.campaign_mode,40),uses_ai:r.use_ai===true||Number(r.use_ai)===1,scheduled_at:r.scheduled_at,created_at:r.created_at,updated_at:r.updated_at,counters:counters(r)};}
 function allowed(channel:any,kind:any){return typeof channel==="string"&&Object.prototype.hasOwnProperty.call(channelTypes,channel)&&(channelTypes as Record<string,readonly string[]>)[channel].includes(kind);}
-function parseBlocks(v:any){
+export function parseBlocks(v:any){
  if(!Array.isArray(v)||v.length<1||v.length>20)fail("invalid_blocks");
  const seen=new Set<string>();
  return v.map((b:any)=>{

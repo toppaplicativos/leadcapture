@@ -101,3 +101,8 @@ Geoapify é uma candidata, sem troca ou chamadas reais efetuadas.
 somente junto ao piloto de planejamento por organização em staging.
 Sem ingestão confiável, não preencher provas a partir de registros legados.
 A revisão retorna somente agregados; veja `native-campaign-audience.md`.
+
+### Laboratório de fila de campanhas (R38)
+`native-campaign-sandbox.sql` e flag `NATIVE_CAMPAIGN_SANDBOX_ENABLED=true`
+somente junto ao piloto de planejamento por organização em staging.
+Nenhuma conexão real ou agendamento. Veja `native-campaign-sandbox.md`.

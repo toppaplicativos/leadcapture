@@ -186,6 +186,158 @@ class CampaignApi implements CampaignBackend {
       instance,
     );
   }
+
+  JsonMap? sandbox;
+  int sandboxCommands = 0;
+  bool loseSandbox = false;
+  SandboxRun _sandbox(CampaignPlan p) => SandboxRun({
+    'synthetic': true,
+    'dispatch_enabled': false,
+    'run': jsonDecode(jsonEncode(sandbox)),
+  }, p.id);
+  @override
+  Future<SandboxListing> sandboxList(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  ) async => SandboxListing({
+    'synthetic': true,
+    'dispatch_enabled': false,
+    'available': true,
+    'enabled': true,
+    'runs': sandbox == null
+        ? []
+        : [
+            for (final r in [sandbox!])
+              {
+                for (final k in [
+                  'id',
+                  'plan_id',
+                  'plan_version',
+                  'state',
+                  'revision',
+                  'title',
+                ])
+                  k: r[k],
+              },
+          ],
+  }, p);
+  @override
+  Future<SandboxRun> sandboxDetail(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    String id,
+  ) async => _sandbox(p);
+  @override
+  Future<SandboxRun> sandboxCreate(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  ) async {
+    sandbox ??= {
+      'id': 'f' * 32,
+      'plan_id': p.id,
+      'plan_version': p.version,
+      'title': p.title,
+      'account': 'sandbox-whatsapp',
+      'actor_count': 2,
+      'block_count': 1,
+      'omitted_count': 0,
+      'state': 'paused',
+      'revision': 1,
+      'source_current': true,
+      'mutation_enabled': true,
+      'actors': [
+        for (int a = 1; a <= 2; a++) {'actor': a, 'consent': true},
+      ],
+      'tasks': [
+        for (int a = 1; a <= 2; a++)
+          {
+            'seq': a,
+            'actor': a,
+            'block_order': 1,
+            'block_type': 'text',
+            'state': 'queued',
+            'attempts': 0,
+          },
+      ],
+      'events': <JsonMap>[],
+    };
+    return _sandbox(p);
+  }
+
+  @override
+  Future<SandboxRun> sandboxCommand(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    JsonMap command,
+  ) async {
+    final row = sandbox!;
+    expect(brand, 'brand-a');
+    expect(command['run_id'], row['id']);
+    expect(command['revision'], row['revision']);
+    sandboxCommands++;
+    final tasks = (row['tasks'] as List).cast<JsonMap>(),
+        events = (row['events'] as List).cast<JsonMap>();
+    final action = command['action'];
+    switch (action) {
+      case 'start':
+        row['state'] = 'running';
+        break;
+      case 'pause':
+        row['state'] = 'paused';
+        break;
+      case 'process':
+        final t = tasks.firstWhere((t) => t['state'] == 'queued');
+        t['attempts'] = (t['attempts'] as int) + 1;
+        t['state'] = command['scenario'] == 'lost_ack'
+            ? 'uncertain'
+            : 'confirmed';
+        events.add({
+          'seq': t['seq'],
+          'attempt': t['attempts'],
+          'outcome': 'accepted',
+          'fake_receipt': 'fake-${'a' * 20}',
+        });
+        break;
+      case 'reconcile':
+        tasks.firstWhere((t) => t['state'] == 'uncertain')['state'] =
+            'confirmed';
+        break;
+      case 'withdraw':
+        (row['actors'] as List).cast<JsonMap>().firstWhere(
+          (a) => a['actor'] == command['actor'],
+        )['consent'] = false;
+        for (final t in tasks.where(
+          (t) => t['actor'] == command['actor'] && t['state'] == 'queued',
+        )) {
+          t['state'] = 'blocked';
+        }
+        break;
+      case 'stop':
+        row['state'] = 'stopped';
+        for (final t in tasks.where((t) => t['state'] == 'queued')) {
+          t['state'] = 'cancelled';
+        }
+        break;
+      default:
+        throw StateError('Unexpected fixture action');
+    }
+    if (row['state'] != 'stopped' &&
+        tasks.every(
+          (t) => ['confirmed', 'blocked', 'cancelled'].contains(t['state']),
+        )) {
+      row['state'] = 'completed';
+    }
+    row['revision'] = (row['revision'] as int) + 1;
+    if (loseSandbox) {
+      loseSandbox = false;
+      throw const ApiFailure('Resposta perdida.');
+    }
+    return _sandbox(p);
+  }
 }
 
 Future<void> tap(WidgetTester t, String label) async {
@@ -377,115 +529,159 @@ void main() {
     const Size(820, 1180),
     const Size(1440, 900),
   ]) {
-    testWidgets(
-      'history, planning editor, review and saving at ${size.width}',
-      (t) async {
-        t.view.physicalSize = size;
-        t.view.devicePixelRatio = 1;
-        addTearDown(t.view.resetPhysicalSize);
-        addTearDown(t.view.resetDevicePixelRatio);
-        final api = CampaignApi();
-        await t.pumpWidget(
-          MaterialApp(
-            theme: leadTheme(),
-            home: CampaignsPage(
-              session: session,
-              workspace: FakeWorkspace(),
-              api: api,
-              onLogout: () async {},
-            ),
+    testWidgets('history, planning editor, review and saving at ${size.width}', (
+      t,
+    ) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final api = CampaignApi();
+      await t.pumpWidget(
+        MaterialApp(
+          theme: leadTheme(),
+          home: CampaignsPage(
+            session: session,
+            workspace: FakeWorkspace(),
+            api: api,
+            onLogout: () async {},
           ),
-        );
-        await t.pumpAndSettle();
-        await tap(t, 'Natal de relacionamento');
-        expect(find.text('Histórico • Concluída • 26/12/2026'), findsOneWidget);
-        expect(find.text('—'), findsWidgets);
-        expect(
-          find.textContaining(
-            'Histórico legado: confirmação de entrega indisponível',
-          ),
-          findsOneWidget,
-        );
-        expect(find.text('Entrega legada*'), findsOneWidget);
-        if (size.width < 900) await tap(t, 'Voltar às campanhas');
-        await tap(t, 'Planejamentos');
-        await tap(t, 'Novo planejamento');
-        expect(find.text('Estratégia'), findsOneWidget);
-        Finder field(String label) => find.widgetWithText(TextFormField, label);
-        await t.ensureVisible(field('Nome da campanha'));
-        await t.enterText(field('Nome da campanha'), 'Coleção QA');
-        await t.pumpAndSettle();
-        await t.ensureVisible(field('Objetivo'));
-        await t.enterText(field('Objetivo'), 'Apresentar novidades');
-        await t.pumpAndSettle();
-        final editorScroll = find
-            .descendant(
-              of: find.byKey(const PageStorageKey('campaign-editor')),
-              matching: find.byType(Scrollable),
+        ),
+      );
+      await t.pumpAndSettle();
+      await tap(t, 'Natal de relacionamento');
+      expect(find.text('Histórico • Concluída • 26/12/2026'), findsOneWidget);
+      expect(find.text('—'), findsWidgets);
+      expect(
+        find.textContaining(
+          'Histórico legado: confirmação de entrega indisponível',
+        ),
+        findsOneWidget,
+      );
+      expect(find.text('Entrega legada*'), findsOneWidget);
+      if (size.width < 900) await tap(t, 'Voltar às campanhas');
+      await tap(t, 'Planejamentos');
+      await tap(t, 'Novo planejamento');
+      expect(find.text('Estratégia'), findsOneWidget);
+      Finder field(String label) => find.widgetWithText(TextFormField, label);
+      await t.ensureVisible(field('Nome da campanha'));
+      await t.enterText(field('Nome da campanha'), 'Coleção QA');
+      await t.pumpAndSettle();
+      await t.ensureVisible(field('Objetivo'));
+      await t.enterText(field('Objetivo'), 'Apresentar novidades');
+      await t.pumpAndSettle();
+      final editorScroll = find
+          .descendant(
+            of: find.byKey(const PageStorageKey('campaign-editor')),
+            matching: find.byType(Scrollable),
+          )
+          .first;
+      final configure = find.text('Definir alcance');
+      if (configure.evaluate().isEmpty) {
+        await t.scrollUntilVisible(configure, 220, scrollable: editorScroll);
+      }
+      await tap(t, 'Definir alcance');
+      expect(find.text('Público, agenda e limites'), findsOneWidget);
+      final cap = field('Teto total de pessoas'),
+          daily = field('Teto diário de pessoas');
+      await t.ensureVisible(cap);
+      await t.enterText(cap, '240');
+      await t.pumpAndSettle();
+      await t.ensureVisible(daily);
+      await t.enterText(daily, '241');
+      await t.pumpAndSettle();
+      expect(
+        t
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Aplicar planejamento'),
             )
-            .first;
-        final configure = find.text('Definir alcance');
-        if (configure.evaluate().isEmpty) {
-          await t.scrollUntilVisible(configure, 220, scrollable: editorScroll);
-        }
-        await tap(t, 'Definir alcance');
-        expect(find.text('Público, agenda e limites'), findsOneWidget);
-        final cap = field('Teto total de pessoas'),
-            daily = field('Teto diário de pessoas');
-        await t.ensureVisible(cap);
-        await t.enterText(cap, '240');
-        await t.pumpAndSettle();
-        await t.ensureVisible(daily);
-        await t.enterText(daily, '241');
-        await t.pumpAndSettle();
-        expect(
-          t
-              .widget<FilledButton>(
-                find.widgetWithText(FilledButton, 'Aplicar planejamento'),
-              )
-              .onPressed,
-          isNull,
-        );
-        await t.enterText(daily, '80');
-        await t.pumpAndSettle();
-        await tap(t, 'Aplicar planejamento');
-        expect(find.textContaining('240 pessoas no total'), findsOneWidget);
-        final content = field('Conteúdo da mensagem');
-        if (content.evaluate().isEmpty) {
-          await t.scrollUntilVisible(content, 240, scrollable: editorScroll);
-        }
-        await t.ensureVisible(content);
-        await t.enterText(content, 'Olá {{nome}}!');
-        await t.pumpAndSettle();
-        expect(api.writes, 0);
-        await tap(t, 'Salvar planejamento');
-        expect(find.text('Salvar planejamento?'), findsOneWidget);
-        expect(api.writes, 0);
-        await tap(t, 'Confirmar registro');
-        expect(api.writes, 1);
-        expect(api.records.length, 1);
-        expect(api.last!['title'], 'Coleção QA');
-        expect(object(api.last!['strategy'])['audience_cap'], 240);
-        expect(object(api.last!['strategy'])['daily_cap'], 80);
-        final review = find.text('Revisar público elegível');
-        if (review.evaluate().isEmpty) {
-          await t.scrollUntilVisible(review, -220, scrollable: editorScroll);
-        }
-        await tap(t, 'Revisar público elegível');
-        expect(find.text('Revisão do público'), findsOneWidget);
-        await t.tap(find.byType(DropdownButtonFormField<String>).last);
-        await t.pumpAndSettle();
-        await t.tap(find.text('Conta QA · Conectada (cadastro)').last);
-        await t.pumpAndSettle();
-        await tap(t, 'Conferir público');
-        expect(find.text('Com opt-in comprovado'), findsOneWidget);
-        expect(find.text('Resultado da conferência'), findsOneWidget);
-        expect(api.reviews, 1);
-        expect(api.writes, 1);
-        await tap(t, 'Concluir');
-        expect(find.text('Revisão do público'), findsNothing);
-        expect(t.takeException(), isNull);
-      },
-    );
+            .onPressed,
+        isNull,
+      );
+      await t.enterText(daily, '80');
+      await t.pumpAndSettle();
+      await tap(t, 'Aplicar planejamento');
+      expect(find.textContaining('240 pessoas no total'), findsOneWidget);
+      final content = field('Conteúdo da mensagem');
+      if (content.evaluate().isEmpty) {
+        await t.scrollUntilVisible(content, 240, scrollable: editorScroll);
+      }
+      await t.ensureVisible(content);
+      await t.enterText(content, 'Olá {{nome}}!');
+      await t.pumpAndSettle();
+      expect(api.writes, 0);
+      await tap(t, 'Salvar planejamento');
+      expect(find.text('Salvar planejamento?'), findsOneWidget);
+      expect(api.writes, 0);
+      await tap(t, 'Confirmar registro');
+      expect(api.writes, 1);
+      expect(api.records.length, 1);
+      expect(api.last!['title'], 'Coleção QA');
+      expect(object(api.last!['strategy'])['audience_cap'], 240);
+      expect(object(api.last!['strategy'])['daily_cap'], 80);
+      final review = find.text('Revisar público elegível');
+      if (review.evaluate().isEmpty) {
+        await t.scrollUntilVisible(review, -220, scrollable: editorScroll);
+      }
+      await tap(t, 'Revisar público elegível');
+      expect(find.text('Revisão do público'), findsOneWidget);
+      await t.tap(find.byType(DropdownButtonFormField<String>).last);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Conta QA · Conectada (cadastro)').last);
+      await t.pumpAndSettle();
+      await tap(t, 'Conferir público');
+      expect(find.text('Com opt-in comprovado'), findsOneWidget);
+      expect(find.text('Resultado da conferência'), findsOneWidget);
+      expect(api.reviews, 1);
+      expect(api.writes, 1);
+      await tap(t, 'Concluir');
+      expect(find.text('Revisão do público'), findsNothing);
+      final lab = find.text('Laboratório de fila');
+      if (lab.evaluate().isEmpty) {
+        await t.scrollUntilVisible(lab, 140, scrollable: editorScroll);
+      }
+      await tap(t, 'Laboratório de fila');
+      await tap(t, 'Criar fila de teste');
+      await tap(t, 'Criar fila fictícia');
+      await tap(t, 'Iniciar');
+      final menu = find.byType(DropdownButtonFormField<String>).last;
+      await t.ensureVisible(menu);
+      await t.tap(menu);
+      await t.pumpAndSettle();
+      await t.tap(find.text('Perda de confirmação').last);
+      await t.pumpAndSettle();
+      api.loseSandbox = true;
+      await tap(t, 'Processar próxima etapa');
+      expect(
+        find.text('Novas ações bloqueadas até atualizar o estado.'),
+        findsOneWidget,
+      );
+      await tap(t, 'Atualizar fila');
+      expect(find.text('Em confirmação'), findsWidgets);
+      expect(
+        t
+            .widget<FilledButton>(
+              find.ancestor(
+                of: find.text('Processar próxima etapa'),
+                matching: find.byWidgetPredicate((w) => w is FilledButton),
+              ),
+            )
+            .onPressed,
+        isNull,
+      );
+      await tap(t, 'Pausar');
+      await tap(t, 'Consultar recibo');
+      expect(api.sandboxCommands, 4);
+      expect(api.writes, 1);
+      await tap(t, 'Concluir');
+      await tap(t, 'Laboratório de fila');
+      expect(find.text('Retomar'), findsOneWidget);
+      await tap(t, 'Retomar');
+      await tap(t, 'Retirar');
+      // First actor already accepted; withdrawal there must not erase receipt.
+      await tap(t, 'Confirmar retirada');
+      await tap(t, 'Concluir');
+      expect(t.takeException(), isNull);
+    });
   }
 }

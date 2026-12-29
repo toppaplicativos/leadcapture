@@ -6,7 +6,8 @@ import {getEntitlements} from "../services/planEntitlements";
 import {isPlatformPrincipal} from "../config/identity";
 import {NativeCampaignPlanning,CampaignScope} from "../services/nativeCampaignPlanning";
 import {OrderOperationError} from "../services/nativeOrderOperations";
-const router=Router(),store=new NativeCampaignPlanning();
+import {NativeCampaignSandbox} from "../services/nativeCampaignSandbox";
+const router=Router(),store=new NativeCampaignPlanning(),sandbox=new NativeCampaignSandbox();
 router.use(authMiddleware,requireBrandContext);
 function endpoint(fn:(req:BrandRequest,s:CampaignScope)=>Promise<any>){
  return async(req:BrandRequest,res:Response)=>{
@@ -26,5 +27,9 @@ router.post("/plan",endpoint((req,s)=>store.planDetail(s,req.body)));
 router.post("/save",endpoint((req,s)=>store.save(s,req.body)));
 router.post("/audience-options",endpoint((req,s)=>store.audienceOptions(s,req.body)));
 router.post("/audience-preview",endpoint((req,s)=>store.audiencePreview(s,req.body)));
+router.post("/sandbox-list",endpoint((req,s)=>sandbox.list(s,req.body)));
+router.post("/sandbox-detail",endpoint((req,s)=>sandbox.detail(s,req.body)));
+router.post("/sandbox-create",endpoint((req,s)=>sandbox.create(s,req.body)));
+router.post("/sandbox-command",endpoint((req,s)=>sandbox.command(s,req.body)));
 router.post("/receipt",endpoint((req,s)=>store.receipt(s,req.body)));
 export default router;

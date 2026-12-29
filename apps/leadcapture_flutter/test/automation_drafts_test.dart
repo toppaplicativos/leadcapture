@@ -131,6 +131,25 @@ RuleDraft validDraft() {
 }
 
 void main() {
+  test('normalized empty keyword is rejected before saving or simulation', () {
+    final d = validDraft();
+    for (final keywords in [
+      ['\u0301'],
+      ['orçamento', 'orc\u0327amento'],
+    ]) {
+      expect(
+        d.withField('trigger', {...d.trigger, 'keywords': keywords}).issues,
+        isNotEmpty,
+      );
+    }
+    expect(
+      d.withField('trigger', {
+        ...d.trigger,
+        'keywords': ['orc\u0327amento'],
+      }).issues,
+      isEmpty,
+    );
+  });
   test(
     'local validation, canonical trigger, guard conditions and compatibility',
     () {

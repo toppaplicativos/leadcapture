@@ -13,6 +13,8 @@ A barra lateral desktop R35 é mantida, com navegação protegida de rascunhos.
    Eventos de WhatsApp/Leads/E-mail ainda exigem homologação da ingestão;
    a seleção não significa que o motor antigo os despacha. Palavras-chave
    normalizadas, qualquer/todas, até 20. Eventos keyword exigem uma palavra.
+   Termos vazios após normalização e duplicatas são rejeitados; palavras
+   válidas mantêm a correspondência por substring (promo / promoção).
    Agenda diária/semanal/mensal/uma vez/intervalo, horário local e fuso
    brasileiro. Uma hora por agendamento evita a combinação cartesiana do
    gerador de cron legado. Nenhum cron é gerado ou instalado.
@@ -33,7 +35,11 @@ A barra lateral desktop R35 é mantida, com navegação protegida de rascunhos.
 6. Teste fictício no servidor: mesma regra validada, mensagem/status/etiqueta
    sintéticos e quatro cenários (primeiro contato com opt-in fictício,
    consentimento ausente, retirada e saturação diária). Horário é avaliado
-   no instante do servidor com o fuso planejado. O caso positivo termina em
+   no instante do servidor com o fuso planejado; início inclusivo e fim
+   exclusivo. O futuro executor deve reutilizar draftHourAllowed e
+   draftKeywordAllowed, revalidando revisões persistidas com
+   parseAutomationDraft. Nunca reutilizar o relógio local do host no
+   helper legado. O caso positivo termina em
    "Aguardaria revisão humana". Agenda não é executada; conflito entre regras,
    cooldown real, aprovação de canal, consentimento real e quotas não são
    comprovados pelo teste de uma regra. Não confundir com a matriz de regras
@@ -75,5 +81,6 @@ por canal/finalidade; instância oficial autorizada e orçamento/quota global.
 Executor sandbox com provider falso e aprovação vinculada a versão,
 público, marca e canal; fila com pausa, stop, lease e ACK incerto em
 "Em confirmação" (sem replay de bloco), consentimento revalidado antes
-de cada despacho e deduplicação de eventos. Nenhuma ativação real ou deploy
+de cada despacho e deduplicação de eventos. Definir dia civil versus janela móvel, pausa e
+   meses sem a data planejada antes de gerar ocorrências. Nenhuma ativação real ou deploy
 sem homologação e autorização específica.

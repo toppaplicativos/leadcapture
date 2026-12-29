@@ -45,6 +45,7 @@ test('strict validation: trigger catalogue, schedule, mandatory safeguards and p
  {...definition,conditions:{...definition.conditions,review_required:false}},
  {...definition,trigger:{...definition.trigger,keywords:[]}},
  {...definition,trigger:{...definition.trigger,keywords:['Promoção','promocao']}},
+ {...definition,trigger:{...definition.trigger,keywords:['\u0301']}},
  {...definition,trigger:{...definition.trigger,event:'unverified'}},
  {...definition,pipeline:[{...definition.pipeline[0],type:'enviar_dm_wa'}]},
  {...definition,pipeline:[{...definition.pipeline[0],target:'reviewed_audience'}]},
@@ -58,6 +59,36 @@ test('strict validation: trigger catalogue, schedule, mandatory safeguards and p
  assert.equal(mod.parseAutomationDraft(planned).trigger.frequency,'semanal');
  for(const t of [{...schedule,weekdays:[]},{...schedule,time:'25:00'},{...schedule,timezone:'invalid'},{...schedule,frequency:'uma_vez',weekdays:[],date:'2027-02-30'},{...schedule,frequency:'intervalo',weekdays:[],time:null,interval_minutes:0}])assert.throws(()=>mod.parseAutomationDraft({...planned,trigger:t}));
  await assert.rejects(svc.save(a,{...body,confirm:false}),e=>e.code==='confirmation_required');
+});
+test('native keyword predicate rejects normalized empty and duplicates, preserves explicit unfiltered events and substring matching',async()=>{
+ const invalid={...definition,trigger:{...definition.trigger,keywords:['\u0301']}};
+ assert.throws(()=>mod.parseAutomationDraft(invalid),e=>e.code==='invalid_draft_keywords');
+ await assert.rejects(svc.simulate(a,{definition:invalid,synthetic:true,message:'Olá',lead_status:'new',tag:''}),e=>e.code==='invalid_draft_keywords');
+ assert.equal(mod.draftKeywordAllowed('Olá','dm_keyword',['\u0301'],'any'),false);
+ assert.equal(mod.draftKeywordAllowed('Olá','dm_keyword',[],'any'),false);
+ assert.equal(mod.draftKeywordAllowed('Olá','novo_seguidor',[],'any'),true);
+ assert.equal(mod.draftKeywordAllowed('Promoção','dm_keyword',['promo'],'any'),true);
+ assert.equal(mod.draftKeywordAllowed('ORÇAMENTO','dm_keyword',['orcamento','orçamento'],'all'),false);
+ assert.equal(mod.draftKeywordAllowed('ORÇAMENTO','dm_keyword',['orçamento'],'all'),true);
+});
+test('native hours use configured zone regardless of worker host, with exact boundaries and overnight',()=>{
+ const old=process.env.TZ;
+ try{
+  for(const host of ['UTC','America/Manaus']){
+   process.env.TZ=host;
+   const at=new Date('2027-01-05T23:30:00Z');
+   const hours={start:20,end:21,timezone:'America/Fortaleza'};
+   assert.equal(mod.draftHourAllowed(at,hours),true);
+   assert.equal(mod.draftHourAllowed(at,{...hours,timezone:'America/Manaus'}),false);
+   assert.equal(mod.draftHourAllowed(new Date('2027-01-05T23:00:00Z'),hours),true);
+   assert.equal(mod.draftHourAllowed(new Date('2027-01-06T00:00:00Z'),hours),false);
+   const overnight={...hours,start:22,end:6};
+   assert.equal(mod.draftHourAllowed(new Date('2027-01-06T01:00:00Z'),overnight),true);
+   assert.equal(mod.draftHourAllowed(new Date('2027-01-06T08:59:59Z'),overnight),true);
+   assert.equal(mod.draftHourAllowed(new Date('2027-01-06T09:00:00Z'),overnight),false);
+   assert.equal(mod.draftHourAllowed(at,{...hours,timezone:'UTC'}),false);
+  }
+ }finally{if(old===undefined)delete process.env.TZ;else process.env.TZ=old;}
 });
 test('immutable revisions, scoped receipts, optimistic version and exact replay',async()=>{
  const r=await svc.save(a,body);assert.equal(r.receipt.version,1);

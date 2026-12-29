@@ -41,8 +41,9 @@ function trigger(v:any){
   const platform=choice(v.platform,Object.keys(draftEvents) as (keyof typeof draftEvents)[]);
   const event=choice(v.event,draftEvents[platform]);
   if(!Array.isArray(v.keywords)||v.keywords.length>20)fail("invalid_draft_keywords");
-  const keywords=v.keywords.map((x:any)=>text(x,80,1));
-  if(new Set(keywords.map(normalizeText)).size!==keywords.length||(["comentario_keyword","dm_keyword"].includes(event)&&!keywords.length))fail("invalid_draft_keywords");
+  const keywords:string[]=v.keywords.map((x:any)=>text(x,80,1));
+  const normalized=keywords.map(normalizeText);
+  if(normalized.some(k=>!k)||new Set(normalized).size!==keywords.length||(["comentario_keyword","dm_keyword"].includes(event)&&!keywords.length))fail("invalid_draft_keywords");
   return {kind:"event" as const,platform,event,keywords,keyword_mode:choice(v.keyword_mode,["any","all"])};
  }
  fields(v,["kind","frequency","timezone","time","weekdays","monthdays","date","interval_minutes"]);
@@ -55,6 +56,24 @@ function trigger(v:any){
  }
  if(v.interval_minutes!==null||((frequency==="uma_vez")!==(v.date!==null)))fail("invalid_draft_schedule");
  return {kind:"schedule" as const,frequency,timezone,time:time(v.time),weekdays:wd,monthdays:md,date:v.date===null?null:date(v.date),interval_minutes:null};
+}
+// Shared native predicate: callers must validate persisted definitions with
+// parseAutomationDraft before considering execution. Never use the host clock.
+export function draftHourAllowed(at:Date,hours:{start:number;end:number;timezone:string}|null):boolean{
+ if(!Number.isFinite(at.getTime()))return false;
+ if(!hours)return true;
+ const {start,end,timezone}=hours;
+ if(!Number.isInteger(start)||!Number.isInteger(end)||start<0||start>23||end<0||end>24||start===end||!zones.includes(timezone))return false;
+ const hour=Number(new Intl.DateTimeFormat("en-US",{timeZone:timezone,hour:"2-digit",hourCycle:"h23"}).format(at));
+ return start<end?hour>=start&&hour<end:hour>=start||hour<end;
+}
+export function draftKeywordAllowed(message:string,event:string,keywords:readonly string[],mode:"all"|"any"):boolean{
+ const normalized=keywords.map(normalizeText);
+ if(normalized.some(k=>!k)||new Set(normalized).size!==normalized.length)return false;
+ if(!normalized.length)return !["comentario_keyword","dm_keyword"].includes(event);
+ const msg=normalizeText(message);
+ const matches=normalized.map(k=>msg.includes(k));
+ return mode==="all"?matches.every(Boolean):mode==="any"&&matches.some(Boolean);
 }
 export function parseAutomationDraft(v:any){
  fields(v,["title","description","trigger","conditions","pipeline","limits","priority","archived"]);
@@ -157,12 +176,8 @@ export class NativeAutomationDrafts{
   const d=parseAutomationDraft(raw.definition),message=text(raw.message,400),status=choice(raw.lead_status,statuses.filter(x=>x!=="any")),tag=text(raw.tag,60);
   return this.tx(s,async(_db,ctx)=>{
    if(!ctx.available)fail("drafts_unavailable",503);
-   const at=new Date(),hours=d.limits.hours;
-   const hour=hours?Number(new Intl.DateTimeFormat("en-US",{timeZone:hours.timezone,hour:"2-digit",hourCycle:"h23"}).format(at)):null;
-   const hourMatch=!hours||hour!==null&&(hours.start<hours.end?hour>=hours.start&&hour<hours.end:hour>=hours.start||hour<hours.end);
-   const kw=d.trigger.kind==="event"?d.trigger.keywords:[];
-   const matches=kw.map((k:string)=>normalizeText(message).includes(normalizeText(k)));
-   const keywordMatch=d.trigger.kind==="event"&&(!matches.length||(d.trigger.keyword_mode==="all"?matches.every(Boolean):matches.some(Boolean)));
+   const at=new Date(),hourMatch=draftHourAllowed(at,d.limits.hours);
+   const keywordMatch=d.trigger.kind==="event"&&draftKeywordAllowed(message,d.trigger.event,d.trigger.keywords,d.trigger.keyword_mode);
    const evaluate=(consent:boolean,optOut:boolean,saturated:boolean)=>{
     if(d.archived)return "archived";
     if(d.trigger.kind==="schedule")return "schedule_not_evaluated";

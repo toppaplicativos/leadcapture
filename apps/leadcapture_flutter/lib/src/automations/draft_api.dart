@@ -118,7 +118,7 @@ bool _text(dynamic v, int max, [int min = 0]) =>
     !RegExp(r'[\x00-\x08\x0b-\x1f\x7f]').hasMatch(v);
 String _normalize(String s) {
   const from = 'áàâãäéèêëíìîïóòôõöúùûüç', to = 'aaaaaeeeeiiiiooooouuuuc';
-  s = s.toLowerCase().trim();
+  s = s.toLowerCase().replaceAll(RegExp(r'[\u0300-\u036f]'), '').trim();
   for (var i = 0; i < from.length; i++) {
     s = s.replaceAll(from[i], to[i]);
   }
@@ -285,6 +285,7 @@ class RuleDraft {
           kws is! List ||
           kws.length > 20 ||
           kws.any((x) => !_text(x, 80, 1)) ||
+          kws.whereType<String>().any((x) => _normalize(x).isEmpty) ||
           kws.whereType<String>().map(_normalize).toSet().length !=
               kws.length ||
           (['dm_keyword', 'comentario_keyword'].contains(t['event']) &&

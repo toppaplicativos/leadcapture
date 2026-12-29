@@ -15,11 +15,11 @@ const obj=(v:any)=>typeof v==="string"?JSON.parse(v):v;
 const scope="user_id=? AND brand_id=?";
 const runScope=scope+" AND run_id=?";
 const runKey=(s:CampaignScope,id:string)=>[s.userId,s.brandId,id];
-const actions=["start","pause","stop","process","reconcile","retry","withdraw"] as const;
+const actions=["start","pause","stop","process","reconcile","retry","withdraw","grant_consent","authorize_channel","revoke_channel","approve_review"] as const;
 const scenarios=["normal","lost_ack","not_accepted","interrupted","callback_only"] as const;
 type Command={run_id:string;operation_id:string;revision:number;action:typeof actions[number];scenario:typeof scenarios[number]|null;actor:number|null};
-type Lease={seq:number;attempt:number;token:string;scenario:typeof scenarios[number]};
-const runCols="id,plan_id,plan_version,plan_fingerprint,title,account,actor_count,block_count,omitted_count,state,revision,created_at,updated_at";
+type Lease={seq:number;attempt:number;token:string;scenario:typeof scenarios[number];channelRevision?:number};
+const runCols="id,plan_id,plan_version,plan_fingerprint,title,account,actor_count,block_count,omitted_count,state,revision,created_at,updated_at,coalesce((to_jsonb(native_campaign_sandbox_runs)->>'integrated')::boolean,false) AS integrated,to_jsonb(native_campaign_sandbox_runs)->>'gate_last_block' AS gate_last_block";
 
 // The only provider is a persisted fake acceptance row. This module contains no
 // adapter, socket, recipient lookup, URL, phone, scheduling loop or dispatch hook.
@@ -43,6 +43,57 @@ export class NativeCampaignSandbox{
    if(write&&!enabled)fail("sandbox_disabled",403);
    const result=await fn(db,enabled,available);await db.query("COMMIT");return result;
   }catch(e){await db.query("ROLLBACK").catch(()=>{});throw e;}finally{db.release();}
+ }
+ private async gateAvailable(db:Db){
+  const [t]=await db.query<any[]>("SELECT to_regclass('native_campaign_sandbox_gate_channels') AS channels,to_regclass('native_campaign_sandbox_gate_subjects') AS subjects,to_regclass('native_campaign_sandbox_gate_reviews') AS reviews,EXISTS(SELECT 1 FROM information_schema.columns WHERE table_name='native_campaign_sandbox_runs' AND column_name='integrated' AND table_schema=current_schema()) AS marker");
+  return !!t[0]?.channels&&!!t[0]?.subjects&&!!t[0]?.reviews&&t[0]?.marker===true;
+ }
+ private async gateEnabled(db:Db){return process.env.NATIVE_CAMPAIGN_SANDBOX_GATES_ENABLED==="true"&&await this.gateAvailable(db);}
+ private async gateLock(db:Db,s:CampaignScope){
+  // Every mutation of the shared QA cohort uses the same brand-level transaction lock,
+  // before any run/plan rows. Never read a grant from the real campaign registry.
+  await db.query("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))",[s.userId,s.brandId+":sandbox"]);
+ }
+ private audienceFingerprint(r:any){
+  return hash([r.plan_fingerprint,r.account,"qa-marketing",Array.from({length:Number(r.actor_count)},(_,i)=>i+1)]);
+ }
+ private async gates(db:Db,s:CampaignScope,r:any){
+  if(!r.integrated)return null;
+  const active=await this.gateEnabled(db);
+  if(!active)return {active:false,channel:false,review:false,decisions:[] as any[],reason:"gate_unavailable"};
+  const [ch]=await db.query<any[]>("SELECT enabled,revision FROM native_campaign_sandbox_gate_channels WHERE "+scope+" AND account='sandbox-whatsapp'",[s.userId,s.brandId]);
+  const [decisions]=await db.query<any[]>("SELECT actor,decision,updated_at FROM native_campaign_sandbox_gate_subjects WHERE "+scope+" AND account='sandbox-whatsapp' AND purpose='qa-marketing' AND actor<=? ORDER BY actor",[s.userId,s.brandId,r.actor_count]);
+  const [reviews]=await db.query<any[]>("SELECT plan_fingerprint,audience_fingerprint,channel_revision,approved_at FROM native_campaign_sandbox_gate_reviews WHERE "+runScope+" ORDER BY channel_revision DESC LIMIT 1",runKey(s,r.id));
+  if(ch.length!==1||decisions.length!==Number(r.actor_count))return {active:false,channel:false,review:false,decisions:[] as any[],reason:"gate_unavailable"};
+  const source=await this.current(db,s,r);
+  const channel=ch[0].enabled===true;
+  const review=source&&channel&&reviews.length===1&&reviews[0].plan_fingerprint===r.plan_fingerprint&&reviews[0].audience_fingerprint===this.audienceFingerprint(r)&&Number(reviews[0].channel_revision)===Number(ch[0].revision);
+  return {active:true,channel,review,decisions,channel_revision:Number(ch[0].revision),approved_at:review?reviews[0].approved_at:null,reason:!source?"source_changed":!channel?"channel_blocked":!review?"review_required":null};
+ }
+ private async gateAction(db:Db,s:CampaignScope,r:any,c:Command){
+  const g=await this.gates(db,s,r);
+  if(!g?.active)fail("sandbox_gate_unavailable",409);
+  if(c.action==="authorize_channel"||c.action==="revoke_channel"){
+   const on=c.action==="authorize_channel";
+   if(on===g!.channel)fail("sandbox_gate_state",409);
+   await db.query("UPDATE native_campaign_sandbox_gate_channels SET enabled=?,revision=revision+1 WHERE "+scope+" AND account='sandbox-whatsapp'",[on,s.userId,s.brandId]);
+   // Revocation pauses all other running integrated queues. Historical receipts remain untouched.
+   await db.query("UPDATE native_campaign_sandbox_runs SET revision=revision+1,updated_at=now(),state=CASE WHEN state='running' THEN 'paused' ELSE state END WHERE "+scope+" AND integrated=true AND id<>?",runKey(s,r.id));
+   return !on&&r.state==="running"?"paused":undefined;
+  }
+  if(c.action==="approve_review"){
+   if(!g!.channel||g!.review||!await this.current(db,s,r,true)||["completed","stopped"].includes(r.state))fail("sandbox_gate_state",409);
+   await db.query("INSERT INTO native_campaign_sandbox_gate_reviews(user_id,brand_id,run_id,plan_fingerprint,audience_fingerprint,channel_revision) VALUES(?,?,?,?,?,?)",[...runKey(s,r.id),r.plan_fingerprint,this.audienceFingerprint(r),g!.channel_revision]);
+   return undefined;
+  }
+  const actor=g!.decisions.find(x=>x.actor===c.actor);
+  if(!actor||c.action==="grant_consent"&&actor.decision!=="pending"||c.action==="withdraw"&&actor.decision==="withdrawn")fail("sandbox_gate_state",409);
+  const grant=c.action==="grant_consent";
+  await db.query("UPDATE native_campaign_sandbox_gate_subjects SET decision=?,updated_at=now() WHERE "+scope+" AND account='sandbox-whatsapp' AND purpose='qa-marketing' AND actor=?",[grant?"granted":"withdrawn",s.userId,s.brandId,c.actor]);
+  await db.query("UPDATE native_campaign_sandbox_actors SET consent=?,withdrawn_at=CASE WHEN ? THEN NULL ELSE coalesce(withdrawn_at,now()) END WHERE "+scope+" AND actor=? AND run_id IN (SELECT id FROM native_campaign_sandbox_runs WHERE "+scope+" AND integrated=true)",[grant,grant,s.userId,s.brandId,c.actor,s.userId,s.brandId]);
+  if(!grant)await db.query("UPDATE native_campaign_sandbox_tasks SET state='blocked' WHERE "+scope+" AND actor=? AND state IN ('queued','failed') AND run_id IN (SELECT id FROM native_campaign_sandbox_runs WHERE "+scope+" AND integrated=true)",[s.userId,s.brandId,c.actor,s.userId,s.brandId]);
+  await db.query("UPDATE native_campaign_sandbox_runs r SET revision=revision+1,updated_at=now(),state=CASE WHEN r.state<>'stopped' AND NOT EXISTS(SELECT 1 FROM native_campaign_sandbox_tasks t WHERE t.user_id=r.user_id AND t.brand_id=r.brand_id AND t.run_id=r.id AND t.state NOT IN ('confirmed','blocked','cancelled')) THEN 'completed' ELSE r.state END WHERE "+scope+" AND integrated=true AND id<>?",runKey(s,r.id));
+  return undefined;
  }
  private async statusAvailable(db:Db){
   const [t]=await db.query<any[]>("SELECT to_regclass('native_campaign_sandbox_status_attempts') AS attempts,to_regclass('native_campaign_sandbox_status_events') AS events");
@@ -151,7 +202,7 @@ export class NativeCampaignSandbox{
   const ts=await this.tasks(db,s,r.id),es=await this.events(db,s,r.id);
   const [actors]=await db.query<any[]>("SELECT actor,consent,withdrawn_at FROM native_campaign_sandbox_actors WHERE "+runScope+" ORDER BY actor",runKey(s,r.id));
   const {plan_fingerprint,...safe}=r;
-  return {run:{...safe,source_current:await this.current(db,s,r),mutation_enabled:enabled,status_enabled:await this.statusEnabled(db,enabled),actors,
+  return {run:{...safe,source_current:await this.current(db,s,r),mutation_enabled:enabled,status_enabled:await this.statusEnabled(db,enabled),gates:await this.gates(db,s,r),actors,
    tasks:ts.map(({lease_token,...t})=>t),events:es},synthetic:true,dispatch_enabled:false};
  }
  async list(s:CampaignScope,raw:any){
@@ -161,7 +212,7 @@ export class NativeCampaignSandbox{
    const p=await this.plan(db,s,raw.plan_id);if(!p)fail("plan_not_found",404);
    if(Number(p.version)!==raw.version)fail("revision_conflict",409);
    const [rows]=await db.query<any[]>("SELECT id,plan_id,plan_version,title,state,revision,updated_at FROM native_campaign_sandbox_runs WHERE "+scope+" AND plan_id=? ORDER BY plan_version DESC LIMIT 20",runKey(s,raw.plan_id));
-   return {available:true,enabled,synthetic:true,dispatch_enabled:false,runs:rows};
+   return {available:true,enabled,integrated_available:enabled&&await this.gateEnabled(db),synthetic:true,dispatch_enabled:false,runs:rows};
   });
  }
  async detail(s:CampaignScope,raw:any){
@@ -169,22 +220,38 @@ export class NativeCampaignSandbox{
   return this.tx(s,false,async(db,enabled,available)=>{if(!available)fail("sandbox_unavailable",503);return this.view(db,s,await this.run(db,s,raw.run_id),enabled);});
  }
  async create(s:CampaignScope,raw:any){
-  keys(raw,["plan_id","version","synthetic","confirm"]);
+  keys(raw,["plan_id","version","synthetic","confirm",...(Object.prototype.hasOwnProperty.call(raw??{},"integrated")?["integrated"]:[])]);
+  if(raw.integrated!==undefined&&raw.integrated!==true)fail("invalid_sandbox_input");
   if(!uuid(raw.plan_id)||!Number.isSafeInteger(raw.version)||raw.version<1||raw.synthetic!==true||raw.confirm!==true)fail("sandbox_confirmation_required");
   return this.tx(s,true,async(db,enabled)=>{
-   await db.query("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))",[s.userId,s.brandId+":sandbox"]);
+   await this.gateLock(db,s);
+   if(raw.integrated===true&&!await this.gateEnabled(db))fail("sandbox_gate_unavailable",409);
    const p=await this.plan(db,s,raw.plan_id,true);if(!p)fail("plan_not_found",404);if(Number(p.version)!==raw.version)fail("revision_conflict",409);
    const snap=this.snapshot(p);if(!snap.steps.length)fail("sandbox_channel_unavailable",409);
    const id=hash([s.userId,s.brandId,p.id,p.version,"sandbox-whatsapp"]).slice(0,32);
    const [existing]=await db.query<any[]>("SELECT "+runCols+" FROM native_campaign_sandbox_runs WHERE "+scope+" AND id=?",runKey(s,id));
-   if(existing.length){if(existing[0].plan_fingerprint!==snap.fingerprint)fail("revision_conflict",409);return this.view(db,s,existing[0],enabled);}
+   if(existing.length){if(existing[0].plan_fingerprint!==snap.fingerprint||existing[0].integrated!==(raw.integrated===true))fail("revision_conflict",409);return this.view(db,s,existing[0],enabled);}
    const [totals]=await db.query<any[]>("SELECT count(*)::int AS n FROM native_campaign_sandbox_runs WHERE "+scope,[s.userId,s.brandId]);
    if(Number(totals[0].n)>=100)fail("sandbox_limit",409);
    await db.query("INSERT INTO native_campaign_sandbox_runs(user_id,brand_id,id,plan_id,plan_version,plan_fingerprint,title,account,actor_count,block_count,omitted_count,state) VALUES(?,?,?,?,?,?,?,'sandbox-whatsapp',?,?,?,'paused')",[...runKey(s,id),p.id,p.version,snap.fingerprint,p.title,snap.actors,snap.steps.length,snap.omitted]);
+   if(raw.integrated===true){
+    await db.query("UPDATE native_campaign_sandbox_runs SET integrated=true WHERE "+scope+" AND id=?",runKey(s,id));
+    await db.query("INSERT INTO native_campaign_sandbox_gate_channels(user_id,brand_id,account) VALUES(?,?,'sandbox-whatsapp') ON CONFLICT DO NOTHING",[s.userId,s.brandId]);
+    for(let i=1;i<=snap.actors;i++)await db.query("INSERT INTO native_campaign_sandbox_gate_subjects(user_id,brand_id,account,purpose,actor) VALUES(?,?,'sandbox-whatsapp','qa-marketing',?) ON CONFLICT DO NOTHING",[s.userId,s.brandId,i]);
+   }
    let seq=0;
    for(let actor=1;actor<=snap.actors;actor++){
-    await db.query("INSERT INTO native_campaign_sandbox_actors(user_id,brand_id,run_id,actor) VALUES(?,?,?,?)",[...runKey(s,id),actor]);
-    for(const b of snap.steps)await db.query("INSERT INTO native_campaign_sandbox_tasks(user_id,brand_id,run_id,seq,actor,block_id,block_type,block_order,state) VALUES(?,?,?,?,?,?,?,?,'queued')",[...runKey(s,id),++seq,actor,b.id,b.type,b.order]);
+    let decision="granted";
+    if(raw.integrated===true){
+     const [d]=await db.query<any[]>("SELECT decision FROM native_campaign_sandbox_gate_subjects WHERE "+scope+" AND account='sandbox-whatsapp' AND purpose='qa-marketing' AND actor=?",[s.userId,s.brandId,actor]);
+     decision=d[0]?.decision??"pending";
+    }
+    await db.query("INSERT INTO native_campaign_sandbox_actors(user_id,brand_id,run_id,actor,consent,withdrawn_at) VALUES(?,?,?,?,?,CASE WHEN ? THEN now() ELSE NULL END)",[...runKey(s,id),actor,decision==="granted",decision==="withdrawn"]);
+    for(const b of snap.steps)await db.query("INSERT INTO native_campaign_sandbox_tasks(user_id,brand_id,run_id,seq,actor,block_id,block_type,block_order,state) VALUES(?,?,?,?,?,?,?,?,?)",[...runKey(s,id),++seq,actor,b.id,b.type,b.order,decision==="withdrawn"?"blocked":"queued"]);
+   }
+   if(raw.integrated===true){
+    const ts=await this.tasks(db,s,id);
+    if(ts.every(t=>t.state==="blocked"))await db.query("UPDATE native_campaign_sandbox_runs SET state='completed' WHERE "+scope+" AND id=?",runKey(s,id));
    }
    return this.view(db,s,await this.run(db,s,id),enabled);
   });
@@ -208,24 +275,34 @@ export class NativeCampaignSandbox{
   keys(raw,["run_id","operation_id","revision","action","scenario","actor"]);
   if(!uuid(raw.run_id)||!uuid(raw.operation_id)||!Number.isSafeInteger(raw.revision)||raw.revision<1||!actions.includes(raw.action)||
    (raw.action==="process"?!scenarios.includes(raw.scenario):raw.scenario!==null)||
-   (raw.action==="withdraw"?(!Number.isInteger(raw.actor)||raw.actor<1||raw.actor>3):raw.actor!==null))fail("invalid_sandbox_input");
+   (["withdraw","grant_consent"].includes(raw.action)?(!Number.isInteger(raw.actor)||raw.actor<1||raw.actor>3):raw.actor!==null))fail("invalid_sandbox_input");
   return raw;
  }
  async command(s:CampaignScope,raw:any){
   const c=this.parse(raw);const fingerprint=hash([c.run_id,c.revision,c.action,c.scenario,c.actor]);
   const reserve=await this.tx<Lease|null>(s,true,async db=>{
+   await this.gateLock(db,s);
    const r=await this.run(db,s,c.run_id,true);
    const [prior]=await db.query<any[]>("SELECT fingerprint FROM native_campaign_sandbox_commands WHERE "+runScope+" AND operation_id=?",[...runKey(s,r.id),c.operation_id]);
    if(prior.length){if(prior[0].fingerprint!==fingerprint)fail("idempotency_conflict",409);return null;}
    if(Number(r.revision)!==c.revision)fail("revision_conflict",409);
-   if(["start","process","retry"].includes(c.action)){
+   if(["start","process","retry","authorize_channel","approve_review","grant_consent"].includes(c.action)){
     const [n]=await db.query<any[]>("SELECT count(*)::int AS n FROM native_campaign_sandbox_commands WHERE "+runScope,runKey(s,r.id));
     if(Number(n[0]?.n)>=1000)fail("sandbox_limit",409);
    }
    const ts=await this.tasks(db,s,r.id),pending=ts.find(t=>["leased","uncertain","failed"].includes(t.state)),next=ts.find(t=>t.state==="queued");
    let lease:Lease|null=null,state:string|undefined;
    if(["start","process","retry"].includes(c.action)&&!await this.current(db,s,r,true))fail("revision_conflict",409);
-   if(c.action==="start"){
+   const gate=await this.gates(db,s,r);
+   if(r.integrated&&["start","process","retry"].includes(c.action)){
+    if(!gate?.active||gate.reason)fail(gate?.reason==="channel_blocked"?"sandbox_gate_channel":gate?.reason==="review_required"?"sandbox_gate_review":"sandbox_gate_unavailable",409);
+    const actor=c.action==="retry"?pending?.actor:next?.actor;
+    if(actor&&gate!.decisions.find(x=>x.actor===actor)?.decision!=="granted")fail("sandbox_gate_consent",409);
+   }
+   if(["grant_consent","authorize_channel","revoke_channel","approve_review"].includes(c.action)||r.integrated&&c.action==="withdraw"){
+    if(!r.integrated)fail("sandbox_gate_unavailable",409);
+    state=await this.gateAction(db,s,r,c);
+   }else if(c.action==="start"){
     if(r.state!=="paused")fail("sandbox_state_conflict",409);
     state="running";
    }else if(c.action==="pause"){
@@ -243,7 +320,7 @@ export class NativeCampaignSandbox{
     const [a]=await db.query<any[]>("SELECT consent FROM native_campaign_sandbox_actors WHERE "+runScope+" AND actor=?",[...runKey(s,r.id),next.actor]);
     if(a.length!==1||a[0].consent!==true){await this.change(db,s,r.id,next.seq,"blocked");}
     else{
-     lease={seq:next.seq,attempt:Number(next.attempts)+1,token:randomUUID(),scenario:c.scenario!};
+     lease={seq:next.seq,attempt:Number(next.attempts)+1,token:randomUUID(),scenario:c.scenario!,channelRevision:gate?.channel_revision};
      await db.query("UPDATE native_campaign_sandbox_tasks SET state='leased',attempts=attempts+1,lease_token=?,lease_until=now()+interval '30 seconds' WHERE "+runScope+" AND seq=?",[lease.token,...runKey(s,r.id),next.seq]);
     }
    }else if(c.action==="reconcile"){
@@ -267,18 +344,24 @@ export class NativeCampaignSandbox{
    // Separate, durably committed fake provider acceptance. The ACK step is
    // intentionally another transaction; a crash cannot create a second acceptance.
    const accepted=await this.tx(s,true,async db=>{
+    await this.gateLock(db,s);
     const r=await this.run(db,s,c.run_id,true),ts=await this.tasks(db,s,r.id),t=ts.find(x=>x.seq===reserve.seq);
     if(!t||t.state!=="leased"||t.lease_token!==reserve.token||t.attempts!==reserve.attempt)return false;
     const [a]=await db.query<any[]>("SELECT consent FROM native_campaign_sandbox_actors WHERE "+runScope+" AND actor=?",[...runKey(s,r.id),t.actor]);
     if(t.lease_expired){await this.change(db,s,r.id,t.seq,"uncertain");await this.touch(db,s,r);return false;}
-    if(r.state!=="running"||!await this.current(db,s,r,true)||a[0]?.consent!==true){
+    const gate=await this.gates(db,s,r);
+    const gateBlock=r.integrated?(!gate?.active?"gate_unavailable":gate.reason??(gate.decisions.find(x=>x.actor===t.actor)?.decision!=="granted"?"consent_withdrawn":gate.channel_revision!==reserve.channelRevision?"authorization_changed":null)):null;
+    const denied=!!gateBlock;
+    if(r.state!=="running"||!await this.current(db,s,r,true)||a[0]?.consent!==true||denied){
      // Provably no provider event was attempted in this transaction. Release
      // and restore the attempt budget only for that proven non-attempt.
      const next=r.state==="stopped"?"cancelled":a[0]?.consent!==true?"blocked":"queued";
      await this.change(db,s,r.id,t.seq,next);
      await db.query("UPDATE native_campaign_sandbox_tasks SET attempts=attempts-1 WHERE "+runScope+" AND seq=?",[...runKey(s,r.id),t.seq]);
+     if(r.integrated&&gateBlock)await db.query("UPDATE native_campaign_sandbox_runs SET gate_last_block=? WHERE "+scope+" AND id=?",[gateBlock,...runKey(s,r.id)]);
      await this.touch(db,s,r,r.state==="running"&&next==="queued"?"paused":undefined);return false;
     }
+    if(r.integrated)await db.query("UPDATE native_campaign_sandbox_runs SET gate_last_block=NULL WHERE "+scope+" AND id=?",runKey(s,r.id));
     const outcome=reserve.scenario==="not_accepted"?"not_accepted":"accepted";
     if(outcome==="accepted"&&await this.statusEnabled(db)){
      const scopeKey=[s.userId,s.brandId,r.id,t.seq,reserve.attempt];

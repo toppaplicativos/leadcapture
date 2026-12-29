@@ -112,9 +112,14 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
 
   Future<void> create() async {
     if (busy || checkRequired || listing?.enabled != true) return;
+    final integrated =
+        listing?.integratedAvailable == true &&
+        widget.api is SandboxIntegratedBackend;
     if (!await confirm(
-      'Criar fila de laboratório?',
-      'A fila usa somente até três atores fictícios, limitada pelo teto e ritmo do planejamento. Nenhum contato real, conta conectada ou evidência do público da campanha é utilizado.',
+      integrated ? 'Criar fila protegida?' : 'Criar fila de laboratório?',
+      integrated
+          ? 'Ensaio integrado: os mesmos atores QA são compartilhados entre campanhas desta organização. Consentimento fictício, revisão e autorização do canal são independentes. Nenhum contato real.'
+          : 'A fila usa somente até três atores fictícios, limitada pelo teto e ritmo do planejamento. Nenhum contato real, conta conectada ou evidência do público da campanha é utilizado.',
       'Criar fila fictícia',
     )) {
       return;
@@ -126,11 +131,18 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
       error = null;
     });
     try {
-      final r = await widget.api.sandboxCreate(
-        widget.session,
-        widget.brand,
-        widget.plan,
-      );
+      final r = integrated
+          ? await (widget.api as SandboxIntegratedBackend)
+                .sandboxCreateIntegrated(
+                  widget.session,
+                  widget.brand,
+                  widget.plan,
+                )
+          : await widget.api.sandboxCreate(
+              widget.session,
+              widget.brand,
+              widget.plan,
+            );
       if (mounted && g == generation) {
         setState(() => run = r);
         await load(select: r.id);
@@ -160,10 +172,44 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
         )) {
       return;
     }
+    if (action == 'approve_review' &&
+        !await confirm(
+          'Aprovar esta revisão QA?',
+          '${r.title} · versão ${r.version}\n${r.actorCount} atores QA · ${r.blockCount} blocos WhatsApp · canal e limites desta versão. Aprovação não registra consentimento nem envia mensagens.',
+          'Aprovar versão',
+        )) {
+      return;
+    }
+    if (action == 'authorize_channel' &&
+        !await confirm(
+          'Autorizar canal fictício?',
+          'Somente o canal sandbox-whatsapp desta organização. Não conecta nenhuma conta real.',
+          'Autorizar QA',
+        )) {
+      return;
+    }
+    if (action == 'revoke_channel' &&
+        !await confirm(
+          'Revogar canal fictício?',
+          'Todas as filas integradas serão impedidas de avançar. Uma nova autorização exigirá outra revisão.',
+          'Revogar QA',
+        )) {
+      return;
+    }
+    if (action == 'grant_consent' &&
+        !await confirm(
+          'Simular consentimento?',
+          'Ator $actor · finalidade marketing QA. Este registro fictício não é autorização de um cliente real.',
+          'Registrar aceite QA',
+        )) {
+      return;
+    }
     if (action == 'withdraw' &&
         !await confirm(
           'Retirar consentimento fictício?',
-          'As etapas ainda não aceitas deste ator serão bloqueadas. Um aceite já registrado não é desfeito.',
+          r.integrated
+              ? 'Bloqueia este ator em todas as filas integradas da organização, mesmo em campanhas antigas. Recibos já registrados permanecem. Não há reativação automática.'
+              : 'As etapas ainda não aceitas deste ator serão bloqueadas. Um aceite já registrado não é desfeito.',
           'Confirmar retirada',
         )) {
       return;
@@ -256,6 +302,194 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
       ),
     ),
   );
+
+  static const gateReasons = {
+    'gate_unavailable': 'Proteções indisponíveis',
+    'source_changed': 'Planejamento alterado',
+    'channel_blocked': 'Canal não autorizado',
+    'review_required': 'Revisão pendente',
+    'consent_withdrawn': 'Consentimento retirado',
+    'authorization_changed': 'Autorização mudou durante a reserva',
+  };
+
+  Widget gatePanel(SandboxRun r, bool can) {
+    final g = r.gates;
+    final active = g['active'] == true,
+        authorized = g['channel'] == true,
+        reviewed = g['review'] == true;
+    Widget row(
+      IconData icon,
+      String title,
+      String subtitle,
+      bool ok,
+      Widget? action,
+    ) => Padding(
+      padding: const EdgeInsets.symmetric(vertical: 9),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          Icon(icon, size: 20, color: ok ? emerald : const Color(0xff9b681d)),
+          const SizedBox(width: 9),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13,
+                  ),
+                ),
+                Text(
+                  subtitle,
+                  style: const TextStyle(fontSize: 11, color: muted),
+                ),
+              ],
+            ),
+          ),
+          if (action != null) action,
+        ],
+      ),
+    );
+    return Container(
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: emerald.withValues(alpha: .045),
+        border: Border.all(color: emerald.withValues(alpha: .20)),
+        borderRadius: BorderRadius.circular(15),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.shield_outlined, color: emerald, size: 21),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Proteções da fila',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+              ),
+              badge(
+                r.gateReady && r.nextConsent ? 'LIBERADO QA' : 'BLOQUEADO',
+                r.gateReady && r.nextConsent
+                    ? emerald
+                    : const Color(0xff9b681d),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          const Text(
+            '3 controles independentes • coorte fictícia compartilhada',
+            style: TextStyle(fontSize: 11, color: muted),
+          ),
+          if (!r.gateReady || !r.nextConsent)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 7),
+              child: Text(
+                gateReasons[g['reason']] ??
+                    'Consentimento da próxima etapa pendente',
+                style: const TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xff9b681d),
+                ),
+              ),
+            ),
+          row(
+            Icons.hub_outlined,
+            'Canal QA',
+            authorized
+                ? 'Autorizado · revisão ${g['channel_revision']}'
+                : 'Aguardando autorização',
+            authorized,
+            TextButton(
+              onPressed: can && active
+                  ? () =>
+                        act(authorized ? 'revoke_channel' : 'authorize_channel')
+                  : null,
+              child: Text(authorized ? 'Revogar' : 'Autorizar'),
+            ),
+          ),
+          const Divider(height: 1),
+          row(
+            Icons.fact_check_outlined,
+            'Revisão do plano',
+            reviewed
+                ? 'Versão ${r.version} aprovada'
+                : 'Versão ${r.version} · ${r.actorCount} atores · ${r.blockCount} blocos',
+            reviewed,
+            TextButton(
+              onPressed:
+                  can &&
+                      active &&
+                      authorized &&
+                      !reviewed &&
+                      r.current &&
+                      !r.terminal
+                  ? () => act('approve_review')
+                  : null,
+              child: const Text('Aprovar'),
+            ),
+          ),
+          const Divider(height: 1),
+          const Padding(
+            padding: EdgeInsets.only(top: 10),
+            child: Text(
+              'Consentimento · marketing QA',
+              style: TextStyle(fontWeight: FontWeight.w800, fontSize: 13),
+            ),
+          ),
+          for (final d in r.gateDecisions)
+            row(
+              d['decision'] == 'granted'
+                  ? Icons.verified_user_outlined
+                  : Icons.person_outline,
+              'Ator ${d['actor']}',
+              switch (d['decision']) {
+                'granted' => 'Aceite QA registrado',
+                'withdrawn' => 'Retirado em todas as filas',
+                _ => 'Aguardando aceite',
+              },
+              d['decision'] == 'granted',
+              d['decision'] == 'withdrawn'
+                  ? null
+                  : Wrap(
+                      spacing: 0,
+                      children: [
+                        if (d['decision'] == 'pending')
+                          TextButton(
+                            onPressed: can && active
+                                ? () => act(
+                                    'grant_consent',
+                                    actor: d['actor'] as int,
+                                  )
+                                : null,
+                            child: Text('Aceitar ${d['actor']}'),
+                          ),
+                        IconButton(
+                          tooltip: 'Retirar ${d['actor']}',
+                          onPressed: can && active
+                              ? () => act('withdraw', actor: d['actor'] as int)
+                              : null,
+                          icon: const Icon(Icons.block, size: 18),
+                        ),
+                      ],
+                    ),
+            ),
+          if (r.data['gate_last_block'] != null) ...[
+            const Divider(height: 12),
+            Text(
+              'Última reserva interrompida: ${gateReasons[r.data['gate_last_block']] ?? 'proteção alterada'}. Nenhuma nova tentativa.',
+              style: const TextStyle(fontSize: 11, color: Color(0xff9b681d)),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 
   Widget controls(BuildContext context) {
     final r = run, l = listing;
@@ -366,7 +600,11 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
             child: FilledButton.icon(
               onPressed: busy || checkRequired || !hasWA ? null : create,
               icon: const Icon(Icons.playlist_add),
-              label: const Text('Criar fila de teste'),
+              label: Text(
+                l?.integratedAvailable == true
+                    ? 'Criar fila protegida'
+                    : 'Criar fila de teste',
+              ),
             ),
           ),
         ],
@@ -404,6 +642,7 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
                 ),
               ),
             ),
+          if (r.integrated) ...[const SizedBox(height: 12), gatePanel(r, can)],
           if (r.statusEnabled && widget.api is SandboxStatusBackend) ...[
             const SizedBox(height: 12),
             SizedBox(
@@ -433,7 +672,9 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
             children: [
               if (r.state == 'paused')
                 FilledButton.icon(
-                  onPressed: can && r.current ? () => act('start') : null,
+                  onPressed: can && r.current && r.gateReady && r.nextConsent
+                      ? () => act('start')
+                      : null,
                   icon: const Icon(Icons.play_arrow),
                   label: Text(r.revision == 1 ? 'Iniciar' : 'Retomar'),
                 ),
@@ -487,6 +728,8 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
                 onPressed:
                     can &&
                         r.current &&
+                        r.gateReady &&
+                        r.nextConsent &&
                         r.state == 'running' &&
                         pending == null &&
                         r.count('queued') > 0
@@ -545,6 +788,8 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
                       onPressed:
                           can &&
                               r.current &&
+                              r.gateReady &&
+                              r.nextConsent &&
                               !r.terminal &&
                               (pending['attempts'] as int) < 3
                           ? () => act('retry')
@@ -562,36 +807,38 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
               ),
             ),
           ],
-          const SizedBox(height: 16),
-          const Text(
-            'Consentimento fictício',
-            style: TextStyle(fontWeight: FontWeight.w800),
-          ),
-          for (final a in r.actors)
-            Row(
-              children: [
-                Icon(
-                  a['consent'] == true
-                      ? Icons.verified_user_outlined
-                      : Icons.gpp_bad_outlined,
-                  size: 17,
-                  color: a['consent'] == true ? emerald : muted,
-                ),
-                const SizedBox(width: 7),
-                Expanded(
-                  child: Text(
-                    'Ator ${a['actor']} · ${a['consent'] == true ? 'Autorizado' : 'Retirado'}',
-                    style: const TextStyle(fontSize: 12),
-                  ),
-                ),
-                TextButton(
-                  onPressed: can && !r.terminal && a['consent'] == true
-                      ? () => act('withdraw', actor: a['actor'] as int)
-                      : null,
-                  child: const Text('Retirar'),
-                ),
-              ],
+          if (!r.integrated) ...[
+            const SizedBox(height: 16),
+            const Text(
+              'Consentimento fictício',
+              style: TextStyle(fontWeight: FontWeight.w800),
             ),
+            for (final a in r.actors)
+              Row(
+                children: [
+                  Icon(
+                    a['consent'] == true
+                        ? Icons.verified_user_outlined
+                        : Icons.gpp_bad_outlined,
+                    size: 17,
+                    color: a['consent'] == true ? emerald : muted,
+                  ),
+                  const SizedBox(width: 7),
+                  Expanded(
+                    child: Text(
+                      'Ator ${a['actor']} · ${a['consent'] == true ? 'Autorizado' : 'Retirado'}',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                  TextButton(
+                    onPressed: can && !r.terminal && a['consent'] == true
+                        ? () => act('withdraw', actor: a['actor'] as int)
+                        : null,
+                    child: const Text('Retirar'),
+                  ),
+                ],
+              ),
+          ],
         ],
       ],
     );

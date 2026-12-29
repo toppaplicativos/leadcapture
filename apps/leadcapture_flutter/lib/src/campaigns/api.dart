@@ -600,6 +600,7 @@ class SandboxListing {
   SandboxListing(JsonMap j, CampaignPlan p)
     : available = j['available'] == true,
       enabled = j['enabled'] == true,
+      integratedAvailable = j['integrated_available'] == true,
       runs = objects(j['runs']) {
     if (!_sandboxMode(j) ||
         j['available'] is! bool ||
@@ -608,6 +609,7 @@ class SandboxListing {
         runs.length != (j['runs'] as List).length ||
         runs.length > 20 ||
         (!available && (enabled || runs.isNotEmpty)) ||
+        (integratedAvailable && !enabled) ||
         runs.map((x) => x['id']).toSet().length != runs.length ||
         runs.any(
           (x) =>
@@ -620,7 +622,7 @@ class SandboxListing {
       throw _bad;
     }
   }
-  final bool available, enabled;
+  final bool available, enabled, integratedAvailable;
   final List<JsonMap> runs;
 }
 
@@ -686,6 +688,59 @@ class SandboxRun {
         )) {
       throw _bad;
     }
+    if ((data.containsKey('integrated') && data['integrated'] is! bool) ||
+        (!integrated && data['gates'] != null)) {
+      throw _bad;
+    }
+    if (integrated) {
+      final g = gates;
+      final decisions = gateDecisions;
+      if (g['active'] is! bool ||
+          g['channel'] is! bool ||
+          g['review'] is! bool ||
+          (g['review'] == true && g['channel'] != true) ||
+          (g['active'] == true &&
+              g['reason'] !=
+                  (!current
+                      ? 'source_changed'
+                      : g['channel'] != true
+                      ? 'channel_blocked'
+                      : g['review'] != true
+                      ? 'review_required'
+                      : null)) ||
+          (g['active'] != true && g['reason'] != 'gate_unavailable') ||
+          g['decisions'] is! List ||
+          (g['active'] == true &&
+              (decisions.length != actorCount ||
+                  decisions.map((d) => d['actor']).toSet().length !=
+                      actorCount ||
+                  decisions.any(
+                    (d) =>
+                        ![
+                          'pending',
+                          'granted',
+                          'withdrawn',
+                        ].contains(d['decision']) ||
+                        !actors.any(
+                          (a) =>
+                              a['actor'] == d['actor'] &&
+                              a['consent'] == (d['decision'] == 'granted'),
+                        ),
+                  ))) ||
+          (g['active'] != true &&
+              (decisions.isNotEmpty ||
+                  g['channel'] == true ||
+                  g['review'] == true)) ||
+          ![
+            null,
+            'source_changed',
+            'channel_blocked',
+            'review_required',
+            'gate_unavailable',
+          ].contains(g['reason'])) {
+        throw _bad;
+      }
+    }
     if (tasks.asMap().entries.any((e) => e.value['seq'] != e.key + 1) ||
         tasks
                 .where(
@@ -745,6 +800,26 @@ class SandboxRun {
   bool get current => data['source_current'] == true;
   bool get enabled => data['mutation_enabled'] == true;
   bool get statusEnabled => data['status_enabled'] == true;
+  bool get integrated => data['integrated'] == true;
+  JsonMap get gates => object(data['gates']);
+  List<JsonMap> get gateDecisions => objects(gates['decisions']);
+  bool get gateReady =>
+      !integrated ||
+      gates['active'] == true &&
+          gates['channel'] == true &&
+          gates['review'] == true &&
+          gates['reason'] == null;
+  bool get nextConsent {
+    if (!integrated) return true;
+    final actor = (pending?['state'] == 'failed'
+        ? pending
+        : tasks.where((t) => t['state'] == 'queued').firstOrNull)?['actor'];
+    return actor == null ||
+        gateDecisions.any(
+          (d) => d['actor'] == actor && d['decision'] == 'granted',
+        );
+  }
+
   List<JsonMap> get actors => objects(data['actors']);
   List<JsonMap> get tasks => objects(data['tasks']);
   List<JsonMap> get events => objects(data['events']);
@@ -982,6 +1057,14 @@ class SandboxStatusReport {
   JsonMap get counts => object(data['counts']);
 }
 
+abstract interface class SandboxIntegratedBackend {
+  Future<SandboxRun> sandboxCreateIntegrated(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  );
+}
+
 abstract interface class SandboxStatusBackend {
   Future<SandboxStatusReport> sandboxStatus(
     Session s,
@@ -1212,7 +1295,11 @@ abstract interface class CampaignBackend {
 }
 
 class HttpCampaignBackend
-    implements CampaignBackend, ConsentLabBackend, SandboxStatusBackend {
+    implements
+        CampaignBackend,
+        ConsentLabBackend,
+        SandboxStatusBackend,
+        SandboxIntegratedBackend {
   HttpCampaignBackend({http.Client? client, String origin = apiOrigin})
     : client = client ?? http.Client(),
       origin = Uri.parse(origin) {
@@ -1269,6 +1356,13 @@ class HttpCampaignBackend
           'consent_lab_plan_required' =>
             'Salve a versão atual com um bloco WhatsApp.',
           'consent_lab_limit' => 'Limite de ensaios ou eventos atingido.',
+          'sandbox_gate_unavailable' =>
+            'Proteções integradas indisponíveis. Nenhuma nova tentativa liberada.',
+          'sandbox_gate_channel' => 'Canal QA não autorizado.',
+          'sandbox_gate_review' => 'A revisão exata precisa ser aprovada.',
+          'sandbox_gate_consent' => 'A próxima etapa não tem consentimento QA.',
+          'sandbox_gate_state' =>
+            'A proteção mudou. Atualize a fila antes de continuar.',
           'sandbox_status_disabled' =>
             'Recebimento de status QA não habilitado.',
           'sandbox_status_attempt_required' =>
@@ -1507,6 +1601,26 @@ class HttpCampaignBackend
       p.id,
     );
     if (r.version != p.version) throw _bad;
+    return r;
+  }
+
+  @override
+  Future<SandboxRun> sandboxCreateIntegrated(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  ) async {
+    final r = SandboxRun(
+      await request(s, brand, 'sandbox-create', {
+        'plan_id': p.id,
+        'version': p.version,
+        'synthetic': true,
+        'confirm': true,
+        'integrated': true,
+      }),
+      p.id,
+    );
+    if (r.version != p.version || !r.integrated) throw _bad;
     return r;
   }
 

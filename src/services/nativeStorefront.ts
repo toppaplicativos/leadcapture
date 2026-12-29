@@ -74,13 +74,39 @@ export function product(r:any){
  const purchase_limit=listable?Math.min(20,Number(r.available_qty)):0;
  return {id:String(r.id),slug:r.slug,name:str(r.name,180),subtitle:str(m.subtitle,255),description:str(r.description,5000),category:str(r.category_name,120)||"Produtos",type,cta,price_cents:price,compare_cents:compare!==null&&price!==null&&compare>price?compare:null,currency,images,features:array(m.features).filter(x=>typeof x==="string").slice(0,8).map(x=>str(x,180)),availability:mode==="coming_soon"?"coming_soon":soldOut?"unavailable":listable?"observed":"confirm",cart_eligible:listable,purchase_limit};
 }
+// Shared public projection for native catalog and HTML/PWA identity. No
+// credential, owner id, raw settings, unpublished media or private data leaks.
+export function publicStore(r:any){
+ const b=object(r.brand_json),t=object(r.theme_json),settings=object(r.settings_json),marketing=object(settings.marketing),
+  announcement=object(marketing.announcement_bar),categories=object(object(settings.design).categories_carousel),pwa=object(marketing.pwa_install||settings.pwa_install);
+ return {id:String(r.id),slug:r.slug,name:str(r.name||r.brand_name,180),description:str(b.description||b.slogan||r.slogan,500),
+  logo:publicImage(b.logo_url||r.logo_url||t.logo_url),cover:publicImage(b.cover_image||r.cover_image||t.cover_image),primary:color(b.primary_color||r.primary_color||t.primary_color),
+  open:b.status!=="fechado",announcement:announcement.enabled===true?str(announcement.text,160):"",
+  category_carousel:categories.enabled!==false,category_shape:["circle","round","rounded","square"].includes(categories.shape)?categories.shape:"rounded",
+  pwa_enabled:pwa.enabled!==false,pwa_title:str(pwa.title,80),pwa_subtitle:str(pwa.subtitle,240)};
+}
+export type PublicStoreIdentity=ReturnType<typeof publicStore>;
+export type PublicProductIdentity=ReturnType<typeof product>;
 export class NativeStorefront {
  constructor(private many=query){}
+ async identity(slug:string,productSlug?:string){
+  if(!validSlug(slug)||productSlug!==undefined&&!validSlug(productSlug))return null;
+  const stores=await this.many<any[]>(storeSql,[slug,slug]);
+  if(stores.length!==1||!validSlug(stores[0].slug))return null;
+  const row=stores[0],store=publicStore(row);
+  if(!store.name)return null;
+  if(productSlug===undefined)return {store,product:null};
+  // Same exact listing visibility/scope as the catalog, with a bounded slug predicate.
+  const sql=listingSql.replace(" ORDER BY l.position,l.id LIMIT 501"," AND l.slug=? ORDER BY l.position,l.id LIMIT 2");
+  const rows=await this.many<any[]>(sql,[row.id,row.owner_user_id,row.brand_id,productSlug]);
+  if(rows.length!==1||!str(rows[0].name))return null;
+  return {store,product:product(rows[0])};
+ }
  async catalog(slug:string){
   if(!validSlug(slug))return null;
   const stores=await this.many<any[]>(storeSql,[slug,slug]);
   if(stores.length!==1)return null;
-  const s=stores[0],b=object(s.brand_json),t=object(s.theme_json);
+  const s=stores[0];
   const rows=await this.many<any[]>(listingSql,[s.id,s.owner_user_id,s.brand_id]);
   const visible=rows.slice(0,500).filter(r=>validSlug(r.slug)&&str(r.name));
   const products=visible.map(product);
@@ -93,7 +119,6 @@ export class NativeStorefront {
     return {id:String(c.id),slug:c.slug,name:str(c.name,180),description:str(c.description,400),image:publicImage(c.image_url),product_ids:selected};
    }).filter(c=>c.product_ids.length>0);
   }catch{collections_state="unavailable";}
-  const settings=object(s.settings_json),marketing=object(settings.marketing),announcement=object(marketing.announcement_bar),categories=object(object(settings.design).categories_carousel);
-  return {store:{id:String(s.id),slug:s.slug,name:str(s.name||s.brand_name,180),description:str(b.description||b.slogan||s.slogan,500),logo:publicImage(b.logo_url||s.logo_url||t.logo_url),cover:publicImage(b.cover_image||s.cover_image||t.cover_image),primary:color(b.primary_color||s.primary_color||t.primary_color),open:b.status!=="fechado",announcement:announcement.enabled===true?str(announcement.text,160):"",category_carousel:categories.enabled!==false,category_shape:["circle","round","rounded","square"].includes(categories.shape)?categories.shape:"rounded"},products,collections,collections_state,truncated:rows.length>500};
+  return {store:publicStore(s),products,collections,collections_state,truncated:rows.length>500};
  }
 }

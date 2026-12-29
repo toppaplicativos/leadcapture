@@ -29,3 +29,8 @@ flutter:
     - family: Inter
       fonts:
         - asset: assets/fonts/Inter.ttf
+    # Flutter Web's CanvasKit otherwise downloads its default font from a CDN.
+    # Bundled SDK Roboto, Apache 2.0, only fallback; Inter remains our UI font.
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf

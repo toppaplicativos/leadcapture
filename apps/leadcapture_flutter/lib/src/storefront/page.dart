@@ -4,6 +4,7 @@ import 'api.dart';
 import 'controller.dart';
 import 'checkout.dart';
 import 'tracking.dart';
+import 'install_platform.dart';
 
 const _paper = Color(0xfffaf9f6),
     _text = Color(0xff202720),
@@ -80,12 +81,169 @@ class _StorefrontPageState extends State<StorefrontPage> {
       } else {
         Navigator.pushReplacementNamed(
           context,
-          base +
-              (widget.referral.isEmpty
-                  ? ''
-                  : '?${Uri(queryParameters: widget.referral).query}'),
+          '$base/${widget.referral.isEmpty ? '' : '?${Uri(queryParameters: widget.referral).query}'}',
         );
       }
+    }
+  }
+
+  bool get _canInstall {
+    final store = shop.data?.store;
+    if (store == null || !store.pwaEnabled) return false;
+    return ['prompt', 'ios', 'manual'].contains(storeInstallState(store.slug));
+  }
+
+  Future<void> _install() async {
+    final store = shop.data?.store;
+    if (store == null || !store.pwaEnabled) return;
+    final current = storeInstallState(store.slug);
+    if (current == 'hidden' || current == 'installed') return;
+    if (!mounted) return;
+    Future<void> runPrompt(BuildContext dialogContext) async {
+      // Call the browser prompt from the explicit button gesture, not on load.
+      final result = await promptStoreInstall(store.slug);
+      if (!mounted || !dialogContext.mounted) return;
+      Navigator.pop(dialogContext);
+      if (result == 'accepted') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Instalação solicitada pelo navegador.'),
+          ),
+        );
+      } else if (result == 'unavailable') {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Use o menu do navegador para adicionar esta loja à tela inicial.',
+            ),
+          ),
+        );
+      }
+      setState(() {});
+    }
+
+    Widget content(BuildContext ctx) => Padding(
+      padding: const EdgeInsets.all(24),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Center(
+            child: Container(
+              width: 66,
+              height: 66,
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: .1),
+                borderRadius: BorderRadius.circular(18),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: store.logo != null
+                  ? _photo(store.logo!, fit: BoxFit.contain)
+                  : Icon(Icons.install_mobile, color: accent, size: 32),
+            ),
+          ),
+          const SizedBox(height: 16),
+          Text(
+            store.pwaTitle.isNotEmpty ? store.pwaTitle : 'Instale a loja',
+            textAlign: TextAlign.center,
+            style: const TextStyle(
+              fontSize: 24,
+              fontWeight: FontWeight.w800,
+              color: _text,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            store.pwaSubtitle.isNotEmpty
+                ? store.pwaSubtitle
+                : '${store.name} sempre à mão, sem precisar buscar o link novamente.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: _sub, height: 1.4),
+          ),
+          const SizedBox(height: 20),
+          if (current == 'prompt')
+            FilledButton.icon(
+              style: FilledButton.styleFrom(
+                backgroundColor: accent,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => runPrompt(ctx),
+              icon: const Icon(Icons.download_outlined),
+              label: const Text('Instalar agora'),
+            )
+          else ...[
+            Container(
+              padding: const EdgeInsets.all(15),
+              decoration: BoxDecoration(
+                color: _paper,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(
+                    current == 'ios' ? Icons.ios_share : Icons.more_vert,
+                    color: accent,
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      current == 'ios'
+                          ? 'No Safari, toque em Compartilhar e depois em Adicionar à Tela de Início.'
+                          : 'Abra o menu do navegador. Se disponível, escolha Instalar app ou Adicionar à tela inicial.',
+                      style: const TextStyle(color: _text, height: 1.5),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            const Text(
+              'Compras e atualização de pedidos continuam precisando de internet.',
+              textAlign: TextAlign.center,
+              style: TextStyle(color: _sub, fontSize: 12),
+            ),
+            const SizedBox(height: 12),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: accent,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Entendi'),
+            ),
+          ],
+          if (current == 'prompt')
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Agora não'),
+            ),
+        ],
+      ),
+    );
+    if (MediaQuery.sizeOf(context).width < 600) {
+      await showModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        useSafeArea: true,
+        showDragHandle: true,
+        backgroundColor: Colors.white,
+        builder: (ctx) => SingleChildScrollView(child: content(ctx)),
+      );
+    } else {
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) => Dialog(
+          backgroundColor: Colors.white,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+          ),
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 450),
+            child: SingleChildScrollView(child: content(ctx)),
+          ),
+        ),
+      );
     }
   }
 
@@ -213,11 +371,24 @@ class _StorefrontPageState extends State<StorefrontPage> {
                   TextButton(onPressed: goHome, child: const Text('Vitrine')),
                   const SizedBox(width: 20),
                   TextButton(
-                    onPressed: _tracking,
+                    onPressed: data == null ? null : _tracking,
                     child: const Text('Meus pedidos'),
                   ),
                   const SizedBox(width: 20),
                 ],
+                if (_canInstall)
+                  if (MediaQuery.sizeOf(context).width >= 1100)
+                    OutlinedButton.icon(
+                      onPressed: _install,
+                      icon: const Icon(Icons.download_outlined, size: 18),
+                      label: const Text('Instalar app'),
+                    )
+                  else
+                    IconButton(
+                      tooltip: 'Instalar app da loja',
+                      onPressed: _install,
+                      icon: const Icon(Icons.download_outlined, size: 23),
+                    ),
                 IconButton(
                   tooltip: 'Sacola (${shop.count})',
                   onPressed: data == null ? null : _cart,
@@ -1568,6 +1739,9 @@ class _StorefrontPageState extends State<StorefrontPage> {
     );
   }
 
+  bool get _connectionFailed =>
+      !webOnline ||
+      (shop.error?.toLowerCase().contains('sem conexão') ?? false);
   Widget _error() => Center(
     child: Padding(
       padding: const EdgeInsets.all(28),
@@ -1577,10 +1751,21 @@ class _StorefrontPageState extends State<StorefrontPage> {
           const Icon(Icons.storefront_outlined, size: 48, color: _sub),
           const SizedBox(height: 18),
           Text(
-            shop.error ?? 'Não foi possível abrir a vitrine.',
+            _connectionFailed
+                ? 'Sem conexão com a loja'
+                : shop.error ?? 'Não foi possível abrir a vitrine.',
             textAlign: TextAlign.center,
             style: const TextStyle(fontSize: 18, fontWeight: FontWeight.w700),
           ),
+          if (_connectionFailed)
+            const Padding(
+              padding: EdgeInsets.only(top: 10),
+              child: Text(
+                'A loja precisa de internet para conferir preços, estoque e pedidos. Nenhuma compra foi enviada.',
+                textAlign: TextAlign.center,
+                style: TextStyle(color: _sub, height: 1.4),
+              ),
+            ),
           const SizedBox(height: 16),
           FilledButton(
             onPressed: shop.load,

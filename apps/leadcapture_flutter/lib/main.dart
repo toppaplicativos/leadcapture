@@ -77,8 +77,13 @@ class LeadCaptureApp extends StatelessWidget {
   final DesktopMenuStore desktopMenuStore;
   final Uri? initialTrackingUri;
   Uri? _validStoreUri(String? name) {
-    final uri = Uri.tryParse(name ?? '');
+    var uri = Uri.tryParse(name ?? '');
     if (uri == null) return null;
+    // Canonical installed store root uses /vitrine/slug/ so its manifest
+    // scope cannot bleed into another slug with the same prefix.
+    if (uri.path.startsWith('/vitrine/') && uri.path.endsWith('/')) {
+      uri = uri.replace(path: uri.path.substring(0, uri.path.length - 1));
+    }
     final parts = uri.pathSegments;
     if (parts.length != 2 && parts.length != 3 && parts.length != 4 ||
         parts.firstOrNull != 'vitrine' ||
@@ -97,7 +102,10 @@ class LeadCaptureApp extends StatelessWidget {
     final parts = uri.pathSegments;
     final args = settings.arguments;
     if (parts.length == 3 && parts[2] == 'pedido') {
-      final captured = initial && initialTrackingUri?.path == uri.path
+      final captured =
+          initial &&
+              initialTrackingUri?.path.replaceFirst(RegExp(r'/$'), '') ==
+                  uri.path
           ? initialTrackingUri!.fragment
           : '';
       final supplied = uri.fragment.isNotEmpty ? uri.fragment : captured;

@@ -1,0 +1,16 @@
+.lc-entry-preview {
+ position:fixed; inset:0; z-index:999999;
+ display:grid; place-items:center; padding:24px; background:#f7f6f2;
+ font:16px/1.55 system-ui,-apple-system,sans-serif; color:#202720;
+}
+.lc-entry-panel {
+ box-sizing:border-box; width:min(100%,520px);
+ padding:36px 30px; text-align:center; border:1px solid #e5e6e0;
+ background:#fff; border-radius:24px; box-shadow:0 10px 34px #2027200b;
+}
+.lc-entry-panel h1 {font-size:clamp(24px,5vw,38px);line-height:1.2;margin:14px 0;letter-spacing:-.04em}
+.lc-entry-panel p {margin:10px 0;color:#656b63}
+.lc-entry-panel .lc-entry-eyebrow {font-size:11px;font-weight:700;letter-spacing:.18em;color:#315443}
+.lc-entry-icon {border-radius:15px;margin:auto;display:block}
+.lc-entry-panel a {color:#315443;text-decoration:underline;font-weight:650}
+.lc-entry-panel .lc-entry-loading {font-size:13px;margin:26px 0 0}

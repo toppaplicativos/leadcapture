@@ -216,6 +216,35 @@ void main() {
     });
   }
   testWidgets(
+    'installed store slash route loads public catalog without login',
+    (tester) async {
+      tester.binding.platformDispatcher.defaultRouteNameTestValue =
+          '/vitrine/aurora/';
+      addTearDown(
+        tester.binding.platformDispatcher.clearDefaultRouteNameTestValue,
+      );
+      final api = ShopFake();
+      await tester.pumpWidget(
+        LeadCaptureApp(
+          backend: FakeBackend(),
+          store: MemoryStore(),
+          workspace: Ws(),
+          storefront: api,
+          shoppingStore: CartMemory(),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(api.calls, 1);
+      expect(find.text('Aurora Studio'), findsWidgets);
+      expect(find.text('Kit essencial'), findsOneWidget);
+      expect(
+        tester.state<NavigatorState>(find.byType(Navigator).first).canPop(),
+        false,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets(
     'initial buyer deep link loads one public catalogue without landing',
     (tester) async {
       tester.view.physicalSize = const Size(390, 844);

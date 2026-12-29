@@ -108,6 +108,9 @@ class PublicStore {
       announcement = _str(j['announcement']),
       categoryCarousel = j['category_carousel'] != false,
       categoryShape = _str(j['category_shape']),
+      pwaEnabled = j['pwa_enabled'] != false,
+      pwaTitle = _str(j['pwa_title']),
+      pwaSubtitle = _str(j['pwa_subtitle']),
       logo = publicPhoto(j['logo']),
       cover = publicPhoto(j['cover']);
   final String id,
@@ -116,8 +119,10 @@ class PublicStore {
       description,
       primary,
       announcement,
-      categoryShape;
-  final bool open, categoryCarousel;
+      categoryShape,
+      pwaTitle,
+      pwaSubtitle;
+  final bool open, categoryCarousel, pwaEnabled;
   final String? logo, cover;
 }
 

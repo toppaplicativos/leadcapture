@@ -145,3 +145,15 @@ O build JS é o primeiro alvo; WebAssembly ainda não está homologado devido à
 - O motor de pedidos públicos antigo (`src/routes/storefront.ts`, POST `/stores/:slug/orders`) considera ausência de registro de inventário como zero e cria pedido antes da reserva legada; não foi demonstrada atomicidade uniforme com o novo motor/guardas de estoque. **A revisão de compra não cria pedido, transfere sacola, reserva, calcula frete, aciona cliente ou pagamento.** A loja original continua acessível com links e parâmetros de indicação/cupons permitidos, sem substituição das URLs públicas existentes. Checkout transacional nativo, variantes, serviços, regras de entrega, cupom/afiliado e cobrança devem ser homologados antes do piloto de vendas.
 - O worker guarda apenas o shell versionado, incluindo acesso direto às rotas de vitrine; API/imagens/carrinho não entram no cache de recursos do worker. Sem conexão, é exibida recuperação, não oferta ou disponibilidade antiga. O PWA por domínio e marca da loja original, SEO SSR, manifestos de instalação específicos, landing personalizada, clube, avaliações, histórico e checkout legado mantêm suas URLs originais. A rota nativa é piloto separada, não substituição do acesso inicial público de clientes.
 - QA: Flutter unit/widget nos três tamanhos e rota direta, testes do SQL real em PGlite com duas marcas/owners e isolamento de rascunhos; comparativos Chromium usando a mesma loja/dados/imagens fictícios. Nenhum deploy, pedido, pagamento, migração ou escrita real.
+
+### Rodada 21 — PWA da vitrine por marca
+- Preview web isolado opcional, com identidade do catálogo, metadados HTML
+  e loading de marca antes do Flutter; manifest/ícone próprios por loja,
+  instalação explícita no navegador, rota canônica e manutenção dos deep links.
+  Acompanhamento seguro não fornece manifest, código ou dados pessoais no HTML.
+- O worker protege preços e pedidos: somente shell estático é armazenado;
+  a tela informa indisponibilidade offline em vez de sugerir compra. Identidade
+  da loja e configuração do convite vêm da mesma regra administrativa existente.
+- Configuração, testes e limites em
+  [docs/native-pwa-preview.md](../../docs/native-pwa-preview.md). Sem deploy,
+  instalação real ou alterações no PWA/rotas de produção.

@@ -92,6 +92,19 @@ test('fresh reads detect changed price, inventory/reservations, and no backgroun
  await pg.exec("UPDATE storefront_products SET metadata_json=metadata_json-'volume_pricing' WHERE id='lkit'");
  assert.equal(by(await get(),'lkit').cart_eligible,true);assert.ok(calls.every(s=>/^SELECT/i.test(s)));
 });
+test('native SEO/PWA identity shares active scope and public fields, alias canonicalization and product visibility',async()=>{
+ const page=await svc.identity('aurora-antiga','kit');
+ assert.equal(page.store.slug,'aurora');assert.equal(page.store.id,'sa');assert.equal(page.product.id,'lkit');
+ assert.ok(!JSON.stringify(page).includes('do not expose'));assert.ok(!JSON.stringify(page).includes('private'));
+ assert.equal((await svc.identity('aurora')).product,null);
+ for(const product of ['draft','foreign','wrong','inactive','bad','b','absent'])assert.equal(await svc.identity('aurora',product),null);
+ for(const slug of ['draft','archived','foreign-owner','absent'])assert.equal(await svc.identity(slug),null);
+ await pg.exec(`ALTER TABLE storefront_stores ADD COLUMN settings_json jsonb;
+  UPDATE storefront_stores SET settings_json='{"marketing":{"pwa_install":{"enabled":false,"title":"Seu app","subtitle":"Sua loja"}}}' WHERE id='sa'`);
+ const disabled=await svc.identity('aurora');
+ assert.equal(disabled.store.pwa_enabled,false);assert.equal(disabled.store.pwa_title,'Seu app');
+ assert.equal((await get()).store.pwa_enabled,false);
+});
 test('duplicate or conflicting source mapping and deactivated source fail closed',async()=>{
  await pg.exec("INSERT INTO storefront_products SELECT 'dup',store_id,'kit-duplicate',name,description,category,price,compare_at_price,currency,images_json,variants_json,metadata_json,is_active,position+1 FROM storefront_products WHERE id='lkit'");
  assert.equal(by(await get(),'lkit'),undefined);assert.equal(by(await get(),'dup'),undefined);
@@ -100,4 +113,5 @@ test('duplicate or conflicting source mapping and deactivated source fail closed
  await pg.exec("UPDATE products SET active=true WHERE id='kit'; UPDATE storefront_stores SET status='archived' WHERE id='sa'");
  assert.equal(await get(),null);
 });
+test.after(()=>pg.close());
 }

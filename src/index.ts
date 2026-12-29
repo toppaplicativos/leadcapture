@@ -114,6 +114,7 @@ import affiliateProgramsRoutes from "./routes/affiliatePrograms";
 import inventoryRoutes from "./routes/inventory";
 import publicOnboardingRoutes from "./routes/publicOnboarding";
 import publicPwaRoutes from "./routes/publicPwa";
+import {nativeFlutterWebFromEnv} from "./routes/nativeFlutterWeb";
 import publicAffiliateRoutes from "./routes/publicAffiliate";
 import landingChatRoutes from "./routes/landingChat";
 import adminAgentRoutes from "./routes/adminAgent";
@@ -472,6 +473,11 @@ const CUSTOM_DOMAIN_PAGES: Record<string, string> = {
   "/pedido": "catalogo-pedido.html",
   "/historico": "catalogo-historico.html",
 };
+
+// Dedicated, opt-in native preview host only: do not change the React/public
+// domain routing or old PWA worker while native store parity is being validated.
+const nativeFlutterWeb=nativeFlutterWebFromEnv();
+if(nativeFlutterWeb)app.use(nativeFlutterWeb);
 
 app.use(async (req: express.Request, res: express.Response, next: express.NextFunction) => {
   const host = extractHostname(req);

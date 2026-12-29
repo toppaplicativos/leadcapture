@@ -529,7 +529,127 @@ abstract interface class AutomationDraftBackend {
   );
 }
 
-class HttpAutomationDraftBackend implements AutomationDraftBackend {
+abstract interface class AutomationLabBackend {
+  Future<RuleLabReport> laboratory(
+    Session s,
+    String brand,
+    RuleDraft rule,
+    JsonMap inputs,
+  );
+}
+
+const labScenarios = {
+  'single': 'Primeiro contato',
+  'repeat': 'Mesmo ator · 4 eventos',
+  'burst': 'Rajada · atores distintos',
+  'duplicate': 'Evento repetido',
+  'no_consent': 'Sem consentimento',
+  'withdraw': 'Revogação após 1 segundo',
+  'wrong_event': 'Evento incompatível',
+};
+const labOutcomes = {
+  ...draftResultLabels,
+  'admitted': 'Sequência admitida (QA)',
+  'duplicate_event': 'Evento repetido ignorado',
+  'event_mismatch': 'Gatilho incompatível',
+  'actor_limit': 'Limite por ator',
+  'cooldown': 'Intervalo mínimo',
+  'hourly_limit': 'Limite da última hora',
+  'withdrawn': 'Consentimento retirado (QA)',
+  'pending_clock': 'Além do relógio simulado',
+  'prior_step_blocked': 'Etapa anterior bloqueada',
+};
+const labCountKeys = [
+  'triggers',
+  'admitted',
+  'excluded',
+  'review',
+  'blocked',
+  'pending',
+  'duplicates',
+];
+
+class RuleLabReport {
+  RuleLabReport(JsonMap j, RuleDraft rule, JsonMap input)
+    : start = str(j['start_at']),
+      end = str(j['end_at']),
+      zone = str(j['timezone']),
+      truncated = j['truncated'] == true,
+      counts = object(j['counts']),
+      rows = objects(j['rows']),
+      occurrences = j['occurrence_count'] is int ? j['occurrence_count'] : -1 {
+    final a = DateTime.tryParse(start), b = DateTime.tryParse(end);
+    if (j['mode'] != 'synthetic_sequence_lab' ||
+        j['execution_enabled'] != false ||
+        j['id'] != rule.id ||
+        j['version'] != rule.version ||
+        j['scenario'] != input['scenario'] ||
+        start != input['start_at'] ||
+        a == null ||
+        b == null ||
+        b.difference(a) != Duration(hours: input['hours'] as int) ||
+        !draftZones.containsKey(zone) ||
+        j['truncated'] is! bool ||
+        !_int(occurrences, 0, 24) ||
+        !_strictKeys(counts, labCountKeys) ||
+        counts.values.any((x) => !_int(x, 0, 300)) ||
+        counts['admitted'] + counts['excluded'] != counts['triggers'] ||
+        j['rows'] is! List ||
+        rows.length != (j['rows'] as List).length ||
+        rows.length > 330 ||
+        rows.any(
+          (r) =>
+              DateTime.tryParse(str(r['at'])) == null ||
+              r['actor'] is! String ||
+              !RegExp(r'^QA-[0-9]{1,2}$').hasMatch(r['actor']) ||
+              !['trigger', 'withdrawal', 'step'].contains(r['kind']) ||
+              !labOutcomes.containsKey(r['outcome']) ||
+              (r['kind'] == 'step' &&
+                  (!_int(r['step'], 1, rule.steps.length) ||
+                      r['action'] !=
+                          rule.steps[(r['step'] as int) - 1]['type'] ||
+                      r['target'] !=
+                          rule.steps[(r['step'] as int) - 1]['target'])),
+        )) {
+      throw _bad;
+    }
+    final triggerRows = rows.where((r) => r['kind'] == 'trigger').toList();
+    final steps = rows.where((r) => r['kind'] == 'step').toList();
+    final reviews = steps
+        .where((r) => r['outcome'] == 'review_required')
+        .length;
+    final waiting = steps.where((r) => r['outcome'] == 'pending_clock').length;
+    if (triggerRows.length != counts['triggers'] ||
+        triggerRows.where((r) => r['outcome'] == 'admitted').length !=
+            counts['admitted'] ||
+        triggerRows.where((r) => r['outcome'] == 'duplicate_event').length !=
+            counts['duplicates'] ||
+        reviews != counts['review'] ||
+        waiting != counts['pending'] ||
+        steps.length - reviews - waiting != counts['blocked'] ||
+        steps.length != (counts['admitted'] as int) * rule.steps.length ||
+        rows.any(
+          (r) =>
+              DateTime.parse(str(r['at'])).isBefore(a) ||
+              (DateTime.parse(str(r['at'])).isAfter(b) &&
+                  !(r['kind'] == 'step' &&
+                      [
+                        'pending_clock',
+                        'prior_step_blocked',
+                      ].contains(r['outcome']))),
+        )) {
+      throw _bad;
+    }
+  }
+  final String start, end, zone;
+  final bool truncated;
+  final int occurrences;
+  final JsonMap counts;
+  final List<JsonMap> rows;
+}
+
+class HttpAutomationDraftBackend
+    implements AutomationDraftBackend, AutomationLabBackend {
   HttpAutomationDraftBackend(this.http);
   final HttpAutomationBackend http;
   Future<JsonMap> request(Session s, String b, String path, JsonMap raw) =>
@@ -590,5 +710,21 @@ class HttpAutomationDraftBackend implements AutomationDraftBackend {
       'lead_status': status,
       'tag': tag,
     }),
+  );
+  @override
+  Future<RuleLabReport> laboratory(
+    Session s,
+    String b,
+    RuleDraft rule,
+    JsonMap inputs,
+  ) async => RuleLabReport(
+    await request(s, b, 'laboratory', {
+      'id': rule.id,
+      'version': rule.version,
+      'synthetic': true,
+      ...inputs,
+    }),
+    rule,
+    inputs,
   );
 }

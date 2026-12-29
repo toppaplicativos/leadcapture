@@ -121,6 +121,72 @@ test('synthetic draft scenarios fail closed on consent withdrawal, keywords, sat
  assert.equal((await pg.query("SELECT status FROM automation_definitions WHERE id='live'")).rows[0].status,'live');
  assert.equal((await pg.query("SELECT COUNT(*)::int AS n FROM automation_definition_runs")).rows[0].n,1);
 });
+const labRaw={id,version:1,synthetic:true,start_at:"2027-01-05T23:00:00.000Z",hours:6,scenario:"single",message:"ORÇAMENTO",lead_status:"new",tag:""};
+const runLab=(def,patch={})=>mod.replayAutomationLab(def,mod.parseLabInput({...labRaw,...patch}));
+const step2={...definition.pipeline[0],id:'5'.repeat(32),delay_seconds:60};
+const sequence={...definition,pipeline:[definition.pipeline[0],step2]};
+test('laboratory reads exact immutable revision, pilot and brand; deterministic and no writes',async()=>{
+ const before=sqlCalls.length;
+ const a1=await svc.laboratory(a,labRaw),a2=await svc.laboratory(a,labRaw);
+ assert.deepEqual(clean(a1),clean(a2));assert.equal(a1.version,1);assert.equal(a1.counts.admitted,1);assert.equal(a1.counts.review,1);
+ assert.equal((await svc.laboratory(a,{...labRaw,version:2})).rows[0].outcome,'keyword_mismatch');
+ for(const scope of [b,other])await assert.rejects(svc.laboratory(scope,labRaw),e=>e.code==='draft_not_found');
+ await assert.rejects(svc.laboratory(a,{...labRaw,version:100}),e=>e.code==='draft_not_found');
+ for(const patch of [{synthetic:false},{hours:49},{start_at:'2027-02-30T23:00:00.000Z'},{scenario:'actual'},{phone:'private'},{definition}])await assert.rejects(svc.laboratory(a,{...labRaw,...patch}),e=>e.status===400);
+ process.env.NATIVE_AUTOMATION_DRAFTS_ENABLED='false';
+ await assert.rejects(svc.laboratory(a,labRaw),e=>e.code==='pilot_disabled');
+ process.env.NATIVE_AUTOMATION_DRAFTS_ENABLED='true';
+ assert.ok(sqlCalls.slice(before).every(s=>/^(SELECT|BEGIN|COMMIT|ROLLBACK|SET LOCAL)/i.test(s)));
+});
+test('sequence delay, dedup, no consent, wrong event, revocation, horizon',()=>{
+ const r=runLab(sequence);assert.deepEqual(clean(r.rows.map(x=>[x.outcome,x.at])),[
+ ['admitted','2027-01-05T23:00:00.000Z'],['review_required','2027-01-05T23:00:00.000Z'],['review_required','2027-01-05T23:01:00.000Z']]);
+ assert.equal(runLab(sequence,{scenario:'duplicate'}).counts.duplicates,1);
+ assert.equal(runLab(sequence,{scenario:'duplicate'}).counts.review,2);
+ assert.equal(runLab(sequence,{scenario:'no_consent'}).counts.review,0);
+ assert.equal(runLab(sequence,{scenario:'wrong_event'}).rows[0].outcome,'event_mismatch');
+ const withdrawn=runLab(sequence,{scenario:'withdraw'});assert.equal(withdrawn.counts.review,1);assert.equal(withdrawn.counts.blocked,1);
+ assert.equal(withdrawn.rows.at(-1).outcome,'opted_out');
+ const deferred=runLab({...sequence,pipeline:[{...sequence.pipeline[0],delay_seconds:7200},step2]},{hours:1});assert.equal(deferred.counts.pending,2);assert.equal(deferred.counts.review,0);
+});
+test('conditions, rolling window, cooldown, hour and civil day boundaries',()=>{
+ assert.equal(runLab({...sequence,conditions:{...sequence.conditions,required_tag:'VIP'}}).rows[0].outcome,'tag_mismatch');
+ assert.equal(runLab({...sequence,conditions:{...sequence.conditions,required_tag:'\u0301'}}).rows[0].outcome,'tag_mismatch');
+ assert.equal(runLab({...sequence,conditions:{...sequence.conditions,lead_status:'replied'}}).rows[0].outcome,'status_mismatch');
+ assert.equal(runLab({...sequence,archived:true}).rows[0].outcome,'archived');
+ assert.equal(runLab(sequence,{scenario:'repeat'}).counts.admitted,1);
+ const repeat=runLab({...sequence,limits:{...sequence.limits,per_actor:4}},{scenario:'repeat'});
+ assert.ok(repeat.rows.some(x=>x.outcome==='cooldown'));
+ const sliding=runLab({...sequence,limits:{...sequence.limits,per_actor:1,window_seconds:60,cooldown_seconds:0}},{scenario:'repeat'});
+ assert.equal(sliding.counts.admitted,4);
+ const hour=runLab({...sequence,limits:{...sequence.limits,per_hour:2}},{scenario:'burst'});
+ assert.equal(hour.counts.admitted,2);assert.equal(hour.rows.filter(x=>x.outcome==='hourly_limit').length,10);
+ const daily=runLab({...sequence,limits:{...sequence.limits,per_hour:2,per_day:2}},{scenario:'burst'});
+ assert.equal(daily.counts.admitted,2);
+ const overnight=runLab({...sequence,limits:{...sequence.limits,hours:{start:20,end:21,timezone:'America/Fortaleza'}}},{start_at:'2027-01-05T23:59:00.000Z'});
+ assert.equal(overnight.counts.review,1);assert.equal(overnight.rows.at(-1).outcome,'outside_hours');
+ assert.equal(runLab({...sequence,limits:{...sequence.limits,hours:{start:22,end:6,timezone:'America/Fortaleza'}}},{start_at:'2027-01-06T01:00:00.000Z'}).counts.review,2);
+});
+const sched=(patch={})=>({...sequence,trigger:{kind:'schedule',frequency:'diario',timezone:'America/Fortaleza',time:'09:00',weekdays:[],monthdays:[],date:null,interval_minutes:null,...patch},pipeline:sequence.pipeline.map(x=>({...x,target:'reviewed_audience'})),limits:{...sequence.limits,per_actor:50,per_hour:50,per_day:50,cooldown_seconds:0}});
+test('scheduled occurrences: local daily, weekly, monthly, one-shot and interval anchor',()=>{
+ const input={start_at:'2027-01-05T11:00:00.000Z',hours:26};
+ const daily=runLab(sched(),input);assert.equal(daily.occurrence_count,2);assert.equal(daily.rows[0].at,'2027-01-05T12:00:00.000Z');
+ assert.equal(runLab(sched({frequency:'semanal',weekdays:[2]}),input).occurrence_count,1);
+ assert.equal(runLab(sched({frequency:'mensal',monthdays:[6]}),input).rows[0].at,'2027-01-06T12:00:00.000Z');
+ assert.equal(runLab(sched({frequency:'uma_vez',date:'2027-01-06'}),input).occurrence_count,1);
+ assert.equal(runLab(sched({frequency:'uma_vez',date:'2027-01-08'}),input).occurrence_count,0);
+ const interval=runLab(sched({frequency:'intervalo',time:null,interval_minutes:60}),{...input,hours:2});
+ assert.equal(interval.occurrence_count,2);assert.equal(interval.rows[0].at,'2027-01-05T12:00:00.000Z');assert.equal(interval.counts.pending,1);
+ const capped=runLab(sched({frequency:'intervalo',time:null,interval_minutes:1}),{...input,hours:48});
+ assert.equal(capped.occurrence_count,24);assert.equal(capped.truncated,true);
+ assert.throws(()=>runLab(sched(),{...input,scenario:'wrong_event'}),e=>e.code==='invalid_lab_scenario');
+});
+test('civil-day cap resets at local midnight, independently of hourly window',()=>{
+ const def=sched({frequency:'intervalo',time:null,interval_minutes:30});
+ const r=runLab({...def,limits:{...def.limits,per_actor:1,per_hour:1,per_day:1,window_seconds:60}},{start_at:'2027-01-06T01:00:00.000Z',hours:4,scenario:'burst'});
+ assert.ok(r.rows.some(x=>x.outcome==='daily_limit'));
+ assert.equal(r.counts.admitted,2);
+});
 test('HTTP authorization: scope, affiliate, entitlement and no runtime endpoint',async()=>{
  const express=require('express');const routes=load('../src/routes/nativeAutomationDrafts.ts',{express,
  '../middleware/auth':{authMiddleware:(req,res,next)=>{if(!req.headers.authorization)return res.status(401).end();req.user={userId:'owner',role:'org'};next();}},
@@ -138,6 +204,8 @@ test('HTTP authorization: scope, affiliate, entitlement and no runtime endpoint'
  assert.equal((await post('/list',{...auth,'x-fixture-affiliate':'yes'},{offset:0})).status,403);
  assert.equal((await post('/list',{...auth,'x-brand-id':'b'},{offset:0})).status,403);
  const r=await post('/detail',auth,{id,version:1});assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal((await r.json()).draft.version,1);
+ const lab=await post('/laboratory',auth,labRaw);assert.equal(lab.status,200);assert.equal((await lab.json()).counts.admitted,1);
+ assert.equal((await post('/laboratory',{...auth,'x-brand-id':'b'},labRaw)).status,403);
  assert.equal((await post('/execute',auth,{})).status,404);assert.equal((await post('/activate',auth,{})).status,404);
  }finally{await new Promise(r=>server.close(r));}
 });

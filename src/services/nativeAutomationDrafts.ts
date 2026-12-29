@@ -106,6 +106,126 @@ export function parseAutomationDraft(v:any){
  if(typeof v.archived!=="boolean")fail("invalid_draft_archive");
  return {title:text(v.title,120,1),description:text(v.description,800),trigger:tr,conditions,pipeline,limits,priority:int(v.priority,1,1000),archived:v.archived};
 }
+// Deterministic, bounded replay of a single immutable revision. No adapter,
+// scheduler, contact lookup, provider, or database write is reachable here.
+const labCases=["single","repeat","burst","duplicate","no_consent","withdraw","wrong_event"] as const;
+type LabRow={at:string;actor:string;event:string;kind:"trigger"|"step"|"withdrawal";outcome:string;step?:number;action?:string;target?:string};
+const iso=(n:number)=>new Date(n).toISOString();
+const labStart=(v:any)=>{
+ if(typeof v!=="string"||!/^20[2-9]\d-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(v)||!Number.isFinite(Date.parse(v))||iso(Date.parse(v))!==v)fail("invalid_lab_clock");
+ return Date.parse(v);
+};
+export function parseLabInput(raw:any){
+ fields(raw,["id","version","synthetic","start_at","hours","scenario","message","lead_status","tag"]);
+ if(raw.synthetic!==true||!uuid(raw.id))fail("synthetic_required");
+ return {id:raw.id as string,version:int(raw.version,1,100),start:labStart(raw.start_at),hours:int(raw.hours,1,48),scenario:choice(raw.scenario,labCases),message:text(raw.message,400),status:choice(raw.lead_status,statuses.filter(x=>x!=="any")),tag:text(raw.tag,60)};
+}
+type LabInput=ReturnType<typeof parseLabInput>;
+type LabDefinition=ReturnType<typeof parseAutomationDraft>;
+function occurrences(tr:Extract<LabDefinition["trigger"],{kind:"schedule"}>,start:number,end:number){
+ const times:number[]=[];let truncated=false;
+ const add=(n:number)=>{if(times.length>=24){truncated=true;return false;}times.push(n);return true;};
+ if(tr.frequency==="intervalo"){
+  const period=tr.interval_minutes!*60000;
+  // The laboratory clock is the explicit anchor. No assumed real last_run_at.
+  for(let t=start+period;t<=end;t+=period)if(!add(t))break;
+ }else{
+  const f=new Intl.DateTimeFormat("en-CA",{timeZone:tr.timezone,year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",hourCycle:"h23"});
+  for(let t=start;t<=end;t+=60000){
+   const p=Object.fromEntries(f.formatToParts(new Date(t)).map(x=>[x.type,x.value]));
+   const day=p.year+"-"+p.month+"-"+p.day;
+   if(p.hour+":"+p.minute!==tr.time)continue;
+   if(tr.frequency==="uma_vez"&&day!==tr.date)continue;
+   if(tr.frequency==="semanal"&&!tr.weekdays.includes(new Date(day+"T00:00:00Z").getUTCDay()))continue;
+   if(tr.frequency==="mensal"&&!tr.monthdays.includes(Number(p.day)))continue;
+   if(!add(t))break;
+  }
+ }
+ return {times,truncated};
+}
+export function replayAutomationLab(definition:unknown,raw:LabInput){
+ const d=parseAutomationDraft(definition),start=raw.start,end=start+raw.hours*3600000;
+ if(d.trigger.kind==="schedule"&&["repeat","wrong_event"].includes(raw.scenario))fail("invalid_lab_scenario");
+ const zone=d.limits.hours?.timezone??(d.trigger.kind==="schedule"?d.trigger.timezone:"America/Fortaleza");
+ const dayfmt=new Intl.DateTimeFormat("en-CA",{timeZone:zone,year:"numeric",month:"2-digit",day:"2-digit"});
+ const day=(t:number)=>dayfmt.format(new Date(t));
+ const rows:LabRow[]=[],seen=new Set<string>(),starts:{actor:string;at:number}[]=[],withdrawn=new Set<string>();
+ type Event={kind:"trigger"|"step"|"withdrawal";at:number;actor:string;event:string;step?:number;platform?:string;eventType?:string;serial:number};
+ const pending:Event[]=[];let serial=0;
+ const push=(e:Omit<Event,"serial">)=>pending.push({...e,serial:serial++});
+ const addTrigger=(at:number,actor:string,event:string)=>push({kind:"trigger",at,actor,event,
+  ...(d.trigger.kind==="event"?{platform:d.trigger.platform,eventType:raw.scenario==="wrong_event"?"qa-other-event":d.trigger.event}:{platform:"schedule",eventType:"clock_tick"})});
+ let truncated=false,occurrenceCount=0;
+ if(d.trigger.kind==="schedule"){
+  const occ=occurrences(d.trigger,start,end);truncated=occ.truncated;occurrenceCount=occ.times.length;
+  occ.times.forEach((t,i)=>addTrigger(t,raw.scenario==="burst"?"QA-"+(i+1):"QA-1","evento-"+(i+1)));
+  if(raw.scenario==="duplicate"&&occ.times.length)addTrigger(occ.times[0],"QA-1","evento-1");
+ }else{
+  const count=raw.scenario==="burst"?12:raw.scenario==="repeat"?4:raw.scenario==="duplicate"?2:1;
+  for(let i=0;i<count;i++){
+   const n=raw.scenario==="repeat"?i*60000:raw.scenario==="burst"?i*1000:0;
+   addTrigger(start+n,raw.scenario==="burst"?"QA-"+(i+1):"QA-1","evento-"+(raw.scenario==="duplicate"?1:i+1));
+  }
+ }
+ if(raw.scenario==="withdraw"&&pending.length){
+  // Withdrawal occurs after the first trigger, before delayed actions at the
+  // same instant. A zero-delay first step may already have reached QA review.
+  push({kind:"withdrawal",at:pending[0].at+1000,actor:"QA-1",event:"revogacao"});
+ }
+ const row=(e:Event,outcome:string):LabRow=>({at:iso(e.at),actor:e.actor,event:e.event,kind:e.kind,outcome,...(e.step===undefined?{}:{step:e.step+1,action:d.pipeline[e.step].type,target:d.pipeline[e.step].target})});
+ const counts={triggers:0,admitted:0,excluded:0,review:0,blocked:0,pending:0,duplicates:0};
+ while(pending.length){
+  pending.sort((a,b)=>a.at-b.at||(a.kind==="withdrawal"?-1:b.kind==="withdrawal"?1:0)||a.serial-b.serial);
+  const e=pending.shift()!;
+  if(e.kind==="withdrawal"){if(e.at<=end){withdrawn.add(e.actor);rows.push(row(e,"withdrawn"));}continue;}
+  const allowedAt=draftHourAllowed(new Date(e.at),d.limits.hours);
+  if(e.kind==="trigger"){
+   if(e.at>end)continue;
+   counts.triggers++;
+   let outcome="admitted";
+   if(seen.has(e.event))outcome="duplicate_event";
+   else {
+    seen.add(e.event);
+    const past=starts.filter(x=>x.actor===e.actor),last=past.at(-1);
+    if(d.archived)outcome="archived";
+    else if(d.trigger.kind==="event"&&(e.platform!==d.trigger.platform||e.eventType!==d.trigger.event))outcome="event_mismatch";
+    else if(d.trigger.kind==="event"&&!draftKeywordAllowed(raw.message,d.trigger.event,d.trigger.keywords,d.trigger.keyword_mode as "any"|"all"))outcome="keyword_mismatch";
+    else if(d.conditions.lead_status!=="any"&&d.conditions.lead_status!==raw.status)outcome="status_mismatch";
+    else if(d.conditions.required_tag&&(!normalizeText(d.conditions.required_tag)||normalizeText(d.conditions.required_tag)!==normalizeText(raw.tag)))outcome="tag_mismatch";
+    else if(withdrawn.has(e.actor))outcome="opted_out";
+    else if(raw.scenario==="no_consent")outcome="consent_missing";
+    else if(!allowedAt)outcome="outside_hours";
+    else if(past.filter(x=>x.at>e.at-d.limits.window_seconds*1000).length>=d.limits.per_actor)outcome="actor_limit";
+    else if(last&&e.at-last.at<d.limits.cooldown_seconds*1000)outcome="cooldown";
+    else if(starts.filter(x=>x.at>e.at-3600000).length>=d.limits.per_hour)outcome="hourly_limit";
+    else if(starts.filter(x=>day(x.at)===day(e.at)).length>=d.limits.per_day)outcome="daily_limit";
+   }
+   rows.push(row(e,outcome));
+   if(outcome!=="admitted"){counts.excluded++;if(outcome==="duplicate_event")counts.duplicates++;continue;}
+   counts.admitted++;starts.push({actor:e.actor,at:e.at});
+   push({kind:"step",at:e.at+d.pipeline[0].delay_seconds*1000,actor:e.actor,event:e.event,step:0});
+   continue;
+  }
+  const step=e.step!;
+  const outcome=e.at>end?"pending_clock":withdrawn.has(e.actor)?"opted_out":!allowedAt?"outside_hours":"review_required";
+  const remaining=outcome==="review_required"?1:d.pipeline.length-step;
+  if(outcome==="review_required"){
+   counts.review++;rows.push(row(e,outcome));
+   if(step+1<d.pipeline.length)push({kind:"step",actor:e.actor,event:e.event,at:e.at+d.pipeline[step+1].delay_seconds*1000,step:step+1});
+  }else{
+   if(outcome==="pending_clock")counts.pending+=remaining;else counts.blocked+=remaining;
+   let at=e.at;
+   for(let i=step;i<d.pipeline.length;i++){
+    if(i>step)at+=d.pipeline[i].delay_seconds*1000;
+    rows.push(row({...e,step:i,at},i===step?outcome:outcome==="pending_clock"?"pending_clock":"prior_step_blocked"));
+   }
+  }
+ }
+ // Render in chronological order, stable for simultaneous events. Rows beyond
+ // the horizon are explicitly projected, never presented as executed actions.
+ rows.sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
+ return {mode:"synthetic_sequence_lab",execution_enabled:false,id:raw.id,version:raw.version,scenario:raw.scenario,start_at:iso(start),end_at:iso(end),timezone:zone,occurrence_count:occurrenceCount,truncated,counts,rows};
+}
 const summary=(r:any)=>{const d=parseAutomationDraft(obj(r.definition));return {id:r.id,version:Number(r.version),title:d.title,trigger_kind:d.trigger.kind,step_count:d.pipeline.length,archived:d.archived,saved_at:r.saved_at};};
 const detail=(r:any)=>({...summary(r),definition:parseAutomationDraft(obj(r.definition)),execution_enabled:false});
 const receipt=(r:any,op:string)=>({operation_id:op,id:r.draft_id,version:Number(r.version)});
@@ -169,6 +289,17 @@ export class NativeAutomationDrafts{
    await db.query("INSERT INTO native_automation_draft_receipts(user_id,brand_id,operation_id,draft_id,version,fingerprint) VALUES(?,?,?,?,?,?)",[s.userId,s.brandId,raw.operation_id,raw.id,next,fingerprint]);
    return {receipt:{operation_id:raw.operation_id,id:raw.id,version:next},execution_enabled:false};
   },true);
+ }
+ async laboratory(s:AutomationScope,raw:any){
+  const input=parseLabInput(raw);
+  return this.tx(s,async(db,ctx)=>{
+   if(!ctx.available||!ctx.enabled)fail("pilot_disabled",403);
+   await db.query("SET LOCAL statement_timeout='5s'");
+   await db.query("SET LOCAL row_security=off");
+   const [rows]=await db.query<any[]>("SELECT definition FROM native_automation_draft_revisions WHERE user_id=? AND brand_id=? AND id=? AND version=?",[s.userId,s.brandId,input.id,input.version]);
+   if(rows.length!==1)fail("draft_not_found",404);
+   return replayAutomationLab(obj(rows[0].definition),input);
+  });
  }
  async simulate(s:AutomationScope,raw:any){
   fields(raw,["definition","synthetic","message","lead_status","tag"]);

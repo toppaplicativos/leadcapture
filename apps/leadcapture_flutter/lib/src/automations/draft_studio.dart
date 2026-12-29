@@ -5,6 +5,7 @@ import '../design.dart';
 import '../workspace/api.dart';
 import 'api.dart';
 import 'draft_api.dart';
+import 'laboratory.dart';
 
 const _paper = Color(0xfff4f7f4),
     _line = Color(0xffdfe7df),
@@ -1486,6 +1487,29 @@ class RuleStudioState extends State<RuleStudio> {
                     ),
                 ],
               ),
+              if (d.version > 0 && widget.api is AutomationLabBackend)
+                Padding(
+                  padding: const EdgeInsets.only(top: 8),
+                  child: OutlinedButton.icon(
+                    onPressed:
+                        !dirty &&
+                            !writing &&
+                            !opening &&
+                            pending == null &&
+                            !expired &&
+                            snapshot?.enabled == true
+                        ? () => openAutomationLaboratory(
+                            context,
+                            session: widget.session,
+                            brand: widget.brand,
+                            rule: d,
+                            api: widget.api as AutomationLabBackend,
+                          )
+                        : null,
+                    icon: const Icon(Icons.science_outlined),
+                    label: const Text('Abrir laboratório de sequências'),
+                  ),
+                ),
               gap(),
               Wrap(
                 spacing: 7,

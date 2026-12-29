@@ -7,7 +7,11 @@ import '../landing.dart';
 import 'api.dart';
 import 'navigation.dart';
 
-enum DesktopMenuMode { agentic, icons }
+enum DesktopMenuMode { agentic, icons, expanded }
+
+const desktopMenuBreakpoint = 1160.0;
+const desktopRailWidth = 68.0;
+const desktopPanelWidth = 244.0;
 
 abstract interface class DesktopMenuStore {
   Future<String?> read();
@@ -37,9 +41,10 @@ class DesktopMenuController extends ChangeNotifier {
     try {
       final value = await store.read();
       if (_disposed) return;
-      mode = value == DesktopMenuMode.icons.name
-          ? DesktopMenuMode.icons
-          : DesktopMenuMode.agentic;
+      mode = DesktopMenuMode.values.firstWhere(
+        (m) => m.name == value,
+        orElse: () => DesktopMenuMode.agentic,
+      );
     } catch (_) {
       // Storage may be unavailable on an unsecured or restricted browser.
       // A preference must never prevent access to the app.
@@ -116,98 +121,90 @@ class DesktopMenuScope extends InheritedNotifier<DesktopMenuController> {
   }) : super(notifier: controller);
   static DesktopMenuController? of(BuildContext context) =>
       context.dependOnInheritedWidgetOfExactType<DesktopMenuScope>()?.notifier;
-  static bool icons(BuildContext context) =>
-      MediaQuery.sizeOf(context).width >= 1160 &&
-      of(context)?.mode == DesktopMenuMode.icons;
+  static bool desktop(BuildContext context) =>
+      MediaQuery.sizeOf(context).width >= desktopMenuBreakpoint;
+  static DesktopMenuMode mode(BuildContext context) =>
+      of(context)?.mode ?? DesktopMenuMode.agentic;
+  static bool classic(BuildContext context) =>
+      desktop(context) && mode(context) != DesktopMenuMode.agentic;
+  static double contentWidth(BuildContext context) =>
+      MediaQuery.sizeOf(context).width -
+      (desktop(context) && of(context) != null
+          ? mode(context) == DesktopMenuMode.icons
+                ? desktopRailWidth
+                : desktopPanelWidth
+          : 0);
 }
 
+/// The mode switch lives inside the same sidebar on every internal screen.
 class DesktopMenuSwitch extends StatelessWidget {
-  const DesktopMenuSwitch({super.key});
+  const DesktopMenuSwitch({super.key, this.compact = false});
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final controller = DesktopMenuScope.of(context);
-    if (controller == null || MediaQuery.sizeOf(context).width < 1160) {
+    if (controller == null || !DesktopMenuScope.desktop(context)) {
       return const SizedBox.shrink();
     }
+    final children = [
+      for (final item in const [
+        (
+          DesktopMenuMode.icons,
+          Icons.view_sidebar_outlined,
+          'Recolher: somente ícones',
+        ),
+        (
+          DesktopMenuMode.expanded,
+          Icons.list_alt_rounded,
+          'Expandir: lista de ferramentas',
+        ),
+        (
+          DesktopMenuMode.agentic,
+          Icons.auto_awesome_outlined,
+          'Navegação conversacional',
+        ),
+      ])
+        Semantics(
+          selected: controller.mode == item.$1,
+          child: IconButton(
+            key: ValueKey('desktop-menu-${item.$1.name}'),
+            tooltip: item.$3,
+            isSelected: controller.mode == item.$1,
+            style: IconButton.styleFrom(
+              backgroundColor: controller.mode == item.$1
+                  ? const Color(0xffe1ede5)
+                  : Colors.transparent,
+              foregroundColor: controller.mode == item.$1 ? emerald : muted,
+            ),
+            onPressed: controller.loading || controller.saving
+                ? null
+                : () async {
+                    await controller.select(item.$1);
+                    if (context.mounted && controller.error != null) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(controller.error!)),
+                      );
+                    }
+                  },
+            icon: Icon(item.$2, size: 20),
+          ),
+        ),
+    ];
     return Container(
       key: const Key('desktop-menu-switch'),
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: const Color(0xfff5f6f5),
         border: Border.all(color: line),
-        borderRadius: BorderRadius.circular(11),
+        borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          for (final item in const [
-            (
-              DesktopMenuMode.icons,
-              'Ícones',
-              Icons.grid_view_rounded,
-              'Navegação por ícones',
+      child: compact
+          ? Column(mainAxisSize: MainAxisSize.min, children: children)
+          : Row(
+              mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+              children: children,
             ),
-            (
-              DesktopMenuMode.agentic,
-              'Agêntico',
-              Icons.auto_awesome_outlined,
-              'Navegação agêntica',
-            ),
-          ])
-            Tooltip(
-              message: item.$4,
-              child: Semantics(
-                selected: controller.mode == item.$1,
-                child: TextButton.icon(
-                  key: ValueKey('desktop-menu-${item.$1.name}'),
-                  style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    minimumSize: const Size(0, 36),
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                    backgroundColor: controller.mode == item.$1
-                        ? const Color(0xffe1ede5)
-                        : Colors.transparent,
-                    foregroundColor: controller.mode == item.$1
-                        ? emerald
-                        : muted,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    textStyle: const TextStyle(
-                      fontFamily: 'Inter',
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  onPressed: controller.loading || controller.saving
-                      ? null
-                      : () async {
-                          await controller.select(item.$1);
-                          if (context.mounted && controller.error != null) {
-                            ScaffoldMessenger.of(context).showSnackBar(
-                              SnackBar(content: Text(controller.error!)),
-                            );
-                          }
-                        },
-                  icon: Icon(item.$3, size: 17),
-                  label: Text(
-                    item.$2,
-                    style: TextStyle(
-                      fontFamily: 'Inter',
-                      fontSize: 12,
-                      fontWeight: FontWeight.w600,
-                      color: controller.mode == item.$1 ? emerald : muted,
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
-      ),
     );
   }
 }
@@ -259,6 +256,18 @@ const desktopPrimaryTools = [
     '/pedidos',
     module: 'catalog',
   ),
+  WorkspaceTool(
+    'Campanhas',
+    Icons.campaign_outlined,
+    '/campanhas',
+    module: 'campaigns',
+  ),
+  WorkspaceTool(
+    'Automações',
+    Icons.bolt_outlined,
+    '/automacoes',
+    module: 'automations',
+  ),
   WorkspaceTool('Notificações', Icons.notifications_none, '/notificacoes'),
 ];
 
@@ -305,8 +314,13 @@ Future<void> openDesktopDestination(
   required WorkspaceAccess? access,
   required bool enabled,
 }) async {
-  if (!enabled || path == currentPath || legacyPath(path) == null) return;
-  final tools = [...desktopPrimaryTools, ...toolGroups.values.expand((t) => t)];
+  if (!enabled ||
+      session.user['radar_only'] == true ||
+      path == currentPath ||
+      (!isNativeWorkspacePath(path) && legacyPath(path) == null)) {
+    return;
+  }
+  final tools = desktopAllTools;
   final matching = tools.where((tool) => tool.path == path);
   if (matching.isEmpty || !desktopToolAllowed(access, matching.first)) return;
   if (isNativeWorkspacePath(path)) {
@@ -335,6 +349,13 @@ Future<void> openDesktopDestination(
   if (open == true && context.mounted) await openExisting(context, path);
 }
 
+/// Canonical navigation catalogue; every presented target is checked again
+/// through openDesktopDestination before changing routes.
+final desktopAllTools = <WorkspaceTool>[
+  _agent,
+  ...toolGroups.values.expand((group) => group),
+];
+
 class DesktopMenuFrame extends StatelessWidget {
   const DesktopMenuFrame({
     super.key,
@@ -352,43 +373,233 @@ class DesktopMenuFrame extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.sizeOf(context).width < 1160) return child;
-    final icons = DesktopMenuScope.icons(context);
+    final controller = DesktopMenuScope.of(context);
+    // Public pages and isolated widget previews have no workspace frame.
+    if (!DesktopMenuScope.desktop(context) || controller == null) return child;
     return Row(
       children: [
-        if (icons &&
-            access?.brandActive == true &&
-            access?.maintenance == false)
-          _DesktopRail(
-            currentPath: currentPath,
-            access: access,
-            enabled: enabled,
-            onPath: onPath,
-          ),
+        _DesktopSidebar(
+          key: const ValueKey('desktop-sidebar'),
+          mode: controller.mode,
+          currentPath: currentPath,
+          access: access,
+          enabled: enabled,
+          onPath: onPath,
+        ),
+        // Stable key keeps the page's own controllers and drafts mounted
+        // across presentation changes, without reloading its API.
         Expanded(key: const ValueKey('desktop-content'), child: child),
       ],
     );
   }
 }
 
-class _DesktopRail extends StatelessWidget {
-  const _DesktopRail({
+String _normalize(String value) {
+  const from = 'áàâãäéèêëíìîïóòôõöúùûüç';
+  const to = 'aaaaaeeeeiiiiooooouuuuc';
+  value = value.toLowerCase();
+  for (var i = 0; i < from.length; i++) {
+    value = value.replaceAll(from[i], to[i]);
+  }
+  return value;
+}
+
+/// A conversational navigation intent is a local search, not an AI command.
+/// No network requests, sends, or mutations happen while composing it.
+List<WorkspaceTool> desktopNavigationMatches(
+  String query,
+  WorkspaceAccess? access,
+) {
+  final terms = _normalize(query)
+      .split(RegExp(r'\s+'))
+      .where(
+        (t) =>
+            t.isNotEmpty &&
+            !const {
+              'quero',
+              'ir',
+              'para',
+              'abrir',
+              'ver',
+              'a',
+              'o',
+              'os',
+              'as',
+              'meus',
+              'minhas',
+              'de',
+              'na',
+              'no',
+              'um',
+              'uma',
+              'mostrar',
+            }.contains(t),
+      );
+  if (terms.isEmpty) return const [];
+  return desktopAllTools
+      .where((tool) {
+        if (!desktopToolAllowed(access, tool)) return false;
+        final group = toolGroups.entries
+            .where((e) => e.value.contains(tool))
+            .map((e) => e.key)
+            .join(' ');
+        final aliases = desktopPrimaryTools
+            .where((t) => t.path == tool.path)
+            .map((t) => t.label)
+            .join(' ');
+        final haystack = _normalize(
+          '${tool.label} ${tool.path} $group $aliases',
+        );
+        return terms.every(haystack.contains);
+      })
+      .toList(growable: false);
+}
+
+class _DesktopSidebar extends StatefulWidget {
+  const _DesktopSidebar({
+    super.key,
+    required this.mode,
     required this.currentPath,
     required this.access,
     required this.enabled,
     required this.onPath,
   });
+  final DesktopMenuMode mode;
   final String currentPath;
   final WorkspaceAccess? access;
   final bool enabled;
   final ValueChanged<String> onPath;
 
-  Future<void> _all(BuildContext context) async {
-    final path = await showDialog<String>(
+  @override
+  State<_DesktopSidebar> createState() => _DesktopSidebarState();
+}
+
+class _DesktopSidebarState extends State<_DesktopSidebar> {
+  final query = TextEditingController();
+  final activeDestination = GlobalKey();
+
+  @override
+  void initState() {
+    super.initState();
+    revealActive();
+  }
+
+  @override
+  void didUpdateWidget(covariant _DesktopSidebar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.mode != widget.mode ||
+        oldWidget.currentPath != widget.currentPath ||
+        oldWidget.access != widget.access) {
+      revealActive();
+    }
+  }
+
+  void revealActive() {
+    if (widget.mode == DesktopMenuMode.agentic) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = activeDestination.currentContext;
+      if (target != null) {
+        Scrollable.ensureVisible(
+          target,
+          alignmentPolicy: ScrollPositionAlignmentPolicy.keepVisibleAtEnd,
+        );
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    query.dispose();
+    super.dispose();
+  }
+
+  bool allowed(WorkspaceTool t) => desktopToolAllowed(widget.access, t);
+  bool get available =>
+      widget.access?.brandActive == true && widget.access?.maintenance == false;
+
+  void open(WorkspaceTool t) {
+    if (widget.enabled && allowed(t)) widget.onPath(t.path);
+  }
+
+  Widget destination(WorkspaceTool tool, {bool compact = false}) {
+    final selected = tool.path == widget.currentPath;
+    final usable = widget.enabled && allowed(tool);
+    return Padding(
+      key: selected && widget.mode != DesktopMenuMode.agentic
+          ? activeDestination
+          : null,
+      padding: const EdgeInsets.only(bottom: 4),
+      child: Tooltip(
+        message: isNativeWorkspacePath(tool.path)
+            ? 'Abrir ${tool.label}'
+            : 'Abrir ${tool.label} no web',
+        child: Semantics(
+          label: tool.label,
+          selected: selected,
+          button: true,
+          child: InkWell(
+            key: ValueKey('desktop-tool-${tool.path}'),
+            onTap: usable ? () => open(tool) : null,
+            borderRadius: BorderRadius.circular(10),
+            child: Container(
+              height: compact ? 48 : 42,
+              padding: EdgeInsets.symmetric(horizontal: compact ? 0 : 10),
+              decoration: BoxDecoration(
+                color: selected ? const Color(0xffe1ede5) : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+              ),
+              child: Row(
+                mainAxisAlignment: compact
+                    ? MainAxisAlignment.center
+                    : MainAxisAlignment.start,
+                children: [
+                  Icon(tool.icon, size: 21, color: selected ? emerald : muted),
+                  if (!compact) ...[
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        tool.label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: selected ? emerald : const Color(0xff28352f),
+                          fontWeight: selected
+                              ? FontWeight.w700
+                              : FontWeight.w500,
+                        ),
+                      ),
+                    ),
+                    if (!isNativeWorkspacePath(tool.path))
+                      const Icon(Icons.open_in_new, size: 13, color: muted),
+                  ],
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget groupLabel(String text) => Padding(
+    padding: const EdgeInsets.fromLTRB(10, 14, 10, 5),
+    child: Text(
+      text,
+      style: const TextStyle(
+        color: muted,
+        fontSize: 11,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+  );
+
+  Future<void> all() async {
+    final selected = await showDialog<String>(
       context: context,
       builder: (dialogContext) => Dialog(
         backgroundColor: Colors.white,
-        surfaceTintColor: Colors.transparent,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 600, maxHeight: 680),
           child: Padding(
@@ -413,44 +624,23 @@ class _DesktopRail extends StatelessWidget {
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
                 Expanded(
                   child: ListView(
                     children: [
                       for (final group in toolGroups.entries)
-                        if (group.value.any(
-                          (t) => desktopToolAllowed(access, t),
-                        )) ...[
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(8, 12, 8, 5),
-                            child: Text(
-                              group.key,
-                              style: const TextStyle(
-                                color: muted,
-                                fontWeight: FontWeight.w700,
-                                fontSize: 12,
-                              ),
-                            ),
-                          ),
-                          for (final tool in group.value.where(
-                            (t) => desktopToolAllowed(access, t),
-                          ))
+                        if (group.value.any(allowed)) ...[
+                          groupLabel(group.key),
+                          for (final t in group.value.where(allowed))
                             ListTile(
                               dense: true,
                               shape: RoundedRectangleBorder(
                                 borderRadius: BorderRadius.circular(10),
                               ),
-                              selected: currentPath == tool.path,
+                              selected: widget.currentPath == t.path,
                               selectedTileColor: const Color(0xffe8f1eb),
-                              leading: Icon(
-                                tool.icon,
-                                size: 21,
-                                color: currentPath == tool.path
-                                    ? emerald
-                                    : muted,
-                              ),
-                              title: Text(tool.label),
-                              trailing: isNativeWorkspacePath(tool.path)
+                              leading: Icon(t.icon, size: 21, color: muted),
+                              title: Text(t.label),
+                              trailing: isNativeWorkspacePath(t.path)
                                   ? const Icon(Icons.chevron_right, size: 18)
                                   : const Text(
                                       'Web',
@@ -459,8 +649,7 @@ class _DesktopRail extends StatelessWidget {
                                         color: muted,
                                       ),
                                     ),
-                              onTap: () =>
-                                  Navigator.pop(dialogContext, tool.path),
+                              onTap: () => Navigator.pop(dialogContext, t.path),
                             ),
                         ],
                     ],
@@ -472,104 +661,205 @@ class _DesktopRail extends StatelessWidget {
         ),
       ),
     );
-    if (path != null && context.mounted) onPath(path);
+    if (selected != null && mounted && widget.enabled) {
+      final matches = desktopAllTools.where((t) => t.path == selected);
+      if (matches.isNotEmpty) open(matches.first);
+    }
   }
 
-  @override
-  Widget build(BuildContext context) => Container(
-    key: const Key('desktop-icon-rail'),
-    width: 76,
-    decoration: const BoxDecoration(
-      color: Color(0xfff9faf8),
-      border: Border(right: BorderSide(color: line)),
-    ),
-    child: Column(
-      children: [
-        const SizedBox(height: 12),
-        Expanded(
-          child: ListView(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            children: [
-              for (final tool in desktopPrimaryTools.where(
-                (t) => desktopToolAllowed(access, t),
-              ))
-                _RailButton(
-                  label: tool.label,
-                  icon: tool.icon,
-                  active: tool.path == currentPath,
-                  tooltip: isNativeWorkspacePath(tool.path)
-                      ? 'Abrir ${tool.label}'
-                      : 'Abrir ${tool.label} no web',
-                  onTap: enabled ? () => onPath(tool.path) : null,
+  Widget allButton(bool compact) => Tooltip(
+    message: 'Todas as ferramentas',
+    child: InkWell(
+      onTap: widget.enabled && available ? all : null,
+      borderRadius: BorderRadius.circular(10),
+      child: SizedBox(
+        height: 45,
+        child: Row(
+          mainAxisAlignment: compact
+              ? MainAxisAlignment.center
+              : MainAxisAlignment.start,
+          children: [
+            const Icon(Icons.apps_rounded, color: muted, size: 22),
+            if (!compact) ...[
+              const SizedBox(width: 10),
+              const Expanded(
+                child: Text(
+                  'Todas as ferramentas',
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
                 ),
+              ),
             ],
-          ),
-        ),
-        const Divider(height: 1, color: line),
-        Padding(
-          padding: const EdgeInsets.all(8),
-          child: _RailButton(
-            label: 'Mais',
-            icon: Icons.apps_rounded,
-            tooltip: 'Todas as ferramentas',
-            onTap: enabled ? () => _all(context) : null,
-          ),
-        ),
-      ],
-    ),
-  );
-}
-
-class _RailButton extends StatelessWidget {
-  const _RailButton({
-    required this.label,
-    required this.icon,
-    required this.tooltip,
-    required this.onTap,
-    this.active = false,
-  });
-  final String label, tooltip;
-  final IconData icon;
-  final VoidCallback? onTap;
-  final bool active;
-  @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 4),
-    child: Tooltip(
-      message: tooltip,
-      child: Semantics(
-        selected: active,
-        button: true,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(11),
-          child: Container(
-            height: 58,
-            decoration: BoxDecoration(
-              color: active ? const Color(0xffe5efe8) : Colors.transparent,
-              borderRadius: BorderRadius.circular(11),
-            ),
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon, size: 22, color: active ? emerald : muted),
-                const SizedBox(height: 4),
-                Text(
-                  label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 10,
-                    height: 1.1,
-                    color: active ? emerald : muted,
-                    fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                  ),
-                ),
-              ],
-            ),
-          ),
+          ],
         ),
       ),
     ),
   );
+
+  List<WorkspaceTool> get compactTools {
+    final current = desktopAllTools.where((t) => t.path == widget.currentPath);
+    final primary = desktopPrimaryTools.where(allowed).toList();
+    if (current.isNotEmpty &&
+        allowed(current.first) &&
+        !primary.any((t) => t.path == widget.currentPath)) {
+      primary.insert(primary.isEmpty ? 0 : 1, current.first);
+    }
+    return primary;
+  }
+
+  List<Widget> get conversational {
+    final current = desktopAllTools.where((t) => t.path == widget.currentPath);
+    final matches = desktopNavigationMatches(query.text, widget.access);
+    final typing = query.text.trim().isNotEmpty;
+    return [
+      const SizedBox(height: 5),
+      const Text(
+        'Navegação conversacional',
+        style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+      ),
+      const SizedBox(height: 5),
+      const Text(
+        'Onde você quer ir?',
+        style: TextStyle(fontSize: 12, color: muted),
+      ),
+      const SizedBox(height: 12),
+      TextField(
+        key: const Key('desktop-navigation-query'),
+        controller: query,
+        enabled: widget.enabled,
+        onChanged: (_) => setState(() {}),
+        decoration: InputDecoration(
+          hintText: 'Ex.: abrir campanhas',
+          hintStyle: const TextStyle(fontSize: 12),
+          prefixIcon: const Icon(Icons.search, size: 19),
+          suffixIcon: typing
+              ? IconButton(
+                  tooltip: 'Limpar busca de ferramentas',
+                  onPressed: () {
+                    query.clear();
+                    setState(() {});
+                  },
+                  icon: const Icon(Icons.close, size: 17),
+                )
+              : null,
+          isDense: true,
+          border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+      ),
+      const SizedBox(height: 11),
+      if (typing) ...[
+        groupLabel('Resultados de navegação'),
+        if (matches.isEmpty)
+          const Padding(
+            padding: EdgeInsets.all(9),
+            child: Text(
+              'Nenhuma ferramenta disponível com esse nome.',
+              style: TextStyle(fontSize: 12, color: muted),
+            ),
+          ),
+        for (final t in matches) destination(t),
+      ] else ...[
+        if (current.isNotEmpty) ...[
+          groupLabel('Você está aqui'),
+          destination(current.first),
+        ],
+        groupLabel('Ir para'),
+        for (final t in desktopPrimaryTools.where(
+          (t) =>
+              allowed(t) &&
+              t.path != widget.currentPath &&
+              const [
+                '/assistente',
+                '/dashboard',
+                '/leads',
+                '/mensagens',
+                '/campanhas',
+                '/automacoes',
+              ].contains(t.path),
+        ))
+          destination(t),
+      ],
+      const SizedBox(height: 10),
+      const Divider(color: line),
+      const Text(
+        'Busca local de ferramentas. Para conversar com a IA, abra o Assistente.',
+        style: TextStyle(color: muted, fontSize: 11, height: 1.4),
+      ),
+    ];
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final compact = widget.mode == DesktopMenuMode.icons;
+    return Container(
+      key: Key(
+        compact
+            ? 'desktop-icon-rail'
+            : widget.mode == DesktopMenuMode.expanded
+            ? 'desktop-expanded-rail'
+            : 'desktop-agentic-rail',
+      ),
+      width: compact ? desktopRailWidth : desktopPanelWidth,
+      decoration: const BoxDecoration(
+        color: Color(0xfff9faf8),
+        border: Border(right: BorderSide(color: line)),
+      ),
+      padding: EdgeInsets.fromLTRB(8, 12, 8, 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          DesktopMenuSwitch(compact: compact),
+          const SizedBox(height: 10),
+          const Divider(height: 1, color: line),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: EdgeInsets.symmetric(
+                horizontal: compact ? 0 : 5,
+                vertical: 8,
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  if (!available)
+                    compact
+                        ? const Tooltip(
+                            message: 'Aguardando acesso à organização',
+                            child: Icon(Icons.lock_outline, color: muted),
+                          )
+                        : const Padding(
+                            padding: EdgeInsets.all(8),
+                            child: Text(
+                              'Navegação indisponível nesta sessão.',
+                              style: TextStyle(color: muted, fontSize: 12),
+                            ),
+                          ),
+                  if (available && compact)
+                    for (final t in compactTools) destination(t, compact: true),
+                  if (available && widget.mode == DesktopMenuMode.expanded) ...[
+                    groupLabel('Organização'),
+                    destination(_agent),
+                    for (final group in toolGroups.entries)
+                      if (group.value.any(allowed)) ...[
+                        groupLabel(group.key),
+                        for (final t in group.value.where(allowed))
+                          destination(t),
+                      ],
+                  ],
+                  if (available && widget.mode == DesktopMenuMode.agentic)
+                    ...conversational,
+                ],
+              ),
+            ),
+          ),
+          const Divider(height: 1, color: line),
+          Padding(
+            padding: EdgeInsets.symmetric(
+              horizontal: compact ? 0 : 6,
+              vertical: 4,
+            ),
+            child: allButton(compact),
+          ),
+        ],
+      ),
+    );
+  }
 }

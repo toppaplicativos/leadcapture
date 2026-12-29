@@ -227,6 +227,11 @@ const toolGroups = <String, List<WorkspaceTool>>{
       module: 'agent_workspace',
     ),
     WorkspaceTool('Configurações', Icons.settings_outlined, '/configuracoes'),
+    WorkspaceTool(
+      'Privacidade',
+      Icons.shield_outlined,
+      '/privacidade/solicitacoes',
+    ),
     WorkspaceTool('E-mails', Icons.mail_outline, '/emails'),
     WorkspaceTool(
       'Provedores IA',

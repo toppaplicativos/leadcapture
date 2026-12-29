@@ -276,7 +276,7 @@ class _NotificationsPageState extends State<NotificationsPage>
           child: Wordmark(size: compact ? 26 : 30),
         ),
         if (!compact) const Spacer(),
-        if (!compact) const DesktopMenuSwitch(),
+
         Expanded(
           flex: compact ? 3 : 1,
           child: TextButton.icon(

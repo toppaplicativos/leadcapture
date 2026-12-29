@@ -468,7 +468,7 @@ class _InboxPageState extends State<InboxPage> with WidgetsBindingObserver {
             overflow: TextOverflow.ellipsis,
           ),
         ),
-        if (!compact) const DesktopMenuSwitch(),
+
         const SizedBox(width: 8),
         Flexible(
           child: TextButton.icon(

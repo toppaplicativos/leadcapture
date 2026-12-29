@@ -1323,7 +1323,7 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
               child: Row(
                 children: [
                   Expanded(child: Wordmark(size: compact ? 26 : 30)),
-                  if (!compact) const DesktopMenuSwitch(),
+
                   Flexible(
                     child: TextButton.icon(
                       onPressed: saving ? null : organization,

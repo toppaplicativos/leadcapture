@@ -510,7 +510,7 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                           ],
                         ),
                       ),
-                      const DesktopMenuSwitch(),
+
                       if (desktop) const SizedBox(width: 14),
                       TextButton.icon(
                         onPressed:

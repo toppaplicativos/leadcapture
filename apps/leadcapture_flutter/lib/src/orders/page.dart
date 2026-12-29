@@ -251,7 +251,7 @@ class _OrdersPageState extends State<OrdersPage> {
                       child: Wordmark(size: compact ? 27 : 30),
                     ),
                     if (!compact) const Spacer(),
-                    if (!compact) const DesktopMenuSwitch(),
+
                     Expanded(
                       flex: compact ? 3 : 1,
                       child: TextButton.icon(

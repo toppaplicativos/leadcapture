@@ -391,6 +391,7 @@ class LeadCaptureApp extends StatelessWidget {
           final args = ModalRoute.of(c)?.settings.arguments;
           return PrivacyEntry(
             auth: backend,
+            workspace: workspace,
             store: store,
             api: privacy ?? HttpPrivacyBackend(),
             marker: privacyMarker,

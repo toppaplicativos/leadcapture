@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../backend.dart';
 import '../design.dart';
+import '../workspace/api.dart' show WorkspaceBackend, WorkspaceAccess;
+import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
 
@@ -311,7 +313,9 @@ class PrivacyEntry extends StatefulWidget {
     required this.api,
     required this.marker,
     this.verified,
+    this.workspace,
   });
+  final WorkspaceBackend? workspace;
   final LeadBackend auth;
   final SessionStore store;
   final PrivacyBackend api;
@@ -383,6 +387,7 @@ class _PrivacyEntryState extends State<PrivacyEntry> {
     if (session != null) {
       return PrivacyAccountPage(
         session: session!,
+        workspace: widget.workspace,
         api: widget.api,
         marker: widget.marker,
         onLogout: logout,
@@ -435,7 +440,9 @@ class PrivacyAccountPage extends StatefulWidget {
     required this.api,
     required this.marker,
     required this.onLogout,
+    this.workspace,
   });
+  final WorkspaceBackend? workspace;
   final Session session;
   final PrivacyBackend api;
   final PrivacyMarker marker;
@@ -447,6 +454,43 @@ class PrivacyAccountPage extends StatefulWidget {
 class _PrivacyAccountPageState extends State<PrivacyAccountPage> {
   late final c = PrivacyController(widget.session, widget.api, widget.marker)
     ..initialize();
+  WorkspaceAccess? navigationAccess;
+  @override
+  void initState() {
+    super.initState();
+    _loadNavigationAccess();
+  }
+
+  Future<void> _loadNavigationAccess() async {
+    final workspace = widget.workspace;
+    if (workspace == null) return;
+    try {
+      final brands = await workspace.brands(widget.session);
+      final id = brands.activeId;
+      if (id == null || !brands.items.any((b) => b.id == id && b.available)) {
+        return;
+      }
+      final access = await workspace.access(widget.session, id);
+      if (mounted) setState(() => navigationAccess = access);
+    } catch (_) {
+      // Account privacy remains usable without an active organization;
+      // the sidebar must not guess or activate an organization.
+    }
+  }
+
+  void navigate(String path) {
+    if (!c.expired && leave()) {
+      openDesktopDestination(
+        context,
+        path: path,
+        currentPath: '/privacidade/solicitacoes',
+        session: widget.session,
+        access: navigationAccess,
+        enabled: !c.blocked,
+      );
+    }
+  }
+
   @override
   void dispose() {
     c.dispose();
@@ -719,140 +763,146 @@ class _PrivacyAccountPageState extends State<PrivacyAccountPage> {
                 const Divider(height: 1),
                 if (c.writing) const LinearProgressIndicator(),
                 Expanded(
-                  child: LayoutBuilder(
-                    builder: (ctx, b) {
-                      final wide = b.maxWidth >= 900;
-                      final left = Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          _panel(
-                            Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                _title(
-                                  'Seus dados',
-                                  'Controle e acompanhamento',
-                                ),
-                                const SizedBox(height: 12),
-                                _status('Conta da organização'),
-                                const SizedBox(height: 15),
-                                const Text(
-                                  'O pedido é referente à sua conta. Dados que pertençam a outros titulares ou estejam sujeitos a retenção precisam de avaliação.',
-                                  style: TextStyle(
-                                    fontSize: 13,
-                                    height: 1.5,
-                                    color: muted,
+                  child: DesktopMenuFrame(
+                    currentPath: '/privacidade/solicitacoes',
+                    access: navigationAccess,
+                    enabled: !c.blocked && !c.expired,
+                    onPath: navigate,
+                    child: LayoutBuilder(
+                      builder: (ctx, b) {
+                        final wide = b.maxWidth >= 900;
+                        final left = Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            _panel(
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  _title(
+                                    'Seus dados',
+                                    'Controle e acompanhamento',
                                   ),
-                                ),
-                              ],
+                                  const SizedBox(height: 12),
+                                  _status('Conta da organização'),
+                                  const SizedBox(height: 15),
+                                  const Text(
+                                    'O pedido é referente à sua conta. Dados que pertençam a outros titulares ou estejam sujeitos a retenção precisam de avaliação.',
+                                    style: TextStyle(
+                                      fontSize: 13,
+                                      height: 1.5,
+                                      color: muted,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 14),
-                          requestCard(),
-                        ],
-                      );
-                      final right = Column(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: [
-                          notices(),
-                          Row(
-                            children: [
-                              const Expanded(
-                                child: Text(
-                                  'Meus protocolos',
-                                  style: TextStyle(
-                                    color: _ink,
-                                    fontWeight: FontWeight.w800,
-                                    fontSize: 19,
-                                  ),
-                                ),
-                              ),
-                              IconButton(
-                                tooltip: 'Atualizar protocolos',
-                                onPressed: c.loading || c.writing
-                                    ? null
-                                    : c.load,
-                                icon: const Icon(Icons.refresh),
-                              ),
-                            ],
-                          ),
-                          const SizedBox(height: 8),
-                          if (c.loading && c.snapshot == null)
-                            for (int i = 0; i < 3; i++)
-                              Padding(
-                                padding: const EdgeInsets.only(bottom: 10),
-                                child: _panel(
-                                  Container(
-                                    height: 55,
-                                    decoration: BoxDecoration(
-                                      color: _line,
-                                      borderRadius: BorderRadius.circular(9),
+                            const SizedBox(height: 14),
+                            requestCard(),
+                          ],
+                        );
+                        final right = Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            notices(),
+                            Row(
+                              children: [
+                                const Expanded(
+                                  child: Text(
+                                    'Meus protocolos',
+                                    style: TextStyle(
+                                      color: _ink,
+                                      fontWeight: FontWeight.w800,
+                                      fontSize: 19,
                                     ),
                                   ),
                                 ),
-                              ),
-                          if (!c.loading &&
-                              c.snapshot?.requests.isEmpty == true)
-                            _panel(
-                              const Text(
-                                'Nenhum protocolo registrado.',
-                                style: TextStyle(color: muted, fontSize: 14),
-                              ),
+                                IconButton(
+                                  tooltip: 'Atualizar protocolos',
+                                  onPressed: c.loading || c.writing
+                                      ? null
+                                      : c.load,
+                                  icon: const Icon(Icons.refresh),
+                                ),
+                              ],
                             ),
-                          for (final r
-                              in c.snapshot?.requests ?? <PrivacyRequest>[])
-                            Padding(
-                              padding: const EdgeInsets.only(bottom: 12),
-                              child: history(r),
-                            ),
-                          if (c.snapshot?.more == true)
-                            const Text(
-                              'Histórico recente de até 20 protocolos. Consulte o atendimento para outros registros.',
-                              style: TextStyle(color: muted, fontSize: 12),
-                            ),
-                          if (c.expired)
-                            FilledButton(
-                              onPressed: widget.onLogout,
-                              child: const Text('Entrar novamente'),
-                            ),
-                        ],
-                      );
-                      return SingleChildScrollView(
-                        padding: EdgeInsets.all(wide ? 26 : 14),
-                        child: Center(
-                          child: ConstrainedBox(
-                            constraints: const BoxConstraints(maxWidth: 1150),
-                            child: wide
-                                ? Row(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.start,
-                                    children: [
-                                      Expanded(child: left),
-                                      const SizedBox(width: 20),
-                                      Expanded(child: right),
-                                    ],
-                                  )
-                                : Column(
-                                    crossAxisAlignment:
-                                        CrossAxisAlignment.stretch,
-                                    children: [
-                                      if (c.pending != null ||
-                                          c.snapshot?.requests.isNotEmpty ==
-                                              true) ...[
-                                        right,
-                                        const SizedBox(height: 14),
-                                        left,
-                                      ] else ...[
-                                        left,
-                                        const SizedBox(height: 14),
-                                        right,
-                                      ],
-                                    ],
+                            const SizedBox(height: 8),
+                            if (c.loading && c.snapshot == null)
+                              for (int i = 0; i < 3; i++)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: _panel(
+                                    Container(
+                                      height: 55,
+                                      decoration: BoxDecoration(
+                                        color: _line,
+                                        borderRadius: BorderRadius.circular(9),
+                                      ),
+                                    ),
                                   ),
+                                ),
+                            if (!c.loading &&
+                                c.snapshot?.requests.isEmpty == true)
+                              _panel(
+                                const Text(
+                                  'Nenhum protocolo registrado.',
+                                  style: TextStyle(color: muted, fontSize: 14),
+                                ),
+                              ),
+                            for (final r
+                                in c.snapshot?.requests ?? <PrivacyRequest>[])
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 12),
+                                child: history(r),
+                              ),
+                            if (c.snapshot?.more == true)
+                              const Text(
+                                'Histórico recente de até 20 protocolos. Consulte o atendimento para outros registros.',
+                                style: TextStyle(color: muted, fontSize: 12),
+                              ),
+                            if (c.expired)
+                              FilledButton(
+                                onPressed: widget.onLogout,
+                                child: const Text('Entrar novamente'),
+                              ),
+                          ],
+                        );
+                        return SingleChildScrollView(
+                          padding: EdgeInsets.all(wide ? 26 : 14),
+                          child: Center(
+                            child: ConstrainedBox(
+                              constraints: const BoxConstraints(maxWidth: 1150),
+                              child: wide
+                                  ? Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(child: left),
+                                        const SizedBox(width: 20),
+                                        Expanded(child: right),
+                                      ],
+                                    )
+                                  : Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        if (c.pending != null ||
+                                            c.snapshot?.requests.isNotEmpty ==
+                                                true) ...[
+                                          right,
+                                          const SizedBox(height: 14),
+                                          left,
+                                        ] else ...[
+                                          left,
+                                          const SizedBox(height: 14),
+                                          right,
+                                        ],
+                                      ],
+                                    ),
+                            ),
                           ),
-                        ),
-                      );
-                    },
+                        );
+                      },
+                    ),
                   ),
                 ),
               ],

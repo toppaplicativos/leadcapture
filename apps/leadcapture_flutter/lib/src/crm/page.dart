@@ -334,6 +334,7 @@ class _CrmPageState extends State<CrmPage> {
     listenable: state,
     builder: (c, _) {
       final width = MediaQuery.sizeOf(c).width, desktop = width >= 1160;
+      final split = desktop && DesktopMenuScope.contentWidth(c) >= 1040;
       final isDetail = state.detailId != null;
       return Scaffold(
         backgroundColor: Colors.white,
@@ -349,12 +350,12 @@ class _CrmPageState extends State<CrmPage> {
                 child: Row(
                   children: [
                     IconButton(
-                      tooltip: isDetail && !desktop
+                      tooltip: isDetail && !split
                           ? 'Voltar à lista'
                           : 'Voltar ao Assistente',
                       onPressed: state.writing
                           ? null
-                          : isDetail && !desktop
+                          : isDetail && !split
                           ? state.closeDetail
                           : _assistant,
                       icon: const Icon(Icons.arrow_back),
@@ -412,10 +413,6 @@ class _CrmPageState extends State<CrmPage> {
                           : null,
                       icon: const Icon(Icons.refresh),
                     ),
-                    if (desktop) ...[
-                      const DesktopMenuSwitch(),
-                      const SizedBox(width: 12),
-                    ],
                     if (desktop)
                       TextButton.icon(
                         onPressed: state.writing ? null : _assistant,
@@ -466,7 +463,7 @@ class _CrmPageState extends State<CrmPage> {
                                   ),
                                 ),
                               ))
-                      : desktop
+                      : split
                       ? Row(
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
@@ -474,7 +471,8 @@ class _CrmPageState extends State<CrmPage> {
                             if (isDetail) ...[
                               const VerticalDivider(width: 1, color: line),
                               SizedBox(
-                                width: (width * .29).clamp(365, 455),
+                                width: (DesktopMenuScope.contentWidth(c) * .29)
+                                    .clamp(365, 455),
                                 child: _details(),
                               ),
                             ],

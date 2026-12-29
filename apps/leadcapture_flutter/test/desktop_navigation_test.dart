@@ -2,6 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:leadcapture_flutter/main.dart';
 import 'package:leadcapture_flutter/src/crm/page.dart';
+import 'package:leadcapture_flutter/src/campaigns/page.dart';
+import 'package:leadcapture_flutter/src/automations/page.dart';
+import 'package:leadcapture_flutter/src/privacy/page.dart';
+import 'campaigns_test.dart' show CampaignApi;
+import 'automations_test.dart' show AutoApi;
+import 'privacy_test.dart' as privacy;
 import 'package:leadcapture_flutter/src/workspace/api.dart';
 import 'package:leadcapture_flutter/src/workspace/desktop_navigation.dart';
 import 'package:leadcapture_flutter/src/workspace/navigation.dart';
@@ -26,6 +32,9 @@ class MemoryDesktopMenuStore implements DesktopMenuStore {
 void main() {
   const iconMode = ValueKey('desktop-menu-icons');
   const agentMode = ValueKey('desktop-menu-agentic');
+  const expandedMode = ValueKey('desktop-menu-expanded');
+  const agentRail = Key('desktop-agentic-rail');
+  const expandedRail = Key('desktop-expanded-rail');
   const rail = Key('desktop-icon-rail');
 
   test(
@@ -45,6 +54,12 @@ void main() {
       final restored = DesktopMenuController(store);
       await restored.restore();
       expect(restored.mode, DesktopMenuMode.icons);
+      await restored.select(DesktopMenuMode.expanded);
+      expect(store.value, 'expanded');
+      final third = DesktopMenuController(store);
+      await third.restore();
+      expect(third.mode, DesktopMenuMode.expanded);
+      third.dispose();
       await restored.select(DesktopMenuMode.agentic);
       expect(store.value, 'agentic');
       store.fail = true;
@@ -116,6 +131,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byKey(agentMode), findsOneWidget);
       expect(find.byKey(rail), findsNothing);
+      expect(find.byKey(agentRail), findsOneWidget);
       expect(find.text('Área de trabalho'), findsOneWidget);
       final composer = find.byWidgetPredicate(
         (x) =>
@@ -147,8 +163,19 @@ void main() {
       await tester.tap(find.byKey(agentMode));
       await tester.pumpAndSettle();
       expect(find.byKey(rail), findsNothing);
+      expect(find.byKey(agentRail), findsOneWidget);
       expect(find.text('Ficha do contato'), findsOneWidget);
       expect(find.text('Café'), findsOneWidget);
+      expect(
+        crm.calls
+            .where((c) => c.startsWith('list:') || c.startsWith('detail:'))
+            .length,
+        reads,
+      );
+      await tester.tap(find.byKey(expandedMode));
+      await tester.pumpAndSettle();
+      expect(find.byKey(expandedRail), findsOneWidget);
+      expect(find.text('Ficha do contato'), findsOneWidget);
       expect(
         crm.calls
             .where((c) => c.startsWith('list:') || c.startsWith('detail:'))
@@ -225,6 +252,126 @@ void main() {
       expect(nav.value, 'icons');
     },
   );
+
+  test(
+    'conversational tool lookup is local, accent tolerant and permission scoped',
+    () {
+      const access = WorkspaceAccess(
+        brandActive: true,
+        maintenance: false,
+        agentEnabled: true,
+        modules: {'campaigns': true, 'automations': false},
+      );
+      expect(
+        desktopNavigationMatches(
+          'quero abrir campanhas',
+          access,
+        ).map((t) => t.path),
+        ['/campanhas'],
+      );
+      expect(desktopNavigationMatches('AUTOMACOES', access), isEmpty);
+      expect(
+        desktopNavigationMatches('privacidade', access).map((t) => t.path),
+        ['/privacidade/solicitacoes'],
+      );
+      expect(
+        desktopNavigationMatches('https://external.invalid', access),
+        isEmpty,
+      );
+      expect(desktopNavigationMatches('campanhas', null), isEmpty);
+    },
+  );
+
+  for (final size in [const Size(1160, 768), const Size(1440, 900)]) {
+    testWidgets(
+      'persistent three-mode sidebar across campaign, automation and privacy at ${size.width}',
+      (t) async {
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        final nav = MemoryDesktopMenuStore();
+        final workspace = CrmWorkspace()..chatEnabled = true;
+        final campaign = CampaignApi();
+        final automation = AutoApi();
+        final account = privacy.Api();
+        await t.pumpWidget(
+          LeadCaptureApp(
+            backend: FakeBackend(),
+            store: MemoryStore()..value = 'fixture-token',
+            workspace: workspace,
+            crm: FakeCrm(),
+            campaigns: campaign,
+            automations: automation,
+            privacy: account,
+            privacyMarker: privacy.Marker(),
+            desktopMenuStore: nav,
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(find.byKey(const ValueKey('desktop-sidebar')), findsNothing);
+        await t.tap(find.text('Entrar').first);
+        await t.pumpAndSettle();
+        expect(find.byKey(agentRail), findsOneWidget);
+        Future<void> select(Key key) async {
+          await t.tap(find.byKey(key));
+          await t.pumpAndSettle();
+        }
+
+        Future<void> search(String text, String path) async {
+          await t.enterText(
+            find.byKey(const Key('desktop-navigation-query')),
+            text,
+          );
+          await t.pumpAndSettle();
+          final result = find.byKey(ValueKey('desktop-tool-$path'));
+          expect(result, findsOneWidget);
+          await t.ensureVisible(result);
+          await t.tap(result);
+          await t.pumpAndSettle();
+        }
+
+        await search('quero abrir campanhas', '/campanhas');
+        expect(find.byType(CampaignsPage), findsOneWidget);
+        expect(find.byKey(agentRail), findsOneWidget);
+        await t.tap(find.text('Natal de relacionamento'));
+        await t.pumpAndSettle();
+        expect(find.text('Histórico • Concluída • 26/12/2026'), findsOneWidget);
+        await select(iconMode);
+        expect(find.byKey(rail), findsOneWidget);
+        expect(t.getSize(find.byKey(rail)).width, desktopRailWidth);
+        expect(
+          find.descendant(of: find.byKey(rail), matching: find.byType(Text)),
+          findsNothing,
+        );
+        expect(find.text('Histórico • Concluída • 26/12/2026'), findsOneWidget);
+        await select(expandedMode);
+        expect(find.byKey(expandedRail), findsOneWidget);
+        expect(t.getSize(find.byKey(expandedRail)).width, desktopPanelWidth);
+        expect(find.text('Histórico • Concluída • 26/12/2026'), findsOneWidget);
+        await select(agentMode);
+        expect(find.byKey(agentRail), findsOneWidget);
+        await search('abrir automações', '/automacoes');
+        expect(find.byType(AutomationsPage), findsOneWidget);
+        expect(find.byKey(agentRail), findsOneWidget);
+        await select(expandedMode);
+        expect(find.byKey(expandedRail), findsOneWidget);
+        await select(agentMode);
+        await search('ir para privacidade', '/privacidade/solicitacoes');
+        expect(find.byType(PrivacyAccountPage), findsOneWidget);
+        expect(find.byKey(agentRail), findsOneWidget);
+        await select(iconMode);
+        expect(find.byKey(rail), findsOneWidget);
+        expect(nav.value, 'icons');
+        expect(workspace.chatCalls, 0);
+        expect(campaign.writes, 0);
+        expect(automation.simCalls, 0);
+        expect(account.creates, 0);
+        expect(account.withdraws, 0);
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 
   for (final size in [const Size(390, 844), const Size(820, 1180)]) {
     testWidgets(

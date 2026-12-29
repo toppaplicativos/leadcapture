@@ -794,10 +794,13 @@ class _WorkspacePageState extends State<WorkspacePage> {
       final width = MediaQuery.sizeOf(context).width,
           desktop = width >= 1160,
           tablet = width >= 700 && !desktop;
-      final classic = desktop && DesktopMenuScope.icons(context);
+      final contentWidth = DesktopMenuScope.contentWidth(context);
+      final roomy = desktop && contentWidth >= 1100;
+      final canvasToggle = tablet || (desktop && !roomy);
+      final classic = desktop && DesktopMenuScope.classic(context);
       final turn = lastTurn;
       final resultsPanel =
-          desktop &&
+          roomy &&
           (!classic ||
               (turn != null &&
                   (turn.components.isNotEmpty || turn.canvasRoute != null)));
@@ -817,7 +820,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
           : Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
-                if (desktop)
+                if (roomy)
                   SizedBox(
                     width: 244,
                     child: _HistoryPanel(
@@ -830,11 +833,11 @@ class _WorkspacePageState extends State<WorkspacePage> {
                       onModify: _modify,
                     ),
                   ),
-                if (desktop) const VerticalDivider(width: 1, color: line),
+                if (roomy) const VerticalDivider(width: 1, color: line),
                 Expanded(
                   child: Column(
                     children: [
-                      if (tablet)
+                      if (canvasToggle)
                         Padding(
                           padding: const EdgeInsets.fromLTRB(18, 10, 18, 0),
                           child: SegmentedButton<bool>(
@@ -859,18 +862,18 @@ class _WorkspacePageState extends State<WorkspacePage> {
                           ),
                         ),
                       Expanded(
-                        child: tablet && _canvas
+                        child: canvasToggle && _canvas
                             ? _rightPanel()
                             : _conversation(resultsPanel),
                       ),
-                      if (!tablet || !_canvas) _composer(),
+                      if (!canvasToggle || !_canvas) _composer(),
                     ],
                   ),
                 ),
                 if (resultsPanel) ...[
                   const VerticalDivider(width: 1, color: line),
                   SizedBox(
-                    width: (width * .27).clamp(300, 410),
+                    width: (contentWidth * .27).clamp(300, 410),
                     child: _rightPanel(),
                   ),
                 ],
@@ -927,16 +930,18 @@ class _WorkspacePageState extends State<WorkspacePage> {
                           ),
                         ),
                       ),
-                      if (!desktop)
+                      if (desktop && !roomy)
+                        IconButton(
+                          tooltip: 'Conversas',
+                          onPressed: state.ready ? _historySheet : null,
+                          icon: const Icon(Icons.history_outlined),
+                        ),
+                      if (!roomy)
                         IconButton(
                           tooltip: 'Nova conversa',
                           onPressed: state.ready ? _new : null,
                           icon: const Icon(Icons.add_comment_outlined),
                         ),
-                      if (desktop) ...[
-                        const DesktopMenuSwitch(),
-                        const SizedBox(width: 12),
-                      ],
                       NotificationBell(
                         session: widget.session,
                         brand: state.brand?.id,

@@ -204,7 +204,7 @@ class _ConnectionsPageState extends State<ConnectionsPage>
             overflow: TextOverflow.ellipsis,
           ),
         ),
-        if (!compact) const DesktopMenuSwitch(),
+
         Flexible(
           child: TextButton.icon(
             onPressed: state.writing ? null : chooseBrand,

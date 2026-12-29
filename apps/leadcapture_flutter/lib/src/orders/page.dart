@@ -9,6 +9,8 @@ import '../dashboard/api.dart';
 import '../inbox/api.dart' show InboxLaunch;
 import 'api.dart';
 import 'controller.dart';
+import 'operations.dart';
+import 'operations_page.dart';
 
 const _paper = Color(0xfff4f7f5),
     _forest = Color(0xff174b39),
@@ -77,11 +79,13 @@ class OrdersPage extends StatefulWidget {
     required this.workspace,
     required this.backend,
     required this.onLogout,
+    this.openPos = false,
   });
   final Session session;
   final WorkspaceBackend workspace;
   final OrdersBackend backend;
   final Future<void> Function() onLogout;
+  final bool openPos;
   @override
   State<OrdersPage> createState() => _OrdersPageState();
 }
@@ -94,7 +98,9 @@ class _OrdersPageState extends State<OrdersPage> {
   void initState() {
     super.initState();
     state = OrdersController(widget.session, widget.workspace, widget.backend);
-    state.initialize();
+    state.initialize().then((_) {
+      if (widget.openPos && mounted && state.ready) nativeOperation();
+    });
   }
 
   @override
@@ -146,6 +152,23 @@ class _OrdersPageState extends State<OrdersPage> {
       search.clear();
       await state.initialize(choice);
     }
+  }
+
+  Future<void> nativeOperation([String? orderId]) async {
+    final b = state.brand;
+    if (b == null || !state.ready) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => OrderOperationsPage(
+          session: widget.session,
+          brand: b.id,
+          brandName: b.name,
+          backend: HttpOrderOpsBackend(),
+          orderId: orderId,
+        ),
+      ),
+    );
+    if (mounted && state.brand?.id == b.id) await state.refresh();
   }
 
   Future<void> legacy() async {
@@ -402,17 +425,22 @@ class _OrdersPageState extends State<OrdersPage> {
                       ],
                     ),
                   ),
+                  IconButton(
+                    tooltip: 'Agendamentos e operação anterior',
+                    onPressed: legacy,
+                    icon: const Icon(Icons.open_in_new, size: 18),
+                  ),
                   if (tablet)
                     OutlinedButton.icon(
-                      onPressed: legacy,
-                      icon: const Icon(Icons.open_in_new, size: 17),
-                      label: const Text('Operação e agendamentos'),
+                      onPressed: () => nativeOperation(),
+                      icon: const Icon(Icons.add_shopping_cart, size: 17),
+                      label: const Text('Novo pedido'),
                     )
                   else
                     IconButton(
-                      tooltip: 'Operação e agendamentos',
-                      onPressed: legacy,
-                      icon: const Icon(Icons.open_in_new),
+                      tooltip: 'Novo pedido',
+                      onPressed: () => nativeOperation(),
+                      icon: const Icon(Icons.add_shopping_cart),
                     ),
                 ],
               ),
@@ -1188,13 +1216,19 @@ class _OrdersPageState extends State<OrdersPage> {
                       ),
                     const SizedBox(height: 8),
                     FilledButton.icon(
+                      onPressed: () => nativeOperation(str(o['id'])),
+                      icon: const Icon(Icons.task_alt, size: 18),
+                      label: const Text('Acompanhar operação nativa'),
+                    ),
+                    const SizedBox(height: 8),
+                    OutlinedButton.icon(
                       onPressed: legacy,
                       icon: const Icon(Icons.open_in_new, size: 18),
                       label: const Text('Gerenciar no sistema atual'),
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      'Alterações de status e expedição continuam no web até homologação dos efeitos sobre estoque, cobrança e notificações.',
+                      'Pedidos legados e agendamentos permanecem no web. O novo PDV é habilitado por organização após homologação.',
                       style: TextStyle(fontSize: 11, color: muted),
                       textAlign: TextAlign.center,
                     ),

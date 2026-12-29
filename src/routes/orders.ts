@@ -1,4 +1,5 @@
 import { Router, Response, NextFunction } from "express";
+import { isNativeManagedOrder } from "../services/nativeOrderGuard";
 import { AuthRequest } from "../middleware/auth";
 import { requirePermission } from "../middleware/permissions";
 import { BrandUnitsService } from "../services/brandUnits";
@@ -24,6 +25,7 @@ type BusinessOrderStatus =
 type OrderOrigin = "site" | "manual" | "whatsapp" | "api";
 
 const router = Router();
+
 const commerceService = new CommerceService();
 const brandUnitsService = new BrandUnitsService();
 const omsService = new OrderManagementService();
@@ -37,6 +39,19 @@ router.use((req: AuthRequest, res: Response, next: NextFunction) => {
         ? "orders:delete"
         : "orders:write";
   return requirePermission(perm)(req, res, next);
+});
+
+router.use(async (req: AuthRequest, res, next) => {
+  if (["GET","HEAD","OPTIONS"].includes(req.method)) return next();
+  try {
+    const parts=req.path.split("/").filter(Boolean);
+    const target=parts[0]==="oms"&&parts[1]!=="templates"?parts[1]:parts.length>1&&parts[0]!=="oms"?parts[0]:null;
+    const ids=parts[0]==="bulk-status"&&Array.isArray(req.body?.order_ids)?req.body.order_ids.slice(0,500).map(String):target?[target]:[];
+    const uid=String(req.user?.userId||"");
+    const brand=ids.length?await resolveBrandId(req):null;
+    for(const id of ids) if(uid&&brand&&await isNativeManagedOrder(id,uid,brand)) return res.status(409).json({error:"Pedido gerenciado pelo PDV nativo."});
+    next();
+  } catch { res.status(503).json({error:"Não foi possível verificar a operação do pedido."}); }
 });
 
 let schemaReady = false;
@@ -197,6 +212,7 @@ async function ensureOrderMeta(input: {
 }): Promise<void> {
   // Two-step upsert to avoid PostgreSQL ON CONFLICT ambiguity issues
   try {
+    if (await isNativeManagedOrder(input.orderId)) return;
     await ensureOrdersSchema();
     const existing = await queryOne<{ order_id: string }>(
       `SELECT order_id FROM order_management_meta WHERE order_id = ? LIMIT 1`,

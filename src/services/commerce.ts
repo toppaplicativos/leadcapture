@@ -1,3 +1,4 @@
+import { isNativeManagedOrder } from "./nativeOrderGuard";
 import { randomUUID } from "crypto";
 import { query, queryOne, update } from "../config/database";
 import { productStockService, reserveStockForOrder, releaseStockForOrder } from "./productStock";
@@ -1064,6 +1065,7 @@ export class CommerceService {
     await this.ensureSchema();
     const found = await this.getOrderById(userId, brandId, orderId);
     if (!found) return null;
+    if (await isNativeManagedOrder(orderId)) throw new Error("Pedido gerenciado pelo PDV nativo.");
 
     const status = this.normalizeOrderStatus(input.status_pedido);
     const paymentMethod =

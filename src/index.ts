@@ -30,6 +30,7 @@ import messagesRoutes from "./routes/messages";
 import companiesRoutes from "./routes/companies";
 import clientsRoutes from "./routes/clients";
 import nativeClientsRoutes from "./routes/nativeClients";
+import nativeOrderOperationsRoutes from "./routes/nativeOrderOperations";
 import nativeOrdersRoutes from "./routes/nativeOrders";
 import nativeDashboardRoutes from "./routes/nativeDashboard";
 import { rateLimit } from "./middleware/rateLimit";
@@ -776,6 +777,7 @@ app.use("/api/admin-agent", authMiddleware, requireModuleAndPlan("agent_workspac
 app.use("/api/media", authMiddleware, mediaRoutes);
 app.use("/api/gallery", authMiddleware, galleryRoutes);
 app.use("/api/companies", authMiddleware, companiesRoutes);
+app.use("/api/native-order-ops", rateLimit({name:"native_order_ops",max:120,windowMs:60_000}),nativeOrderOperationsRoutes);
 app.use("/api/orders-native", rateLimit({name:"orders_native",max:100,windowMs:60_000}),nativeOrdersRoutes);
 app.use("/api/dashboard-native", rateLimit({name:"dashboard_native",max:60,windowMs:60_000}),nativeDashboardRoutes);
 app.use("/api/clients-native", rateLimit({ name: "clients_native", max: 120, windowMs: 60_000 }), nativeClientsRoutes);

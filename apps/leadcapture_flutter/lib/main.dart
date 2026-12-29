@@ -86,6 +86,7 @@ class LeadCaptureApp extends StatelessWidget {
                 '/clientes',
                 '/dashboard',
                 '/pedidos',
+                '/tirar-pedido',
               ].contains(ModalRoute.of(c)?.settings.arguments)
               ? ModalRoute.of(c)!.settings.arguments as String
               : '/assistente',
@@ -108,6 +109,17 @@ class LeadCaptureApp extends StatelessWidget {
             backend: workspace,
             radar: radar ?? HttpRadarBackend(),
             verified: args is Session ? args : null,
+          );
+        },
+        '/tirar-pedido': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            orders: orders ?? HttpOrdersBackend(),
+            verified: args is Session ? args : null,
+            openPos: true,
           );
         },
         '/pedidos': (c) {

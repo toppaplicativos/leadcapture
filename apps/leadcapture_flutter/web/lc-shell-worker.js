@@ -12,7 +12,7 @@ self.addEventListener('activate', event => {
     await self.clients.claim();
   })());
 });
-const entryRoutes = new Set(['', 'inicio', 'login', 'planos', 'assistente', 'leads', 'busca', 'mensagens', 'whatsapp', 'clientes', 'dashboard', 'pedidos']);
+const entryRoutes = new Set(['', 'inicio', 'login', 'planos', 'assistente', 'leads', 'busca', 'mensagens', 'whatsapp', 'clientes', 'dashboard', 'pedidos', 'tirar-pedido']);
 const staticFiles = new Set(['index.html','main.dart.js','flutter_bootstrap.js','flutter.js','manifest.json','favicon.png','version.json']);
 self.addEventListener('fetch', event => {
   const request = event.request;

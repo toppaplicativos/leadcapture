@@ -37,6 +37,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.clients,
     this.dashboard,
     this.orders,
+    this.openPos = false,
     this.analysisLaunch,
     this.inboxLaunch,
   });
@@ -51,6 +52,7 @@ class WorkspaceEntry extends StatefulWidget {
   final ClientsBackend? clients;
   final DashboardBackend? dashboard;
   final OrdersBackend? orders;
+  final bool openPos;
   final DashboardAnalysisLaunch? analysisLaunch;
   final InboxLaunch? inboxLaunch;
   @override
@@ -111,7 +113,7 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
     '/login',
     (r) => false,
     arguments: widget.orders != null
-        ? '/pedidos'
+        ? (widget.openPos ? '/tirar-pedido' : '/pedidos')
         : widget.dashboard != null
         ? '/dashboard'
         : widget.clients != null
@@ -150,6 +152,7 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
           workspace: widget.backend,
           backend: widget.orders!,
           onLogout: _logout,
+          openPos: widget.openPos,
         );
       }
       if (widget.dashboard != null) {
@@ -375,6 +378,7 @@ class _WorkspacePageState extends State<WorkspacePage> {
           '/clientes',
           '/dashboard',
           '/pedidos',
+          '/tirar-pedido',
         ].contains(safe) &&
         state.access?.brandActive == true &&
         state.access?.maintenance == false &&

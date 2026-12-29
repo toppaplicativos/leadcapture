@@ -116,6 +116,13 @@ const toolGroups = <String, List<WorkspaceTool>>{
       skill: 'catalog.products',
     ),
     WorkspaceTool(
+      'PDV',
+      Icons.add_shopping_cart,
+      '/tirar-pedido',
+      module: 'catalog',
+      skill: 'order.assisted',
+    ),
+    WorkspaceTool(
       'Pedidos',
       Icons.receipt_long_outlined,
       '/pedidos',

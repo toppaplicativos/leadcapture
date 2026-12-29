@@ -1,3 +1,4 @@
+import { isNativeManagedOrder } from "./nativeOrderGuard";
 import { query, queryOne, update } from "../config/database";
 import { v4 as uuidv4 } from "uuid";
 
@@ -662,6 +663,7 @@ export class InventoryService {
     quantity: number,
     orderId: string
   ): Promise<InventoryRecord> {
+    if (await isNativeManagedOrder(orderId)) throw new Error("Pedido gerenciado pelo PDV nativo.");
     if (quantity <= 0) throw new Error("Quantidade deve ser positiva");
     await this.ensureSchema();
     const inv = await this.getOrCreateInventory(productId, userId, brandId);
@@ -715,6 +717,7 @@ export class InventoryService {
     quantity: number,
     orderId: string
   ): Promise<InventoryRecord> {
+    if (await isNativeManagedOrder(orderId)) throw new Error("Pedido gerenciado pelo PDV nativo.");
     if (quantity <= 0) throw new Error("Quantidade deve ser positiva");
     await this.ensureSchema();
     const inv = await this.getOrCreateInventory(productId, userId, brandId);
@@ -762,6 +765,7 @@ export class InventoryService {
     quantity: number,
     orderId: string
   ): Promise<InventoryRecord> {
+    if (await isNativeManagedOrder(orderId)) throw new Error("Pedido gerenciado pelo PDV nativo.");
     if (quantity <= 0) throw new Error("Quantidade deve ser positiva");
     await this.ensureSchema();
     const inv = await this.getOrCreateInventory(productId, userId, brandId);

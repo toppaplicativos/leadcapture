@@ -17,6 +17,7 @@ if(process.env.RADAR_PGLITE_MODULE){
  const err=load('../src/services/nativeOrderOperations.ts',{'../config/database':db,'./productVolumePricing':{}});
  const planning=load('../src/services/nativeCampaignPlanning.ts',{'../config/database':db,'./nativeOrderOperations':err});
  const mod=load('../src/services/nativeCampaignSandbox.ts',{'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignPlanning':planning});
+ const consentLab=load('../src/services/nativeCampaignConsentLab.ts',{'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignPlanning':planning});
  const svc=new mod.NativeCampaignSandbox(),a={userId:'owner',brandId:'a'},other={userId:'owner',brandId:'b'};
  const pid='1'.repeat(32),p2='2'.repeat(32),p3='3'.repeat(32),p4='4'.repeat(32),p5='5'.repeat(32),p6='6'.repeat(32),p7='7'.repeat(32),p8='8'.repeat(32);
  await pg.exec("CREATE ROLE anon;CREATE ROLE authenticated;CREATE TABLE brand_units(id text primary key,user_id text,status text);INSERT INTO brand_units VALUES('a','owner','active'),('b','owner','active'),('c','another','active');CREATE TABLE campaign_history(id text primary key);INSERT INTO campaign_history VALUES('legacy');CREATE TABLE campaign_leads(id text primary key);INSERT INTO campaign_leads VALUES('legacy-recipient');");
@@ -121,7 +122,7 @@ if(process.env.RADAR_PGLITE_MODULE){
    '../middleware/brandContext':{requireBrandContext:(req,_res,next)=>{req.brandId=req.headers['x-brand-id']||'a';next();}},
    '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({actorUserId:'owner',ownerUserId:'owner',isAffiliate:req.headers['x-fixture-affiliate']==='yes'})},
    '../services/planEntitlements':{getEntitlements:async(_u,b)=>({brand:{active:true},maintenance_mode:false,modules:{campaigns:true},features:{campaigns:b!=='b'}})},
-   '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeCampaignPlanning':planning,'../services/nativeCampaignSandbox':mod,'../services/nativeOrderOperations':err});
+   '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeCampaignPlanning':planning,'../services/nativeCampaignSandbox':mod,'../services/nativeCampaignConsentLab':consentLab,'../services/nativeOrderOperations':err});
   const app=express();app.use(express.json());app.use('/api/campaigns-native',route.default);
   const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
   const post=(path,h,body)=>fetch('http://127.0.0.1:'+server.address().port+'/api/campaigns-native'+path,{method:'POST',headers:{'Content-Type':'application/json',...h},body:JSON.stringify(body)});

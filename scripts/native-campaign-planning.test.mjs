@@ -8,6 +8,7 @@ if(process.env.RADAR_PGLITE_MODULE){
  const base=load('../src/services/nativeOrderOperations.ts',{'../config/database':db,'./productVolumePricing':{}});
  const mod=load('../src/services/nativeCampaignPlanning.ts',{'../config/database':db,'./nativeOrderOperations':base});
  const sandbox=load('../src/services/nativeCampaignSandbox.ts',{'../config/database':db,'./nativeOrderOperations':base,'./nativeCampaignPlanning':mod});
+ const consentLab=load('../src/services/nativeCampaignConsentLab.ts',{'../config/database':db,'./nativeOrderOperations':base,'./nativeCampaignPlanning':mod});
  const svc=new mod.NativeCampaignPlanning(),a={userId:'owner',brandId:'a'},b={userId:'owner',brandId:'b'};
  await pg.exec(`
  CREATE ROLE anon;CREATE ROLE authenticated;
@@ -137,7 +138,7 @@ if(process.env.RADAR_PGLITE_MODULE){
    '../middleware/brandContext':{requireBrandContext:(req,_res,next)=>{req.brandId=req.headers['x-brand-id']||'a';next();}},
    '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({actorUserId:'owner',ownerUserId:'owner',isAffiliate:req.headers['x-fixture-affiliate']==='yes'})},
    '../services/planEntitlements':{getEntitlements:async(_u,b)=>({brand:{active:true},maintenance_mode:false,modules:{campaigns:true},features:{campaigns:b!=='b'}})},
-   '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeCampaignPlanning':mod,'../services/nativeCampaignSandbox':sandbox,'../services/nativeOrderOperations':base});
+   '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeCampaignPlanning':mod,'../services/nativeCampaignSandbox':sandbox,'../services/nativeCampaignConsentLab':consentLab,'../services/nativeOrderOperations':base});
   const app=express();app.use(express.json());app.use('/api/campaigns-native',routes.default);
   const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
   const post=(path,headers,body)=>fetch('http://127.0.0.1:'+server.address().port+'/api/campaigns-native'+path,{method:'POST',headers:{'Content-Type':'application/json',...headers},body:JSON.stringify(body)});

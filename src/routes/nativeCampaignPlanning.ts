@@ -7,7 +7,8 @@ import {isPlatformPrincipal} from "../config/identity";
 import {NativeCampaignPlanning,CampaignScope} from "../services/nativeCampaignPlanning";
 import {OrderOperationError} from "../services/nativeOrderOperations";
 import {NativeCampaignSandbox} from "../services/nativeCampaignSandbox";
-const router=Router(),store=new NativeCampaignPlanning(),sandbox=new NativeCampaignSandbox();
+import {NativeCampaignConsentLab} from "../services/nativeCampaignConsentLab";
+const router=Router(),store=new NativeCampaignPlanning(),sandbox=new NativeCampaignSandbox(),consentLab=new NativeCampaignConsentLab();
 router.use(authMiddleware,requireBrandContext);
 function endpoint(fn:(req:BrandRequest,s:CampaignScope)=>Promise<any>){
  return async(req:BrandRequest,res:Response)=>{
@@ -31,5 +32,9 @@ router.post("/sandbox-list",endpoint((req,s)=>sandbox.list(s,req.body)));
 router.post("/sandbox-detail",endpoint((req,s)=>sandbox.detail(s,req.body)));
 router.post("/sandbox-create",endpoint((req,s)=>sandbox.create(s,req.body)));
 router.post("/sandbox-command",endpoint((req,s)=>sandbox.command(s,req.body)));
+router.post("/consent-lab-list",endpoint((req,s)=>consentLab.list(s,req.body)));
+router.post("/consent-lab-detail",endpoint((req,s)=>consentLab.detail(s,req.body)));
+router.post("/consent-lab-create",endpoint((req,s)=>consentLab.create(s,req.body)));
+router.post("/consent-lab-command",endpoint((req,s)=>consentLab.command(s,req.body)));
 router.post("/receipt",endpoint((req,s)=>store.receipt(s,req.body)));
 export default router;

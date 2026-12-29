@@ -751,6 +751,183 @@ class SandboxRun {
   bool get terminal => ['completed', 'stopped'].contains(state);
 }
 
+const consentLabActions = {
+  'authorize': 'Autorizar canal QA',
+  'first_accept': 'Registrar aceite inicial QA',
+  'confirm': 'Confirmar desafio QA',
+  'replay': 'Repetir confirmação',
+  'advance': 'Avançar 10 min',
+  'withdraw': 'Retirar consentimento QA',
+  'rotate_alias': 'Trocar identidade QA',
+  'revoke_channel': 'Revogar canal QA',
+};
+const consentLabScenarios = {
+  'valid': 'Resposta válida',
+  'wrong_account': 'Outro remetente',
+  'wrong_actor': 'Identidade incorreta',
+  'wrong_notice': 'Aviso divergente',
+  'wrong_token': 'Desafio incorreto',
+  'bad_signature': 'Assinatura inválida',
+};
+const consentLabOutcomes = {
+  'state_blocked': 'Estado não permite a operação',
+  'channel_verified': 'Canal QA verificado',
+  'challenge_issued': 'Primeiro aceite e desafio emitido',
+  'proof_verified': 'Segundo aceite validado',
+  'channel_unverified': 'Canal sem autorização',
+  'suppressed': 'Descadastro impede confirmação',
+  'challenge_expired': 'Desafio expirado',
+  'actor_mismatch': 'Identidade divergente',
+  'challenge_mismatch': 'Desafio divergente',
+  'signature_invalid': 'Assinatura inválida',
+  'channel_mismatch': 'Remetente ou negócio divergente',
+  'notice_mismatch': 'Aviso ou finalidade divergente',
+  'event_mismatch': 'Evento incompatível',
+  'duplicate_event': 'Evento repetido ignorado',
+  'clock_advanced': 'Relógio de teste avançado',
+  'suppression_recorded': 'Descadastro registrado',
+  'suppression_preserved': 'Bloqueio preservado na nova identidade',
+  'identity_recheck': 'Nova identidade exige novo aceite',
+  'channel_revoked': 'Autorização do canal retirada',
+};
+const consentLabStatuses = {
+  'absent': 'Sem aceite',
+  'pending': 'Aguardando segundo aceite',
+  'verified': 'Duplo aceite QA',
+  'expired': 'Desafio expirado',
+  'withdrawn': 'Consentimento retirado',
+  'identity_changed': 'Identidade a reconfirmar',
+};
+bool _labEnvelope(JsonMap j) =>
+    j['synthetic'] == true && j['dispatch_enabled'] == false;
+
+class ConsentLabListing {
+  ConsentLabListing(JsonMap j, CampaignPlan p)
+    : available = j['available'] == true,
+      enabled = j['enabled'] == true,
+      runs = objects(j['runs']) {
+    if (!_labEnvelope(j) ||
+        j['plan_id'] != p.id ||
+        j['version'] != p.version ||
+        j['available'] is! bool ||
+        j['enabled'] is! bool ||
+        j['runs'] is! List ||
+        runs.length != (j['runs'] as List).length ||
+        runs.length > 20 ||
+        (!available && (enabled || runs.isNotEmpty)) ||
+        runs.any(
+          (r) =>
+              !campaignId(r['id']) ||
+              r['revision'] is! int ||
+              (r['revision'] as int) < 1 ||
+              DateTime.tryParse(str(r['created_at'])) == null,
+        ) ||
+        runs.map((r) => r['id']).toSet().length != runs.length) {
+      throw _bad;
+    }
+  }
+  final bool available, enabled;
+  final List<JsonMap> runs;
+}
+
+class ConsentLabRun {
+  ConsentLabRun(JsonMap j, CampaignPlan p, String expectedId)
+    : data = object(j['run']) {
+    if (!_labEnvelope(j) ||
+        !campaignId(expectedId) ||
+        data['id'] != expectedId ||
+        data['plan_id'] != p.id ||
+        data['plan_version'] != p.version ||
+        data['revision'] is! int ||
+        revision < 1 ||
+        revision > 101 ||
+        data['source_current'] is! bool ||
+        data['mutation_enabled'] is! bool ||
+        data['would_eligible'] is! bool ||
+        data['suppressed'] is! bool ||
+        !['unverified', 'authorized', 'revoked'].contains(channel) ||
+        !consentLabStatuses.containsKey(consent) ||
+        data['account'] != 'QA-CONTA' ||
+        data['sender'] != 'QA-REMETENTE' ||
+        data['portfolio'] != 'QA-NEGOCIO' ||
+        data['actor'] != 'QA-1' ||
+        !RegExp(r'^QA\.BSUID-[0-9]{1,3}$').hasMatch(alias) ||
+        data['notice'] != 'qa-marketing-v1' ||
+        data['purpose'] != 'marketing' ||
+        str(data['notice_text']).isEmpty ||
+        str(data['notice_text']).length > 400 ||
+        data['clock'] is! int ||
+        clock < 0 ||
+        clock > 60100 ||
+        (data['challenge_expires_at'] != null &&
+            data['challenge_expires_at'] is! int) ||
+        (data['proof_ref'] != null &&
+            !RegExp(r'^[a-f0-9]{24}$').hasMatch(str(data['proof_ref']))) ||
+        (eligible !=
+            (sourceCurrent &&
+                channel == 'authorized' &&
+                consent == 'verified' &&
+                !suppressed &&
+                data['proof_alias'] == alias &&
+                data['proof_ref'] != null)) ||
+        (suppressed && consent != 'withdrawn') ||
+        (data['mutation_enabled'] == true && !sourceCurrent) ||
+        data['events'] is! List ||
+        events.length != (data['events'] as List).length ||
+        events.length != revision - 1 ||
+        events.asMap().entries.any(
+          (e) =>
+              e.value['revision'] != e.key + 2 ||
+              !consentLabActions.containsKey(e.value['action']) ||
+              !consentLabOutcomes.containsKey(e.value['outcome']) ||
+              !RegExp(r'^[a-f0-9]{24}$').hasMatch(str(e.value['event_ref'])) ||
+              e.value['clock_seconds'] is! int ||
+              (e.value['clock_seconds'] as int) < 0 ||
+              (e.value['clock_seconds'] as int) > clock,
+        )) {
+      throw _bad;
+    }
+  }
+  final JsonMap data;
+  String get id => str(data['id']);
+  String get channel => str(data['channel']);
+  String get consent => str(data['consent']);
+  String get alias => str(data['alias']);
+  int get revision => data['revision'] is int ? data['revision'] as int : 0;
+  int get clock => data['clock'] is int ? data['clock'] as int : -1;
+  bool get sourceCurrent => data['source_current'] == true;
+  bool get enabled => data['mutation_enabled'] == true;
+  bool get eligible => data['would_eligible'] == true;
+  bool get suppressed => data['suppressed'] == true;
+  List<JsonMap> get events => objects(data['events']);
+}
+
+abstract interface class ConsentLabBackend {
+  Future<ConsentLabListing> consentLabList(
+    Session s,
+    String brand,
+    CampaignPlan p,
+  );
+  Future<ConsentLabRun> consentLabDetail(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    String id,
+  );
+  Future<ConsentLabRun> consentLabCreate(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    String id,
+  );
+  Future<ConsentLabRun> consentLabCommand(
+    Session s,
+    String brand,
+    CampaignPlan p,
+    JsonMap command,
+  );
+}
+
 abstract interface class CampaignBackend {
   Future<CampaignSnapshot> list(
     Session s,
@@ -789,7 +966,7 @@ abstract interface class CampaignBackend {
   );
 }
 
-class HttpCampaignBackend implements CampaignBackend {
+class HttpCampaignBackend implements CampaignBackend, ConsentLabBackend {
   HttpCampaignBackend({http.Client? client, String origin = apiOrigin})
     : client = client ?? http.Client(),
       origin = Uri.parse(origin) {
@@ -841,6 +1018,11 @@ class HttpCampaignBackend implements CampaignBackend {
           'invalid_strategy' =>
             'Confira público, agenda e limites do planejamento.',
           'invalid_text' => 'Confira os campos obrigatórios.',
+          'consent_lab_disabled' =>
+            'Laboratório de consentimento ainda não habilitado.',
+          'consent_lab_plan_required' =>
+            'Salve a versão atual com um bloco WhatsApp.',
+          'consent_lab_limit' => 'Limite de ensaios ou eventos atingido.',
           'sandbox_disabled' =>
             'Laboratório não habilitado para esta organização.',
           'sandbox_pending_confirmation' =>
@@ -879,6 +1061,57 @@ class HttpCampaignBackend implements CampaignBackend {
     }
   }
 
+  @override
+  Future<ConsentLabListing> consentLabList(
+    Session s,
+    String b,
+    CampaignPlan p,
+  ) async => ConsentLabListing(
+    await request(s, b, 'consent-lab-list', {
+      'plan_id': p.id,
+      'version': p.version,
+    }),
+    p,
+  );
+  @override
+  Future<ConsentLabRun> consentLabDetail(
+    Session s,
+    String b,
+    CampaignPlan p,
+    String id,
+  ) async => ConsentLabRun(
+    await request(s, b, 'consent-lab-detail', {'run_id': id}),
+    p,
+    id,
+  );
+  @override
+  Future<ConsentLabRun> consentLabCreate(
+    Session s,
+    String b,
+    CampaignPlan p,
+    String id,
+  ) async => ConsentLabRun(
+    await request(s, b, 'consent-lab-create', {
+      'id': id,
+      'plan_id': p.id,
+      'version': p.version,
+      'synthetic': true,
+      'confirm': true,
+    }),
+    p,
+    id,
+  );
+  @override
+  Future<ConsentLabRun> consentLabCommand(
+    Session s,
+    String b,
+    CampaignPlan p,
+    JsonMap command,
+  ) async => ConsentLabRun(
+    await request(s, b, 'consent-lab-command', command),
+    p,
+    str(command['run_id']),
+  );
   @override
   Future<CampaignSnapshot> list(
     Session s,

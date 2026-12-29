@@ -6,6 +6,7 @@ import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'controller.dart';
 import 'audience_review.dart';
+import 'consent_lab.dart';
 import 'sandbox_queue.dart';
 
 const _bg = Color(0xfff4f7f4),
@@ -1284,6 +1285,33 @@ class _CampaignsPageState extends State<CampaignsPage> {
               label: const Text('Laboratório de fila'),
             ),
           ),
+          if (widget.api is ConsentLabBackend) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton.icon(
+                onPressed:
+                    s != null &&
+                        p.version > 0 &&
+                        !p.archived &&
+                        c.ready &&
+                        !c.dirty &&
+                        !c.writing &&
+                        !c.stale &&
+                        c.pending == null
+                    ? () => openConsentLab(
+                        context,
+                        api: widget.api as ConsentLabBackend,
+                        session: widget.session,
+                        brand: c.brand!.id,
+                        plan: p,
+                      )
+                    : null,
+                icon: const Icon(Icons.verified_user_outlined),
+                label: const Text('Consentimento e canais'),
+              ),
+            ),
+          ],
           if (s != null && (p.version == 0 || c.dirty))
             const Text(
               'Salve a versão atual para conferir a elegibilidade.',

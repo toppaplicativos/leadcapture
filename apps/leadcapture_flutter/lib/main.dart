@@ -14,6 +14,9 @@ import 'src/dashboard/api.dart';
 import 'src/orders/api.dart';
 import 'src/catalog/api.dart';
 import 'src/inventory/api.dart';
+import 'src/storefront/api.dart';
+import 'src/storefront/page.dart';
+import 'src/storefront/controller.dart';
 import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
 
@@ -44,6 +47,8 @@ class LeadCaptureApp extends StatelessWidget {
     this.orders,
     this.catalog,
     this.inventory,
+    this.storefront,
+    this.shoppingStore = const SecureShoppingStore(),
     this.desktopMenuStore = const SecureDesktopMenuStore(),
   });
   final LeadBackend backend;
@@ -58,7 +63,52 @@ class LeadCaptureApp extends StatelessWidget {
   final OrdersBackend? orders;
   final CatalogBackend? catalog;
   final InventoryBackend? inventory;
+  final StorefrontBackend? storefront;
+  final ShoppingStore shoppingStore;
   final DesktopMenuStore desktopMenuStore;
+  Uri? _validStoreUri(String? name) {
+    final uri = Uri.tryParse(name ?? '');
+    if (uri == null) return null;
+    final parts = uri.pathSegments;
+    if (parts.length != 2 && parts.length != 4 ||
+        parts.firstOrNull != 'vitrine' ||
+        !validStoreSlug(parts[1]) ||
+        parts.length == 4 &&
+            (parts[2] != 'produto' || !validStoreSlug(parts[3]))) {
+      return null;
+    }
+    return uri;
+  }
+
+  Route<dynamic>? _storeRoute(RouteSettings settings) {
+    final uri = _validStoreUri(settings.name);
+    if (uri == null) return null;
+    final parts = uri.pathSegments;
+    final args = settings.arguments;
+    final referral = {
+      for (final key in ['ref', 'cupom'])
+        if (RegExp(
+          r'^[a-zA-Z0-9_-]{1,80}$',
+        ).hasMatch(uri.queryParameters[key] ?? ''))
+          key: uri.queryParameters[key]!,
+    };
+    return MaterialPageRoute(
+      settings: settings,
+      builder: (_) => StorefrontPage(
+        slug: parts[1],
+        productSlug: parts.length == 4 ? parts[3] : null,
+        backend: storefront ?? HttpStorefrontBackend(),
+        storage: shoppingStore,
+        shared: args is StorefrontLaunch && args.shop.slug == parts[1]
+            ? args.shop
+            : null,
+        referral: args is StorefrontLaunch && args.shop.slug == parts[1]
+            ? args.referral
+            : referral,
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => DesktopMenuHost(
     store: desktopMenuStore,
@@ -66,6 +116,14 @@ class LeadCaptureApp extends StatelessWidget {
       title: 'LeadCapture',
       debugShowCheckedModeBanner: false,
       theme: leadTheme(),
+      onGenerateRoute: _storeRoute,
+      onGenerateInitialRoutes:
+          _validStoreUri(
+                WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+              ) !=
+              null
+          ? (name) => [_storeRoute(RouteSettings(name: name))!]
+          : null,
       routes: {
         '/': (c) => LandingPage(
           backend: backend,

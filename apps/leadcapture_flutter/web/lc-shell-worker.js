@@ -20,7 +20,7 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
   if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname) || url.search) return;
   const path = url.pathname.slice(scope.pathname.length).replace(/\/$/, '');
-  if (request.mode === 'navigate' && entryRoutes.has(path)) {
+  if (request.mode === 'navigate' && (entryRoutes.has(path) || /^vitrine\/[a-z0-9-]{1,140}(?:\/produto\/[a-z0-9-]{1,140})?$/.test(path))) {
     event.respondWith(fetch(request).catch(async () => (await (await caches.open(cacheName)).match(shell)) || Response.error()));
     return;
   }

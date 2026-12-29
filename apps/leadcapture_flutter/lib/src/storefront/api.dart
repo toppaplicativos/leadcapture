@@ -1,0 +1,224 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import '../backend.dart';
+
+bool validStoreSlug(String s) =>
+    RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,138}[a-z0-9])?$').hasMatch(s);
+String _str(dynamic v) => v is String ? v : '';
+Map<String, dynamic> _map(dynamic v) =>
+    v is Map ? Map<String, dynamic>.from(v) : {};
+int? _cents(dynamic v) => v is int && v >= 0 && v <= 99999999900 ? v : null;
+String? publicPhoto(dynamic v) {
+  if (v is! String || v.length > 2048) return null;
+  final u = Uri.tryParse(v);
+  if (u == null || u.userInfo.isNotEmpty || u.hasQuery || u.hasFragment) {
+    return null;
+  }
+  if (v.startsWith('/uploads/') &&
+      !v.contains('..') &&
+      !v.toLowerCase().contains('%2f') &&
+      !v.toLowerCase().contains('%5c')) {
+    return Uri.parse(apiOrigin).resolve(v).toString();
+  }
+  if (u.scheme == 'https' && u.host.isNotEmpty) return u.toString();
+  return null;
+}
+
+String moneyStore(int? cents, String currency) {
+  if (cents == null || !['BRL', 'EUR', 'USD'].contains(currency)) {
+    return 'Preço sob consulta';
+  }
+  final whole = (cents ~/ 100).toString().replaceAllMapped(
+    RegExp(r'\B(?=(\d{3})+(?!\d))'),
+    (_) => currency == 'USD' ? ',' : '.',
+  );
+  return '${currency == 'BRL'
+      ? 'R\$'
+      : currency == 'EUR'
+      ? '€'
+      : 'US\$'} $whole${currency == 'USD' ? '.' : ','}${(cents % 100).toString().padLeft(2, '0')}';
+}
+
+class StoreProduct {
+  StoreProduct.fromJson(Map<String, dynamic> j)
+    : id = _str(j['id']),
+      slug = _str(j['slug']),
+      name = _str(j['name']),
+      subtitle = _str(j['subtitle']),
+      description = _str(j['description']),
+      category = _str(j['category']),
+      type = _str(j['type']),
+      cta = _str(j['cta']),
+      price = _cents(j['price_cents']),
+      compare = _cents(j['compare_cents']),
+      currency = _str(j['currency']),
+      availability = _str(j['availability']),
+      cartEligible = j['cart_eligible'] == true,
+      purchaseLimit = j['purchase_limit'] is int
+          ? (j['purchase_limit'] as int).clamp(0, 20)
+          : 0,
+      images = (j['images'] is List ? j['images'] as List : [])
+          .map(publicPhoto)
+          .whereType<String>()
+          .take(8)
+          .toList(),
+      features = (j['features'] is List ? j['features'] as List : [])
+          .whereType<String>()
+          .take(8)
+          .toList();
+  final String id,
+      slug,
+      name,
+      subtitle,
+      description,
+      category,
+      type,
+      cta,
+      currency,
+      availability;
+  final int? price, compare;
+  final bool cartEligible;
+  final int purchaseLimit;
+  final List<String> images, features;
+  bool get canCart =>
+      cartEligible &&
+      currency == 'BRL' &&
+      price != null &&
+      price! > 0 &&
+      availability == 'observed' &&
+      purchaseLimit > 0;
+  bool get unavailable =>
+      availability == 'unavailable' || availability == 'coming_soon';
+  String get priceLabel => moneyStore(price, currency);
+}
+
+class PublicStore {
+  PublicStore.fromJson(Map<String, dynamic> j)
+    : id = _str(j['id']),
+      slug = _str(j['slug']),
+      name = _str(j['name']),
+      description = _str(j['description']),
+      primary = _str(j['primary']),
+      logo = publicPhoto(j['logo']),
+      cover = publicPhoto(j['cover']);
+  final String id, slug, name, description, primary;
+  final String? logo, cover;
+}
+
+class ShopCollection {
+  ShopCollection.fromJson(Map<String, dynamic> j)
+    : id = _str(j['id']),
+      name = _str(j['name']),
+      description = _str(j['description']),
+      image = publicPhoto(j['image']),
+      productIds = (j['product_ids'] is List ? j['product_ids'] as List : [])
+          .whereType<String>()
+          .toSet();
+  final String id, name, description;
+  final String? image;
+  final Set<String> productIds;
+}
+
+class StoreCatalog {
+  StoreCatalog({
+    required this.store,
+    required this.products,
+    required this.truncated,
+    this.collections = const [],
+    this.collectionsAvailable = true,
+  });
+  factory StoreCatalog.fromJson(Map<String, dynamic> j) {
+    final shop = PublicStore.fromJson(_map(j['store']));
+    if (!validStoreSlug(shop.slug) ||
+        shop.id.isEmpty ||
+        shop.name.isEmpty ||
+        j['products'] is! List) {
+      throw const ApiFailure('Loja inválida.');
+    }
+    final products = (j['products'] as List)
+        .take(500)
+        .map((v) => StoreProduct.fromJson(_map(v)))
+        .where(
+          (p) => p.id.isNotEmpty && validStoreSlug(p.slug) && p.name.isNotEmpty,
+        )
+        .toList();
+    if (products.map((p) => p.id).toSet().length != products.length ||
+        products.map((p) => p.slug).toSet().length != products.length) {
+      throw const ApiFailure('Catálogo inconsistente.');
+    }
+    return StoreCatalog(
+      store: shop,
+      products: products,
+      truncated: j['truncated'] == true,
+      collections: (j['collections'] is List ? j['collections'] as List : [])
+          .map((v) => ShopCollection.fromJson(_map(v)))
+          .where((c) => c.id.isNotEmpty && c.name.isNotEmpty)
+          .take(60)
+          .toList(),
+      collectionsAvailable: j['collections_state'] != 'unavailable',
+    );
+  }
+  final PublicStore store;
+  final List<StoreProduct> products;
+  final bool truncated;
+  final List<ShopCollection> collections;
+  final bool collectionsAvailable;
+}
+
+abstract interface class StorefrontBackend {
+  Future<StoreCatalog> catalog(String slug);
+}
+
+class HttpStorefrontBackend implements StorefrontBackend {
+  HttpStorefrontBackend({http.Client? client, String origin = apiOrigin})
+    : _client = client ?? http.Client(),
+      _origin = Uri.parse(origin) {
+    if (_origin.scheme != 'https' &&
+        !(_origin.scheme == 'http' &&
+            ['localhost', '127.0.0.1'].contains(_origin.host))) {
+      throw ArgumentError('Origem inválida.');
+    }
+    if (_origin.userInfo.isNotEmpty ||
+        _origin.hasQuery ||
+        _origin.hasFragment ||
+        !['', '/'].contains(_origin.path)) {
+      throw ArgumentError('Origem inválida.');
+    }
+  }
+  final http.Client _client;
+  final Uri _origin;
+  @override
+  Future<StoreCatalog> catalog(String slug) async {
+    if (!validStoreSlug(slug)) throw const ApiFailure('Loja inválida.');
+    final req =
+        http.Request(
+            'GET',
+            _origin.resolve(
+              '/api/storefront-native/public/stores/$slug/catalog',
+            ),
+          )
+          ..followRedirects = false
+          ..headers['Accept'] = 'application/json'
+          ..headers['Cache-Control'] = 'no-cache';
+    try {
+      final response = await http.Response.fromStream(
+        await _client.send(req).timeout(const Duration(seconds: 12)),
+      ).timeout(const Duration(seconds: 12));
+      if (response.statusCode == 404) {
+        throw const ApiFailure('Loja não encontrada.', status: 404);
+      }
+      if (response.statusCode != 200 || response.bodyBytes.length > 4000000) {
+        throw const ApiFailure('Não foi possível abrir a vitrine.');
+      }
+      final j = _map(jsonDecode(utf8.decode(response.bodyBytes)));
+      if (j['success'] != true) {
+        throw const ApiFailure('Não foi possível abrir a vitrine.');
+      }
+      return StoreCatalog.fromJson(j);
+    } on ApiFailure {
+      rethrow;
+    } catch (_) {
+      throw const ApiFailure('Sem conexão com a loja. Tente novamente.');
+    }
+  }
+}

@@ -673,7 +673,10 @@ class _LandingPageState extends State<LandingPage> {
                                 ),
                                 _NavLink(
                                   'Privacidade',
-                                  () => openExisting(context, '/privacy'),
+                                  () => Navigator.pushNamed(
+                                    context,
+                                    '/privacidade',
+                                  ),
                                 ),
                                 _NavLink(
                                   'Termos',

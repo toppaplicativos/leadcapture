@@ -4,7 +4,7 @@ test('PWA shell permits every migrated route and never caches API or credential 
  const cache={match:async url=>{cached.push(url);return new Response('local shell');},put:async()=>{throw Error('unexpected cache write')}};
  const self={location:{href:'https://qa.example.invalid/lc-shell-worker.js?v=fixture'},registration:{scope:'https://qa.example.invalid/'},addEventListener:(n,cb)=>callbacks[n]=cb};
  vm.runInNewContext(readFileSync(new URL('../apps/leadcapture_flutter/web/lc-shell-worker.js',import.meta.url),'utf8'),{self,URL,Response,caches:{open:async()=>cache},fetch:async r=>{fetched.push(r.url);throw Error('offline')}});
- for(const route of ['login','radar-login','busca','campanhas','automacoes','fluxos','afiliados','configuracoes','galeria','notificacoes','produtos','vitrine/aurora']){
+ for(const route of ['login','radar-login','busca','campanhas','automacoes','fluxos','afiliados','configuracoes','galeria','privacidade','privacidade/solicitacoes','notificacoes','produtos','vitrine/aurora']){
   let promise;callbacks.fetch({request:{url:'https://qa.example.invalid/'+route,method:'GET',mode:'navigate',headers:new Headers()},respondWith:x=>promise=x});
   assert.ok(promise,route);assert.equal(await (await promise).text(),'local shell');
  }
@@ -16,5 +16,5 @@ test('PWA shell permits every migrated route and never caches API or credential 
   {url:'https://other.example.invalid/radar-login',method:'GET',mode:'navigate',headers:new Headers()},
   {url:'https://qa.example.invalid/radar-login?token=fixture',method:'GET',mode:'navigate',headers:new Headers()}
  ]){let intercepted=false;callbacks.fetch({request,respondWith:()=>intercepted=true});assert.equal(intercepted,false);}
- assert.ok(cached.every(x=>x==='https://qa.example.invalid/index.html'));assert.equal(fetched.length,12);
+ assert.ok(cached.every(x=>x==='https://qa.example.invalid/index.html'));assert.equal(fetched.length,14);
 });

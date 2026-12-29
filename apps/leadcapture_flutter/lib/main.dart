@@ -24,6 +24,8 @@ import 'src/flows/api.dart';
 import 'src/affiliates/api.dart';
 import 'src/account_settings/api.dart';
 import 'src/gallery/api.dart';
+import 'src/privacy/api.dart';
+import 'src/privacy/page.dart';
 import 'src/notifications/bell.dart';
 import 'src/storefront/page.dart';
 import 'src/storefront/tracking.dart';
@@ -73,6 +75,8 @@ class LeadCaptureApp extends StatelessWidget {
     this.affiliates,
     this.accountSettings,
     this.gallery,
+    this.privacy,
+    this.privacyMarker = const SecurePrivacyMarker(),
     this.galleryMarker = const SecureGalleryMarker(),
     this.galleryPicker = const PlatformGalleryPicker(),
     this.accountPasswordMarker = const SecurePasswordMarker(),
@@ -103,6 +107,8 @@ class LeadCaptureApp extends StatelessWidget {
   final AffiliateBackend? affiliates;
   final AccountSettingsBackend? accountSettings;
   final GalleryBackend? gallery;
+  final PrivacyBackend? privacy;
+  final PrivacyMarker privacyMarker;
   final GalleryMarker galleryMarker;
   final GalleryPicker galleryPicker;
   final PasswordMarker accountPasswordMarker;
@@ -377,6 +383,17 @@ class LeadCaptureApp extends StatelessWidget {
             store: store,
             backend: workspace,
             dashboard: dashboard ?? HttpDashboardBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
+        '/privacidade': (c) => const PublicPrivacyPage(),
+        '/privacidade/solicitacoes': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return PrivacyEntry(
+            auth: backend,
+            store: store,
+            api: privacy ?? HttpPrivacyBackend(),
+            marker: privacyMarker,
             verified: args is Session ? args : null,
           );
         },

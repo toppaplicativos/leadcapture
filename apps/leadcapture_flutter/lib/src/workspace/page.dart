@@ -23,6 +23,7 @@ import '../store_settings/api.dart';
 import '../store_settings/page.dart';
 import '../notifications/api.dart';
 import '../notifications/page.dart';
+import '../notifications/bell.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -49,6 +50,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.inventory,
     this.storeSettings,
     this.notifications,
+    this.notificationSummary,
     this.storeSettingsTab = 0,
     this.openPos = false,
     this.analysisLaunch,
@@ -69,6 +71,7 @@ class WorkspaceEntry extends StatefulWidget {
   final InventoryBackend? inventory;
   final StoreSettingsBackend? storeSettings;
   final NotificationsBackend? notifications;
+  final NotificationSummaryBackend? notificationSummary;
   final int storeSettingsTab;
   final bool openPos;
   final DashboardAnalysisLaunch? analysisLaunch;
@@ -275,6 +278,7 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
       return WorkspacePage(
         key: ValueKey(_session!.user['id']),
         analysisLaunch: widget.analysisLaunch,
+        notificationSummary: widget.notificationSummary,
         session: _session!,
         backend: widget.backend,
         onLogout: _logout,
@@ -328,8 +332,10 @@ class WorkspacePage extends StatefulWidget {
     required this.backend,
     required this.onLogout,
     this.analysisLaunch,
+    this.notificationSummary,
   });
   final DashboardAnalysisLaunch? analysisLaunch;
+  final NotificationSummaryBackend? notificationSummary;
   final Session session;
   final WorkspaceBackend backend;
   final Future<void> Function() onLogout;
@@ -807,12 +813,12 @@ class _WorkspacePageState extends State<WorkspacePage> {
                         const DesktopMenuSwitch(),
                         const SizedBox(width: 12),
                       ],
-                      IconButton(
-                        tooltip: 'Notificações',
-                        onPressed: state.ready && !state.sending
-                            ? () => _path('/notificacoes')
-                            : null,
-                        icon: const Icon(Icons.notifications_none),
+                      NotificationBell(
+                        session: widget.session,
+                        brand: state.brand?.id,
+                        backend: widget.notificationSummary,
+                        enabled: state.ready && !state.sending,
+                        onTap: () => _path('/notificacoes'),
                       ),
                       if (desktop)
                         TextButton.icon(

@@ -9,6 +9,8 @@ import 'controller.dart';
 import '../platform_actions/api.dart';
 import '../platform_actions/view.dart';
 import '../platform_actions/controller.dart';
+import '../notification_preferences/api.dart';
+import '../notification_preferences/view.dart';
 import '../orders/operations.dart' show OrderOperationMarker;
 
 const _paper = Color(0xfff5f7f5),
@@ -80,12 +82,14 @@ class NotificationsPage extends StatefulWidget {
     required this.backend,
     required this.onLogout,
     this.actionsBackend,
+    this.preferencesBackend,
     this.taskMarker = const SecureTaskMarker(),
   });
   final Session session;
   final WorkspaceBackend workspace;
   final NotificationsBackend backend;
   final PlatformActionsBackend? actionsBackend;
+  final NotificationPreferencesBackend? preferencesBackend;
   final OrderOperationMarker taskMarker;
   final Future<void> Function() onLogout;
   @override
@@ -100,9 +104,14 @@ class _NotificationsPageState extends State<NotificationsPage>
   Timer? debounce, poll;
   bool foreground = true,
       confirming = false,
-      actionsMode = false,
-      actionBusy = false;
+      actionBusy = false,
+      prefDirty = false;
+  int currentTab = 0;
+  bool get actionsMode => currentTab == 1;
+  bool get prefsMode => currentTab == 2;
   late final actionsApi = widget.actionsBackend ?? HttpPlatformActionsBackend();
+  late final preferencesApi =
+      widget.preferencesBackend ?? HttpNotificationPreferencesBackend();
   @override
   void initState() {
     super.initState();
@@ -115,7 +124,7 @@ class _NotificationsPageState extends State<NotificationsPage>
     poll = Timer.periodic(const Duration(seconds: 25), (_) {
       if (foreground &&
           !confirming &&
-          !actionsMode &&
+          currentTab == 0 &&
           c.ready &&
           !c.loading &&
           !c.writing &&
@@ -129,7 +138,7 @@ class _NotificationsPageState extends State<NotificationsPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     foreground = state == AppLifecycleState.resumed;
-    if (foreground && !actionsMode && c.ready && !c.loading && !c.writing) {
+    if (foreground && currentTab == 0 && c.ready && !c.loading && !c.writing) {
       c.load(quiet: true);
     }
   }
@@ -145,14 +154,21 @@ class _NotificationsPageState extends State<NotificationsPage>
     super.dispose();
   }
 
-  void navigate(String route) => openDesktopDestination(
-    context,
-    path: route,
-    currentPath: '/notificacoes',
-    session: widget.session,
-    access: c.access,
-    enabled: c.ready && !c.writing && !actionBusy,
-  );
+  void navigate(String route) {
+    if (prefDirty) {
+      snack('Salve ou descarte as preferências antes de sair.');
+      return;
+    }
+    openDesktopDestination(
+      context,
+      path: route,
+      currentPath: '/notificacoes',
+      session: widget.session,
+      access: c.access,
+      enabled: c.ready && !c.writing && !actionBusy,
+    );
+  }
+
   void snack(String text) {
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
@@ -160,7 +176,7 @@ class _NotificationsPageState extends State<NotificationsPage>
   }
 
   Future<void> brand() async {
-    if (actionBusy) return;
+    if (actionBusy || prefDirty) return;
     final choice = await showModalBottomSheet<BrandChoice>(
       context: context,
       showDragHandle: true,
@@ -249,7 +265,7 @@ class _NotificationsPageState extends State<NotificationsPage>
     padding: EdgeInsets.symmetric(horizontal: compact ? 12 : 24, vertical: 9),
     child: Row(
       children: [
-        if (compact && c.selected != null && !actionsMode)
+        if (compact && c.selected != null && currentTab == 0)
           IconButton(
             tooltip: 'Voltar à lista',
             onPressed: c.writing ? null : () => c.choose(null),
@@ -264,7 +280,7 @@ class _NotificationsPageState extends State<NotificationsPage>
         Expanded(
           flex: compact ? 3 : 1,
           child: TextButton.icon(
-            onPressed: c.writing || actionBusy ? null : brand,
+            onPressed: c.writing || actionBusy || prefDirty ? null : brand,
             icon: const Icon(Icons.business_outlined, size: 17),
             label: Text(
               c.brand?.name ?? 'Organização',
@@ -273,7 +289,7 @@ class _NotificationsPageState extends State<NotificationsPage>
             ),
           ),
         ),
-        if (!actionsMode)
+        if (currentTab == 0)
           IconButton(
             tooltip: 'Atualizar',
             onPressed: c.writing
@@ -284,7 +300,9 @@ class _NotificationsPageState extends State<NotificationsPage>
         if (!compact)
           IconButton(
             tooltip: 'Sair',
-            onPressed: c.writing || actionBusy ? null : widget.onLogout,
+            onPressed: c.writing || actionBusy || prefDirty
+                ? null
+                : widget.onLogout,
             icon: const Icon(Icons.logout),
           ),
       ],
@@ -903,15 +921,52 @@ class _NotificationsPageState extends State<NotificationsPage>
       ),
     ),
   );
+  Future<void> changeTab(int value) async {
+    if (value == currentTab || c.writing || actionBusy) return;
+    if (prefDirty) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Descartar alterações não salvas?'),
+          content: const Text(
+            'Você ainda não salvou as preferências da conta.',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx, false),
+              child: const Text('Continuar editando'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(ctx, true),
+              child: const Text('Descartar'),
+            ),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) return;
+    }
+    if (mounted) {
+      setState(() {
+        currentTab = value;
+        prefDirty = false;
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: c,
     builder: (context, _) {
       final compact = MediaQuery.sizeOf(context).width < 720;
       return PopScope(
-        canPop: !compact || c.selected == null || actionsMode,
+        canPop:
+            !prefDirty && (!compact || c.selected == null || currentTab != 0),
         onPopInvokedWithResult: (didPop, _) {
-          if (!didPop && !c.writing) c.choose(null);
+          if (!didPop && prefDirty) {
+            snack("Salve ou descarte as preferências antes de sair.");
+          } else if (!didPop && !c.writing) {
+            c.choose(null);
+          }
         },
         child: Scaffold(
           backgroundColor: _paper,
@@ -976,37 +1031,74 @@ class _NotificationsPageState extends State<NotificationsPage>
                                   alignment: Alignment.centerLeft,
                                   child: ConstrainedBox(
                                     constraints: const BoxConstraints(
-                                      maxWidth: 360,
+                                      maxWidth: 510,
                                     ),
                                     child: SizedBox(
                                       width: double.infinity,
-                                      child: SegmentedButton<bool>(
-                                        segments: const [
-                                          ButtonSegment(
-                                            value: false,
-                                            label: Text('Avisos'),
-                                            icon: Icon(
-                                              Icons.notifications_none,
-                                              size: 17,
+                                      child: SegmentedButton<int>(
+                                        style: ButtonStyle(
+                                          backgroundColor:
+                                              WidgetStateProperty.resolveWith(
+                                                (states) =>
+                                                    states.contains(
+                                                      WidgetState.selected,
+                                                    )
+                                                    ? _soft
+                                                    : Colors.white,
+                                              ),
+                                          foregroundColor:
+                                              WidgetStateProperty.resolveWith(
+                                                (states) =>
+                                                    states.contains(
+                                                      WidgetState.selected,
+                                                    )
+                                                    ? emerald
+                                                    : ink,
+                                              ),
+                                          padding: WidgetStatePropertyAll(
+                                            EdgeInsets.symmetric(
+                                              horizontal: compact ? 7 : 14,
                                             ),
                                           ),
+                                        ),
+                                        segments: [
                                           ButtonSegment(
-                                            value: true,
-                                            label: Text('Tarefas'),
-                                            icon: Icon(
-                                              Icons.fact_check_outlined,
-                                              size: 17,
-                                            ),
+                                            value: 0,
+                                            label: const Text('Avisos'),
+                                            icon: compact
+                                                ? null
+                                                : const Icon(
+                                                    Icons.notifications_none,
+                                                    size: 17,
+                                                  ),
+                                          ),
+                                          ButtonSegment(
+                                            value: 1,
+                                            label: const Text('Tarefas'),
+                                            icon: compact
+                                                ? null
+                                                : const Icon(
+                                                    Icons.fact_check_outlined,
+                                                    size: 17,
+                                                  ),
+                                          ),
+                                          ButtonSegment(
+                                            value: 2,
+                                            label: const Text('Preferências'),
+                                            icon: compact
+                                                ? null
+                                                : const Icon(
+                                                    Icons.tune,
+                                                    size: 17,
+                                                  ),
                                           ),
                                         ],
-                                        selected: {actionsMode},
+                                        selected: {currentTab},
                                         showSelectedIcon: false,
                                         onSelectionChanged:
                                             c.writing || actionBusy
                                             ? null
-                                            : (v) => setState(
-                                                () => actionsMode = v.first,
-                                              ),
+                                            : (v) => changeTab(v.first),
                                       ),
                                     ),
                                   ),
@@ -1027,6 +1119,24 @@ class _NotificationsPageState extends State<NotificationsPage>
                                         onBusy: (v) {
                                           if (mounted && actionBusy != v) {
                                             setState(() => actionBusy = v);
+                                          }
+                                        },
+                                      )
+                                    : prefsMode
+                                    ? NotificationPreferencesView(
+                                        key: ValueKey('prefs-${c.brand!.id}'),
+                                        session: widget.session,
+                                        brand: c.brand!.id,
+                                        api: preferencesApi,
+                                        onLogout: widget.onLogout,
+                                        onBusy: (v) {
+                                          if (mounted && actionBusy != v) {
+                                            setState(() => actionBusy = v);
+                                          }
+                                        },
+                                        onDirty: (v) {
+                                          if (mounted && prefDirty != v) {
+                                            setState(() => prefDirty = v);
                                           }
                                         },
                                       )
@@ -1058,7 +1168,10 @@ class _NotificationsPageState extends State<NotificationsPage>
                           ),
                   ),
                 ),
-                if (compact && (actionsMode || c.selected == null) && c.ready)
+                if (compact &&
+                    (currentTab != 0 || c.selected == null) &&
+                    c.ready &&
+                    !prefsMode)
                   Container(
                     color: Colors.white,
                     child: Row(

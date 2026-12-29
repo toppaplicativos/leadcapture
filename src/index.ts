@@ -160,6 +160,7 @@ import { FlowExecutorService } from "./services/flowExecutor";
 import notificationsRoutes from "./routes/notifications";
 import nativeNotificationsRoutes from "./routes/nativeNotifications";
 import nativePlatformActionsRoutes from "./routes/nativePlatformActions";
+import nativeNotificationPreferencesRoutes from "./routes/nativeNotificationPreferences";
 import actionsRoutes from "./routes/actions";
 import videoStudioRoutes from "./routes/videoStudio";
 import supportRoutes from "./routes/support";
@@ -890,6 +891,7 @@ app.use("/api/flows", authMiddleware, requireModuleAndPlan("automations"), flowB
 app.use("/api/notifications", notificationsRoutes);
 app.use("/api/notifications-native", nativeNotificationsRoutes);
 app.use("/api/platform-actions-native", nativePlatformActionsRoutes);
+app.use("/api/notification-preferences-native", nativeNotificationPreferencesRoutes);
 app.use("/api/actions", actionsRoutes);
 app.use("/api/support", supportRoutes);
 app.use("/api/integrations", authMiddleware, integrationsRoutes);

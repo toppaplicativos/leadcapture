@@ -45,7 +45,7 @@ estado idempotente, sem retry de uma ação comercial.
 
 ## Ainda a migrar
 A central agora também apresenta o piloto de tarefas SLA (R22B, docs/native-platform-actions.md).
-As preferências de eventos/push continuam em uma rodada própria. Esses são fluxos distintos
+As preferências de eventos agora estão disponíveis no piloto R22C (docs/native-notification-preferences.md), com confirmação de escopo de conta. O envio/registro de push permanece desativado. Esses são fluxos distintos
 das flags de ação em avisos in-app; não são marcados automaticamente como
 resolvidos pelo novo botão de leitura. Push em segundo plano, aprovação do
 sistema de permissões, token de dispositivo, Safari/Android/iOS físico,

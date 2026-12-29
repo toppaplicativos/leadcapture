@@ -17,6 +17,7 @@ import 'src/inventory/api.dart';
 import 'src/storefront/api.dart';
 import 'src/store_settings/api.dart';
 import 'src/notifications/api.dart';
+import 'src/notifications/bell.dart';
 import 'src/storefront/page.dart';
 import 'src/storefront/tracking.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -34,6 +35,7 @@ void main() {
       store: const SecureSessionStore(),
       workspace: HttpWorkspaceBackend(),
       crm: HttpCrmBackend(),
+      notificationSummary: HttpNotificationSummaryBackend(),
       initialTrackingUri: initialUri,
     ),
   );
@@ -57,6 +59,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.storefront,
     this.storeSettings,
     this.notifications,
+    this.notificationSummary,
     this.shoppingStore = const SecureShoppingStore(),
     this.desktopMenuStore = const SecureDesktopMenuStore(),
     this.initialTrackingUri,
@@ -76,6 +79,7 @@ class LeadCaptureApp extends StatelessWidget {
   final StorefrontBackend? storefront;
   final StoreSettingsBackend? storeSettings;
   final NotificationsBackend? notifications;
+  final NotificationSummaryBackend? notificationSummary;
   final ShoppingStore shoppingStore;
   final DesktopMenuStore desktopMenuStore;
   final Uri? initialTrackingUri;
@@ -346,6 +350,7 @@ class LeadCaptureApp extends StatelessWidget {
             auth: backend,
             store: store,
             backend: workspace,
+            notificationSummary: notificationSummary,
             verified: args is DashboardAnalysisLaunch
                 ? args.session
                 : args is Session

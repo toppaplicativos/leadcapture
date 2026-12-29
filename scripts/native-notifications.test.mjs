@@ -37,6 +37,7 @@ if(process.env.RADAR_PGLITE_MODULE){
  test('exact owner + brand + app + store scope, safe metadata, stable pagination and real pending order flag',async()=>{
   const a=await list();assert.equal(a.counts.all,32);assert.equal(a.counts.unread,32);assert.equal(a.counts.critical,1);assert.equal(a.counts.action,3);
   assert.equal(a.items.length,25);assert.ok(a.next_cursor);
+  const summary=await svc.summary(scope,{});assert.equal(summary.unread,32);assert.equal(summary.partial,false);assert.ok(!JSON.stringify(summary).includes('WhatsApp'));
   const b=await list('all','',a.next_cursor);assert.equal(b.items.length,7);assert.equal(new Set([...a.items,...b.items].map(n=>n.source+':'+n.id)).size,32);
   assert.equal(a.items.find(n=>n.id==='n1').route,'/whatsapp');assert.equal(a.items.find(n=>n.id==='n2').route,'/mensagens');
   for(const secret of ['PRIVATE','deep_link','metadata_json','evil.invalid','token='])assert.ok(!JSON.stringify(a).includes(secret));

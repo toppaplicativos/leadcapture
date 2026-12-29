@@ -25,6 +25,7 @@ function endpoint(fn:(req:BrandRequest,s:NoticeScope)=>Promise<any>){
  };
 }
 router.post("/list",endpoint((req,s)=>store.list(s,req.body)));
+router.post("/summary",endpoint((req,s)=>store.summary(s,req.body)));
 router.post("/read-all",endpoint((req,s)=>store.readAll(s,req.body)));
 router.post("/:source/:id/state",endpoint((req,s)=>store.change(s,String(req.params.source) as any,String(req.params.id),req.body)));
 export default router;

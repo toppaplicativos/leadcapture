@@ -60,3 +60,4 @@ deixar código, testes, comparação visual mobile/tablet/PC e limites honestos.
 - Próximos itens: fazer pelo menos as rodadas tecnicamente viáveis durante
   a janela. Se um passo depender de aprovação/credencial externa, anotar
   e avançar outra tarefa reversível; não interromper Bruna.
+- Rodada 22C: preferências canônicas da conta admin, controles de eventos ativos e obrigatórios, revisão e confirmação de lote, recuperação por leitura, contador por marca. 222 Flutter e 175 Node; Chromium nos três tamanhos. Registro nativo/push permanece desativado até corrigir escopo e revogação do legado.

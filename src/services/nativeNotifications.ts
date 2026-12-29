@@ -125,6 +125,24 @@ export class NativeNotifications{
     items:page.map(view),next_cursor:rows.length>25?cursor(page.at(-1)):null};
   });
  }
+ async summary(s:NoticeScope,raw:any){
+  fields(raw,[]);
+  return this.transaction(async db=>{
+   const ctx=await this.context(db,s);if(!ctx.legacy&&!ctx.orders)fail("notifications_unavailable",503);
+   let unread=0;
+   if(ctx.legacy){
+    const [r]=await db.query<any[]>(`SELECT COUNT(*)::int AS count FROM notifications n WHERE ${legacyWhere} AND NOT n.is_read AND NOT n.is_archived`,[s.userId,s.brandId]);
+    unread+=Number(r[0]?.count??0);
+   }
+   if(ctx.orders){
+    const [r]=await db.query<any[]>(`SELECT COUNT(*)::int AS count FROM native_order_notices o
+     LEFT JOIN native_notification_order_state st ON st.notice_id=o.id AND st.user_id=o.user_id AND st.brand_id=o.brand_id
+     WHERE ${orderWhere} AND NOT COALESCE(st.is_read,FALSE) AND NOT COALESCE(st.is_archived,FALSE)`,[s.userId,s.brandId]);
+    unread+=Number(r[0]?.count??0);
+   }
+   return {unread,sources:ctx.sources,partial:Object.values(ctx.sources).includes("unavailable")};
+  });
+ }
  async change(s:NoticeScope,source:Source,key:string,raw:any){
   fields(raw,["action"]);const action=raw.action;
   if(!["legacy","order"].includes(source)||!id(key)||!["read","unread","archive","restore"].includes(action))fail("invalid_input");

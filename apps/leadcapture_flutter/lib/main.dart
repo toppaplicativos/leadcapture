@@ -112,6 +112,24 @@ class LeadCaptureApp extends StatelessWidget {
     );
   }
 
+  bool _isInitialRadarRoute(String name) {
+    final engine = radar;
+    return Uri.tryParse(name)?.path == '/busca' &&
+        (engine == null
+            ? radarPilotUrl.isNotEmpty
+            : engine is HttpRadarBackend && engine.independent);
+  }
+
+  Route<dynamic> _initialRadarRoute() => MaterialPageRoute(
+    settings: const RouteSettings(name: '/busca'),
+    builder: (_) => WorkspaceEntry(
+      auth: backend,
+      store: store,
+      backend: workspace,
+      radar: radar ?? HttpRadarBackend(),
+    ),
+  );
+
   @override
   Widget build(BuildContext context) => DesktopMenuHost(
     store: desktopMenuStore,
@@ -121,10 +139,14 @@ class LeadCaptureApp extends StatelessWidget {
       theme: leadTheme(),
       onGenerateRoute: _storeRoute,
       onGenerateInitialRoutes:
-          _validStoreUri(
-                WidgetsBinding.instance.platformDispatcher.defaultRouteName,
-              ) !=
-              null
+          _isInitialRadarRoute(
+            WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+          )
+          ? (name) => [_initialRadarRoute()]
+          : _validStoreUri(
+                  WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+                ) !=
+                null
           ? (name) => [_storeRoute(RouteSettings(name: name))!]
           : null,
       routes: {

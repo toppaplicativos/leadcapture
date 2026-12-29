@@ -31,6 +31,17 @@ class Ws extends FakeWorkspace {
   );
 }
 
+class UnavailableWorkspace extends FakeWorkspace {
+  @override
+  Future<BrandSet> brands(Session s) => throw StateError('VPS desligada');
+  @override
+  Future<WorkspaceAccess> access(Session s, String id) =>
+      throw StateError('VPS desligada');
+  @override
+  Future<void> activateBrand(Session s, String id) =>
+      throw StateError('VPS desligada');
+}
+
 class Preferences implements RadarPreferenceStore {
   final saved = <String, JsonMap>{};
   @override
@@ -188,6 +199,160 @@ class Backend implements RadarBackend {
 }
 
 void main() {
+  test('piloto retoma sessão e captura sem consultar a API VPS', () async {
+    const pilot = 'https://qa123.supabase.co/functions/v1/radar-pilot';
+    final calls = <String>[];
+    final api = HttpRadarBackend(
+      pilotUrl: pilot,
+      client: MockClient((r) async {
+        expect(r.url.host, 'qa123.supabase.co');
+        expect(r.headers['Authorization'], 'Bearer fixture-token');
+        final suffix = r.url.path.split('/').last;
+        calls.add(suffix);
+        final base = {'success': true, 'brand_id': 'brand-a'};
+        final Map<String, dynamic> data = switch (suffix) {
+          'radar-context' => {
+            ...base,
+            'user': {'id': 'qa', 'account_kind': 'org'},
+            'brand': {'id': 'brand-a', 'name': 'Marca QA', 'status': 'active'},
+            'entitlements': {
+              'brand': {'active': true},
+              'maintenance_mode': false,
+              'modules': {'prospect_radar': true, 'whatsapp': false},
+            },
+          },
+          'radar-state' => {...base, 'state': {}},
+          'radar-operations' => {
+            ...base,
+            'operation': null,
+            'unresolved': null,
+          },
+          'radar-location' => {
+            ...base,
+            'locations': [
+              {
+                'label': 'Fortaleza',
+                'latitude': point.latitude,
+                'longitude': point.longitude,
+              },
+            ],
+          },
+          'radar-explore' => {
+            ...base,
+            'radius': 3000,
+            'center': {
+              'latitude': point.latitude,
+              'longitude': point.longitude,
+            },
+            'leads': [
+              {...lead.data, 'pilotTicket': 'fixture-ticket'},
+            ],
+          },
+          'radar-capture-v2' => {
+            ...base,
+            'operation': {
+              'operation_id': jsonDecode(r.body)['operationId'],
+              'status': 'completed',
+              'place_ids': ['p1'],
+              'receipt': {
+                ...base,
+                'operation_id': jsonDecode(r.body)['operationId'],
+                'mode': 'crm_only',
+                'total': 1,
+                'created': 1,
+                'validation_queued': 0,
+                'distribution_queued': 0,
+                'automation': {'enabled': false, 'queued_jobs': 0},
+                'results': [
+                  {'place_id': 'p1', 'status': 'created'},
+                ],
+              },
+            },
+          },
+          _ => throw StateError('Solicitação não esperada: $suffix'),
+        };
+        if (suffix == 'radar-capture-v2') {
+          final body = jsonDecode(r.body);
+          expect(body['validateWhatsApp'], false);
+          expect(body['leads'][0]['pilotTicket'], 'fixture-ticket');
+        }
+        return http.Response(jsonEncode(data), 200);
+      }),
+    );
+    final verified = await api.verifyPilot(session.token);
+    expect(verified.user['id'], 'qa');
+    final controller = RadarController(
+      verified,
+      UnavailableWorkspace(),
+      api,
+      Preferences(),
+      operationStore: MemoryOperations(),
+    );
+    await controller.initialize();
+    expect(controller.allowed, true);
+    expect(controller.access?.modules['whatsapp'], false);
+    controller.updateQuery('Café');
+    await controller.lookup('Fortaleza');
+    controller.choose(controller.choices.single);
+    await controller.search();
+    controller.toggle(controller.items.single);
+    await controller.capture(validate: false);
+    expect(controller.receipt?.created, 1);
+    expect(
+      calls,
+      containsAllInOrder([
+        'radar-context',
+        'radar-context',
+        'radar-state',
+        'radar-operations',
+        'radar-location',
+        'radar-explore',
+        'radar-context',
+        'radar-capture-v2',
+      ]),
+    );
+    controller.dispose();
+  });
+  test('piloto falha sem fallback e jamais reenvia captura para VPS', () async {
+    var tried = 0;
+    final api = HttpRadarBackend(
+      pilotUrl: 'https://qa123.supabase.co/functions/v1/radar-pilot',
+      client: MockClient((r) async {
+        tried++;
+        expect(r.url.host, 'qa123.supabase.co');
+        return http.Response(
+          '{"success":false,"error":"radar_pilot_unavailable"}',
+          503,
+        );
+      }),
+    );
+    await expectLater(
+      api.explore(session, 'brand-a', 'Café', point, const RadarFilters()),
+      throwsA(isA<ApiFailure>()),
+    );
+    expect(tried, 1);
+    expect(
+      () => HttpRadarBackend(
+        pilotUrl: 'https://evil.test/functions/v1/radar-pilot',
+      ),
+      throwsArgumentError,
+    );
+    await expectLater(
+      api.capture(
+        session,
+        'brand-a',
+        'Café',
+        'Fortaleza',
+        const RadarFilters(),
+        [lead],
+        validate: true,
+        operationId: opId,
+      ),
+      throwsA(isA<ApiFailure>()),
+    );
+    expect(tried, 1);
+  });
+
   test('coords invalidas não viram zero; zero real é permitido', () {
     expect(coordinates(null, null), isNull);
     expect(coordinates('', 0), isNull);

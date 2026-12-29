@@ -258,10 +258,17 @@ class SecureRadarPreferenceStore implements RadarPreferenceStore {
       _storage.write(key: _key(s, b), value: jsonEncode(state));
 }
 
+// Empty by default. A staging build explicitly selects the independent engine.
+const radarPilotUrl = String.fromEnvironment('RADAR_PILOT_URL');
+
 class HttpRadarBackend implements RadarBackend {
-  HttpRadarBackend({http.Client? client, String origin = apiOrigin})
-    : _client = client ?? http.Client(),
-      _origin = Uri.parse(origin) {
+  HttpRadarBackend({
+    http.Client? client,
+    String origin = apiOrigin,
+    String pilotUrl = radarPilotUrl,
+  }) : _client = client ?? http.Client(),
+       _origin = Uri.parse(origin),
+       _pilot = pilotUrl.isEmpty ? null : Uri.parse(pilotUrl) {
     if ((_origin.scheme != 'https' &&
             !(_origin.scheme == 'http' &&
                 ['localhost', '127.0.0.1'].contains(_origin.host))) ||
@@ -271,7 +278,35 @@ class HttpRadarBackend implements RadarBackend {
         !['', '/'].contains(_origin.path)) {
       throw ArgumentError('Origem API inválida');
     }
+    final pilot = _pilot;
+    if (pilot != null &&
+        ((pilot.scheme != 'https' ||
+                    !RegExp(
+                      r'^[a-z0-9]+\.supabase\.co$',
+                    ).hasMatch(pilot.host)) &&
+                !(pilot.scheme == 'http' &&
+                    ['127.0.0.1', 'localhost'].contains(pilot.host)) ||
+            pilot.userInfo.isNotEmpty ||
+            pilot.hasQuery ||
+            pilot.hasFragment ||
+            pilot.path != '/functions/v1/radar-pilot')) {
+      throw ArgumentError('Endpoint do piloto Radar inválido');
+    }
   }
+  final Uri? _pilot;
+  bool get independent => _pilot != null;
+  Uri _target(String path, Map<String, String>? query) {
+    final pilot = _pilot;
+    if (pilot == null) {
+      return _origin.resolve(path).replace(queryParameters: query);
+    }
+    final suffix = path.endsWith('/search-state')
+        ? 'radar-state'
+        : path.replaceFirst('/api/leads/', '');
+    // Fixed route mapping. No fallback to the VPS, including receipt recovery.
+    return pilot.replace(path: '${pilot.path}/$suffix', queryParameters: query);
+  }
+
   final http.Client _client;
   final Uri _origin;
   Future<JsonMap> _request(
@@ -282,12 +317,11 @@ class HttpRadarBackend implements RadarBackend {
     Map<String, String>? query,
     bool scope = true,
   }) async {
-    if (brand.isEmpty) throw const ApiFailure('Organização não confirmada.');
+    if (brand.isEmpty && !(independent && path == '/api/leads/radar-context')) {
+      throw const ApiFailure('Organização não confirmada.');
+    }
     final request =
-        http.Request(
-            body == null ? 'GET' : 'POST',
-            _origin.resolve(path).replace(queryParameters: query),
-          )
+        http.Request(body == null ? 'GET' : 'POST', _target(path, query))
           ..followRedirects = false
           ..headers.addAll({
             'Accept': 'application/json',
@@ -306,7 +340,15 @@ class HttpRadarBackend implements RadarBackend {
           j['success'] == false) {
         throw ApiFailure(switch (j['error']) {
           'validation_unavailable' =>
-            'Conecte um WhatsApp desta organização ou desative a validação.',
+            independent
+                ? 'Na captação independente, valide o WhatsApp depois, no CRM.'
+                : 'Conecte um WhatsApp desta organização ou desative a validação.',
+          'radar_pilot_not_enrolled' =>
+            'Organização não habilitada para o piloto.',
+          'provider_budget' =>
+            'Limite de consultas do piloto atingido. Aguarde.',
+          'invalid_prospect_ticket' =>
+            'Resultado expirado. Pesquise novamente.',
           'radar_operation_unresolved' =>
             'Existe uma captura sem recibo. Consulte o histórico.',
           'radar_run_limit' => 'Limite da sessão atingido.',
@@ -332,13 +374,38 @@ class HttpRadarBackend implements RadarBackend {
     }
   }
 
+  Future<JsonMap> pilotContext(Session session) async {
+    if (!independent) throw const ApiFailure('Piloto não habilitado.');
+    final j = await _request(
+      session,
+      '',
+      '/api/leads/radar-context',
+      scope: false,
+    );
+    final user = object(j['user']), brand = object(j['brand']);
+    if (j['success'] != true ||
+        str(user['id']).isEmpty ||
+        str(brand['id']).isEmpty ||
+        j['brand_id'] != brand['id'] ||
+        user['account_kind'] != 'org' ||
+        (session.user['id'] != null && session.user['id'] != user['id'])) {
+      throw const ApiFailure('Identidade do Radar não confirmada.');
+    }
+    return j;
+  }
+
+  Future<Session> verifyPilot(String token) async {
+    final context = await pilotContext(Session(token, {}));
+    return Session(token, object(context['user']));
+  }
+
   @override
   Future<JsonMap> restore(Session s, String b) async => object(
     (await _request(
       s,
       b,
       '/api/brands/${Uri.encodeComponent(b)}/search-state',
-      scope: false,
+      scope: independent,
     ))['state'],
   );
   @override
@@ -574,6 +641,9 @@ class HttpRadarBackend implements RadarBackend {
     RadarAutoPolicy? auto,
     String? draftTemplate,
   }) async {
+    if (independent && validate) {
+      throw const ApiFailure('Valide o WhatsApp depois, no CRM.');
+    }
     final ids = selected.map((e) => e.id).toSet();
     if (ids.isEmpty || ids.length != selected.length || ids.length > 40) {
       throw const ApiFailure('Seleção inválida.');

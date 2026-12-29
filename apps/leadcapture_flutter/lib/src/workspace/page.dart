@@ -102,7 +102,10 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
         _login();
         return;
       }
-      final session = await widget.auth.verify(token);
+      final radar = widget.radar;
+      final session = radar is HttpRadarBackend && radar.independent
+          ? await radar.verifyPilot(token)
+          : await widget.auth.verify(token);
       if (mounted) setState(() => _session = session);
     } on ApiFailure catch (e) {
       if (!mounted) return;

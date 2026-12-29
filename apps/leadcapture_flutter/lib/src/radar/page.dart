@@ -33,6 +33,11 @@ class RadarPage extends StatefulWidget {
 
 class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
   late final RadarController state;
+  bool get independentPilot {
+    final backend = widget.backend;
+    return backend is HttpRadarBackend && backend.independent;
+  }
+
   final queryField = TextEditingController();
   bool dark = true, listOnly = false, immersive = false;
   double? mapZoom;
@@ -97,7 +102,8 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
         await showDialog<({int limit, bool validate, String? template})>(
           context: context,
           builder: (c) => _AutoDialog(
-            canValidate: state.access?.modules['whatsapp'] == true,
+            canValidate:
+                !independentPilot && state.access?.modules['whatsapp'] == true,
             brand: state.brand!.name,
             onHub: state.access?.modules['automations'] == true
                 ? () {
@@ -367,7 +373,8 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
       builder: (c) => _CaptureDialog(
         count: count,
         brand: state.brand!.name,
-        canValidate: state.access?.modules['whatsapp'] == true,
+        canValidate:
+            !independentPilot && state.access?.modules['whatsapp'] == true,
       ),
     );
     if (result != null && mounted) {
@@ -453,10 +460,15 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                                 fontWeight: FontWeight.w800,
                               ),
                             ),
-                            if (!mobile)
-                              const Text(
-                                'Prospecção inteligente',
-                                style: TextStyle(fontSize: 11, color: muted),
+                            if (!mobile || independentPilot)
+                              Text(
+                                independentPilot
+                                    ? 'Piloto independente'
+                                    : 'Prospecção inteligente',
+                                style: const TextStyle(
+                                  fontSize: 11,
+                                  color: muted,
+                                ),
                               ),
                           ],
                         ),

@@ -1,0 +1,54 @@
+# Plantão LeadCapture Flutter — 29/12/2026, 03h52–07h30 (Fortaleza)
+
+Autorização de Bruna: avançar as próximas telas e processos sem solicitar
+novas confirmações de desenvolvimento até pelo menos 07h30. Não enviar
+atualizações de chat durante o descanso. Trabalho no PR draft #1, sem merge,
+produção, migração em banco real, contas externas, pagamento de verdade ou
+publicação nas lojas. Rever bloqueios no retorno às 07h30. Cada rodada deve
+deixar código, testes, comparação visual mobile/tablet/PC e limites honestos.
+
+## Sequência estimada, ajustável pelos testes
+
+1. **Radar independente (rodada 17)** — contexto de sessão válida, busca de
+   local, exploração, captura transacional e recibos no motor Edge isolado.
+   Provar recuperação com API da VPS indisponível, 3 tamanhos e banco QA.
+   Conservar WhatsApp/novo login no backend antigo; opt-in e quotas explícitos.
+2. **Captação agendada (rodada 18)** — tela de sessões agendadas dentro do
+   Radar, configurar segmento/local/raio/limite e horário, revisar/cancelar;
+   trabalhador independente via chamada curta de Cron, fila persistente,
+   estados, orçamento reservado, lease/recuperação, dedup/idempotência, nenhum
+   envio de mensagem. Auditar limites do provedor e deixar implantação desativada.
+   Testar processamento sem interface/app habilitado, inclusive pausa, job
+   vencido, crash, repetição, mudança de plano/owner e duas marcas.
+3. **Checkout e operação comercial (rodada 19)** — rever contrato gateway
+   do legado e concluir fluxo de reserva/payment intent em homologação
+   (não cobrar); no Flutter, exibir pendente, expiração, comprovante/revisão,
+   recuperação da confirmação. Uma reserva e movimento de estoque, mesmo
+   com callback repetido ou fora de ordem. O valor/currency e marca vêm do
+   servidor; webhook verificado, não confiar no redirect. Se gateway externo
+   não puder ser homologado sem conta, implementar e provar adaptador injetado
+   e reserva/expiração reais em PostgreSQL local. Não fingir checkout real.
+4. **Vitrine e entrega (rodada 20)** — acompanhamento público de pedido com
+   token limitado, prazo e frete, CEP/endereço com validação resiliente, status
+   e regras específicas da loja, antes/depois nos 3 tamanhos. Preservar marca
+   e rota pública; sem comprar/postar/fazer entrega real.
+5. **PWA e revisão de parity (rodada 21)** — identidade por marca, links
+   públicos, instalação, estados offline/erro/skeleton, acessibilidade,
+   auditoria visual e preparação de critérios Android/iOS. Separar o que
+   pode ser servido sem VPS e o que depende de sessão/WhatsApp, inventariar
+   serviços, não desligar VPS antes de homologação.
+
+## Registro de andamento
+
+- Rodada 17: código local concluído, QA do handler Edge com Postgres PGlite,
+  role restrita e RLS, provedor sintético, Flutter e Chromium. Sessão de
+  organização retomada por /busca, localização, exploração, seis registros
+  de CRM em cada um dos 3 tamanhos, recibo e recarga sem duplicatas, somente
+  endpoint piloto após interromper API legada simulada. **Nenhuma chamada
+  Google/RapidAPI real, nenhum deploy do Supabase nem alteração no banco real.**
+  Testes do primeiro lote: 173 Flutter e 139 Node; depois dois testes extras
+  do piloto passaram, total previsto 141 Node (executar suíte novamente).
+  Revisar screenshots e persistir PR draft antes de rodada 18.
+- Próximos itens: fazer pelo menos as rodadas tecnicamente viáveis durante
+  a janela. Se um passo depender de aprovação/credencial externa, anotar
+  e avançar outra tarefa reversível; não interromper Bruna.

@@ -192,13 +192,20 @@ class RadarController extends ChangeNotifier {
     filtered = 0;
     _emit();
     try {
-      if (choice != null) {
+      final pilot = api;
+      final independent = pilot is HttpRadarBackend && pilot.independent;
+      if (choice != null && !independent) {
         if (!choice.available || !brands.any((b) => b.id == choice.id)) {
           throw const ApiFailure('Organização indisponível.');
         }
         await workspace.activateBrand(session, choice.id);
       }
-      final set = await workspace.brands(session);
+      final pilotData = independent ? await pilot.pilotContext(session) : null;
+      final set = pilotData == null
+          ? await workspace.brands(session)
+          : BrandSet([
+              BrandChoice.from(object(pilotData['brand'])),
+            ], str(pilotData['brand_id']));
       if (!_same(g)) return;
       brands = set.items;
       final match = brands
@@ -211,7 +218,9 @@ class RadarController extends ChangeNotifier {
           .toList();
       if (match.length != 1) return;
       brand = match.single;
-      final permissions = await workspace.access(session, brand!.id);
+      final permissions = pilotData == null
+          ? await workspace.access(session, brand!.id)
+          : WorkspaceAccess.from(pilotData);
       if (!_same(g)) return;
       access = permissions;
       if (!allowed) return;
@@ -522,7 +531,14 @@ class RadarController extends ChangeNotifier {
     _emit();
     var markerSaved = false;
     try {
-      final set = await workspace.brands(session);
+      final pilot = api;
+      final independent = pilot is HttpRadarBackend && pilot.independent;
+      final pilotData = independent ? await pilot.pilotContext(session) : null;
+      final set = pilotData == null
+          ? await workspace.brands(session)
+          : BrandSet([
+              BrandChoice.from(object(pilotData['brand'])),
+            ], str(pilotData['brand_id']));
       if (!_same(g)) return;
       if (set.activeId != b ||
           !set.items.any((x) => x.id == b && x.available)) {
@@ -531,7 +547,9 @@ class RadarController extends ChangeNotifier {
           status: 403,
         );
       }
-      final a = await workspace.access(session, b);
+      final a = pilotData == null
+          ? await workspace.access(session, b)
+          : WorkspaceAccess.from(pilotData);
       if (!_same(g)) return;
       if (!a.brandActive ||
           a.maintenance ||

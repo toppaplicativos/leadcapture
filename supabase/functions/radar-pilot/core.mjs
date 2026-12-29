@@ -1,0 +1,273 @@
+// Runtime-neutral handler; actual Edge entry point and local HTTP integration
+// tests use this same implementation. No Express, VPS, WhatsApp or worker.
+export class Failure extends Error {
+  constructor(code, status=400) { super(code); this.status=status; }
+}
+const fail=(code,status)=>{throw new Failure(code,status)};
+const enc=new TextEncoder(), dec=new TextDecoder();
+const b64=(data)=>btoa(String.fromCharCode(...new Uint8Array(data))).replace(/=/g,'').replace(/\+/g,'-').replace(/\//g,'_');
+const un64=(v)=>Uint8Array.from(atob(v.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+const json64=(v)=>b64(enc.encode(JSON.stringify(v)));
+const parse64=(v)=>JSON.parse(dec.decode(un64(v)));
+const safe=(v,n)=>typeof v==='string'?v.trim().slice(0,n):'';
+const id=(v)=>typeof v==='string'&&/^[a-f0-9]{32}$/.test(v);
+const coordinate=(a,b)=>typeof a==='number'&&typeof b==='number'&&Number.isFinite(a)&&Number.isFinite(b)&&Math.abs(a)<=90&&Math.abs(b)<=180;
+const integer=(v,min,max)=>Number.isInteger(v)&&v>=min&&v<=max;
+const num=(v,min,max)=>typeof v==='number'&&Number.isFinite(v)&&v>=min&&v<=max;
+const digest=async v=>b64(await crypto.subtle.digest('SHA-256',enc.encode(JSON.stringify(v))));
+async function key(secret) {
+  if (typeof secret!=='string'||enc.encode(secret).length<32) fail('pilot_secret_unavailable',503);
+  return crypto.subtle.importKey('raw',enc.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign','verify']);
+}
+async function sign(k,data) {return b64(await crypto.subtle.sign('HMAC',k,enc.encode(data)));}
+async function valid(k,data,signature) {
+  try{return await crypto.subtle.verify('HMAC',k,un64(signature),enc.encode(data));}catch{return false;}
+}
+async function authenticate(req,k,now){
+  const token=req.headers.get('authorization')?.match(/^Bearer ([A-Za-z0-9_.-]+)$/)?.[1];
+  if(!token||token.length>4096)fail('invalid_session',401);
+  const [h,p,s,...rest]=token.split('.');
+  let header,claims;
+  try{header=parse64(h);claims=parse64(p);}catch{fail('invalid_session',401);}
+  if(rest.length||header?.alg!=='HS256'||!s||!(await valid(k,h+'.'+p,s))||
+    !Number.isFinite(claims?.exp)||claims.exp<=now/1000||
+    (claims.nbf!==undefined&&(!Number.isFinite(claims.nbf)||claims.nbf>now/1000))||
+    claims.account_kind!=='org'||!['org','admin'].includes(claims.role)||claims.credential_type||claims.owner_user_id||
+    !safe(claims.userId,100)||claims.userId.length>100)fail('invalid_session',401);
+  return claims.userId;
+}
+const row=async(db,sql,args=[])=> (await db.query(sql,args)).rows[0]??null;
+const rows=async(db,sql,args=[])=> (await db.query(sql,args)).rows;
+const opFields='operation_id,status,place_ids,requested_count,run_id,run_limit,receipt,created_at,updated_at';
+const publicOp=o=>o?Object.fromEntries(opFields.split(',').map(k=>[k,o[k]])):null;
+const getOp=(db,u,b,i)=>row(db,'SELECT * FROM public.radar_capture_operations WHERE user_id=$1 AND brand_id=$2 AND operation_id=$3',[u,b,i]);
+async function lock(db,u,b){
+  // Existing native operations lock by identical owner/brand key. Additionally
+  // serialize pilot requests across brands for plan-wide limits.
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1))',[u]);
+  await db.query('SELECT pg_advisory_xact_lock(hashtext($1),hashtext($2))',[u,b]);
+}
+async function scopeDb(db,u,b){
+  await db.query("SELECT set_config('leadcapture.radar_user',$1,true),set_config('leadcapture.radar_brand',$2,true)",[u,b]);
+}
+async function authorize(db,u,b){
+  await scopeDb(db,u,b);
+  // Do not run on an unreviewed legacy schema where default table grants or
+  // absent RLS could expose owner records to the dedicated connection.
+  const rls=await row(db,`SELECT count(*)::int n FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+    WHERE n.nspname='public' AND c.relrowsecurity AND c.relname IN ('users','brand_units','user_brand_context','subscriptions','customers')`);
+  if(rls?.n!==5)fail('radar_schema_not_homologated',503);
+  const enrolled=await row(db,`SELECT p.*, b.name AS brand_name FROM public.radar_pilot_brands p
+  JOIN public.users u ON u.id=p.user_id AND u.is_active=true AND u.account_kind='org' AND u.role IN ('org','admin')
+  JOIN public.brand_units b ON b.id=p.brand_id AND b.user_id=p.user_id AND b.status='active'
+  JOIN public.user_brand_context c ON c.user_id=p.user_id AND c.active_brand_id=p.brand_id
+  WHERE p.user_id=$1 AND p.brand_id=$2 AND p.enabled=true`,[u,b]);
+  if(!enrolled)fail('radar_pilot_not_enrolled',403);
+  const flags=await row(db,'SELECT value FROM radar_pilot_private.platform_flags');
+  if(!flags||flags.value?.maintenance_mode!==false||flags.value?.modules?.prospect_radar!==true)fail('radar_unavailable',403);
+  // Conservative pilot: no owner-wide fallback to another brand's subscription,
+  // no superadmin bypass, no past-due or expired subscription; no plan = starter.
+  const plans=await rows(db,`SELECT s.status,s.current_period_end,s.trial_ends_at,p.limits
+    FROM public.subscriptions s LEFT JOIN public.plans p ON p.id=s.plan_id
+    WHERE (s.user_id=$1 OR s.account_id=$1) AND (s.brand_id=$2 OR s.brand_id IS NULL)
+      ORDER BY (s.brand_id=$2) DESC NULLS LAST,s.updated_at DESC NULLS LAST LIMIT 1`,[u,b]);
+  const plan=plans[0];
+  if(!plan&&await row(db,"SELECT 1 FROM public.subscriptions WHERE user_id=$1 OR account_id=$1 LIMIT 1",[u]))fail('radar_unavailable',403);
+  if(plan&&(!plan.limits||!['active','trialing'].includes(plan.status)||
+    (plan.current_period_end&&new Date(plan.current_period_end).getTime()<=Date.now())||
+    (plan.status==='trialing'&&plan.trial_ends_at&&new Date(plan.trial_ends_at).getTime()<=Date.now())))fail('radar_unavailable',403);
+  const limits=plan?.limits??{};
+  if(typeof limits!=='object'||Array.isArray(limits)||(limits.features!=null&&(typeof limits.features!=='object'||Array.isArray(limits.features)))||limits.features?.radar===false||limits.features?.crm===false)fail('radar_unavailable',403);
+  const daily=Number(limits.leads_per_day??50), monthly=Number(limits.leads_per_month??1500);
+  if(!Number.isInteger(daily)||daily< -1||!Number.isInteger(monthly)||monthly< -1)fail('radar_unavailable',403);
+  return {...enrolled,daily,monthly};
+}
+async function budget(db,u,b,limit){
+  const q=await row(db,`INSERT INTO public.radar_pilot_provider_usage(user_id,brand_id,day,requests)
+    VALUES($1,$2,(now() AT TIME ZONE 'UTC')::date,1)
+    ON CONFLICT(user_id,brand_id,day) DO UPDATE SET requests=radar_pilot_provider_usage.requests+1,last_request=now()
+    WHERE radar_pilot_provider_usage.requests < $3 AND radar_pilot_provider_usage.last_request < now()-interval '2 seconds'
+    RETURNING requests`,[u,b,limit]);
+  if(!q)fail('provider_budget',429);
+}
+const distance=(a,b,c,d)=>{
+  const r=Math.PI/180,h=Math.sin((c-a)*r/2)**2+Math.cos(a*r)*Math.cos(c*r)*Math.sin((d-b)*r/2)**2;
+  return 12742000*Math.asin(Math.sqrt(Math.min(1,h)));
+};
+function prospect(p){
+  const latitude=p?.location?.latitude,longitude=p?.location?.longitude;
+  if(!coordinate(latitude,longitude)||typeof p?.id!=='string'||p.id.length>200||!safe(p.id,200)||!safe(p?.displayName?.text,255))return null;
+  const phone=safe(p.internationalPhoneNumber||p.nationalPhoneNumber,60).replace(/\D/g,'');
+  return {id:safe(p.id,200),placeId:safe(p.id,200),name:safe(p.displayName.text,255),
+    phone:phone.length<=20?phone:'',
+    address:safe(p.formattedAddress,500),rating:num(p.rating,0,5)?p.rating:0,
+    reviews:integer(p.userRatingCount,0,2147483647)?p.userRatingCount:0,category:safe(p.types?.[0],100),
+    website:safe(p.websiteUri,255),googleMapsUri:safe(p.googleMapsUri,500),businessStatus:safe(p.businessStatus,80),
+    location:{latitude,longitude}};
+}
+async function existing(db,u,b,p){
+  return await row(db,`SELECT id FROM public.customers WHERE owner_user_id=$1 AND brand_id=$2 AND
+    (google_place_id=$3 OR source_details::jsonb->>'google_place_id'=$3 OR
+     ($4<>'' AND regexp_replace(coalesce(phone,''),'[^0-9]','','g')=$4)) LIMIT 1`,[u,b,p.id,p.phone]);
+}
+async function optedOut(db,p){
+  return p.phone&&(await row(db,'SELECT radar_pilot_private.is_opted_out($1) AS blocked',[p.phone])).blocked===true;
+}
+async function ticket(k,u,b,p,q,r,now){
+  const body=json64({u,b,p,q,r,expires:now+15*60000});return body+'.'+await sign(k,body);
+}
+async function verifiedTicket(k,u,b,p,q,r,now){
+  const v=p?.pilotTicket;
+  if(typeof v!=='string'||v.length>10000)fail('invalid_prospect_ticket');
+  const [body,s,...rest]=v.split('.');
+  if(rest.length||!s||!(await valid(k,body,s)))fail('invalid_prospect_ticket');
+  let data;try{data=parse64(body);}catch{fail('invalid_prospect_ticket');}
+  if(data.u!==u||data.b!==b||data.p?.id!==p.placeId||data.q!==q||data.r!==r||data.expires<=now)fail('invalid_prospect_ticket');
+  return data.p;
+}
+const unresolved=(db,u,b)=>row(db,"SELECT * FROM public.radar_capture_operations WHERE user_id=$1 AND brand_id=$2 AND status IN ('running','review') LIMIT 1",[u,b]);
+async function capture(db,u,b,body,k,now){
+  const q=safe(body.query,120),l=safe(body.location,200),r=body.radius,list=body.leads,op=body.operationId;
+  if(!id(op)||body.mode!=='crm_only'||body.validateWhatsApp!==false||body.executeAutomation||body.distribute||body.autoFeed||
+    q.length<2||!l||!integer(r,100,50000)||!Array.isArray(list)||!integer(list.length,1,40))fail(body.validateWhatsApp===true?'validation_unavailable':'invalid_capture_contract',body.validateWhatsApp===true?403:400);
+  const ids=list.map(p=>p.placeId), auto=body.auto??null, draft=body.draftTemplate??null;
+  if(ids.some(v=>!safe(v,200))||new Set(ids).size!==ids.length||
+    (auto&&(!id(auto.runId)||![10,25,50].includes(auto.limit)))||
+    (draft!==null&&(typeof draft!=='string'||draft.length<5||draft.length>300)))fail('invalid_capture_contract');
+  const fingerprint=await digest([q,l,r,list.map(p=>[p.placeId,p.pilotTicket]),auto,draft]);
+  const current=await getOp(db,u,b,op);
+  if(current){
+    if(current.status!=='cancelled'&&current.fingerprint!==fingerprint)fail('radar_operation_payload_mismatch',409);
+    return current;
+  }
+  if(await unresolved(db,u,b))fail('radar_operation_unresolved',409);
+  const plan=await authorize(db,u,b);
+  const usage=await row(db,`SELECT count(*) FILTER(WHERE created_at>=date_trunc('day',now()))::int AS day_count,
+    count(*) FILTER(WHERE created_at>=date_trunc('month',now()))::int AS month_count FROM public.customers
+    WHERE owner_user_id=$1 OR user_id=$1`,[u]);
+  const dailyCount=await row(db,`SELECT coalesce(sum(requested_count),0)::int n FROM public.radar_capture_operations
+    WHERE user_id=$1 AND brand_id=$2 AND created_at>=date_trunc('day',now())`,[u,b]);
+  if((plan.daily>=0&&usage.day_count+list.length>plan.daily)||(plan.monthly>=0&&usage.month_count+list.length>plan.monthly)||
+    dailyCount.n+list.length>plan.daily_capture_limit)fail('capture_plan_limit',429);
+  const sig=auto?await digest([q,l,r,draft]):null;
+  if(auto){
+    const run=await row(db,`SELECT coalesce(sum(requested_count),0)::int n,
+      min(run_limit) min,max(run_limit) max,min(run_signature) signature,max(run_signature) signature_max,
+      coalesce(min(created_at)<now()-interval '15 minutes',false) expired
+      FROM public.radar_capture_operations WHERE user_id=$1 AND brand_id=$2 AND run_id=$3`,[u,b,auto.runId]);
+    if(run.expired||run.n+list.length>auto.limit||(run.n&&(run.min!==auto.limit||run.max!==auto.limit||run.signature!==sig||run.signature_max!==sig)))fail('radar_run_limit',429);
+  }
+  const places=await Promise.all(list.map(p=>verifiedTicket(k,u,b,p,q,r,now)));
+  const results=[],drafts=[];
+  await db.query('SELECT radar_pilot_private.lock_optouts()');
+  for(const p of places){
+    // Exact original CRM-only behavior: never create opted-out records.
+    if(await optedOut(db,p)){results.push({place_id:p.id,status:'unconfirmed'});continue;}
+    if(await existing(db,u,b,p)){results.push({place_id:p.id,status:'existing'});continue;}
+    const label=q.toLowerCase(), meta={google_place_id:p.id,website:p.website,rating:p.rating,google_reviews_count:p.reviews,
+      google_maps_uri:p.googleMapsUri,business_status:p.businessStatus,category:p.category,address:p.address,
+      capture_queries:[label],last_capture_query:label,last_capture_location:l,last_capture_radius:r,last_capture_at:new Date(now).toISOString(),capture_count:1};
+    // Both owner columns deliberately written: original CRM reads owner_user_id,
+    // plan usage reads user_id. Entire batch plus receipt is one transaction.
+    await db.query(`INSERT INTO public.customers(id,owner_user_id,user_id,brand_id,google_place_id,name,phone,address,website,
+      latitude,longitude,category,google_rating,google_reviews_count,google_maps_uri,business_status,source,status,source_details,tags)
+      VALUES($1,$2,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,'google_places','new',$16::jsonb,$17::jsonb)`,
+      [crypto.randomUUID(),u,b,p.id,p.name,p.phone||null,p.address||null,p.website||null,p.location.latitude,p.location.longitude,
+      p.category||null,p.rating,p.reviews,p.googleMapsUri||null,p.businessStatus||null,JSON.stringify(meta),JSON.stringify(['busca:'+label])]);
+    results.push({place_id:p.id,status:'created'});
+    if(draft)drafts.push({place_id:p.id,name:p.name,text:draft.replace(/\{(empresa|segmento)\}/g,(_,key)=>key==='empresa'?p.name:q).slice(0,480)});
+  }
+  const created=results.filter(x=>x.status==='created').length,review=results.some(x=>x.status==='unconfirmed');
+  const receipt={success:true,brand_id:b,mode:'crm_only',operation_id:op,total:results.length,created,skipped:results.length-created,results,
+    automation:{enabled:false,queued_jobs:0},distribution_queued:0,validation_queued:0,validation_uncertain:false,drafts};
+  return await row(db,`INSERT INTO public.radar_capture_operations(user_id,brand_id,operation_id,fingerprint,claim_token,status,place_ids,requested_count,run_id,run_limit,run_signature,receipt)
+    VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12::jsonb) RETURNING *`,
+    [u,b,op,fingerprint,crypto.randomUUID(),review?'review':'completed',JSON.stringify(ids),ids.length,auto?.runId??null,auto?.limit??null,sig,JSON.stringify(receipt)]);
+}
+export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabled=false,origins=[],clock=Date.now}){
+  // Fail closed before requests if no separate strong ticket secret.
+  let keys;
+  return async req=>{
+    const origin=req.headers.get('origin'),headers={'Content-Type':'application/json','Cache-Control':'no-store','Vary':'Origin'};
+    if(origin&&origins.includes(origin))Object.assign(headers,{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'authorization,content-type,x-brand-id,apikey','Access-Control-Allow-Methods':'GET,POST,OPTIONS'});
+    const reply=(data,status=200)=>new Response(JSON.stringify(data),{status,headers});
+    try{
+      if(origin&&!origins.includes(origin))fail('origin_not_allowed',403);
+      if(req.method==='OPTIONS')return new Response(null,{status:204,headers});
+      if(!enabled)fail('radar_pilot_disabled',503);
+      if(jwtSecret===ticketSecret)fail('pilot_secret_unavailable',503);
+      keys??=Promise.all([key(jwtSecret),key(ticketSecret)]);
+      const [jwt,tickets]=await keys,now=clock(),u=await authenticate(req,jwt,now),b=safe(req.headers.get('x-brand-id'),100);
+      const url=new URL(req.url),route=url.pathname.split('/').filter(Boolean).at(-1);
+      if(req.method==='GET'&&route==='radar-context'){
+        return await transaction(async db=>{
+          await scopeDb(db,u,'');
+          const context=await row(db,'SELECT active_brand_id FROM public.user_brand_context WHERE user_id=$1',[u]);
+          if(!context?.active_brand_id)fail('brand_context_mismatch',403);
+          const active=context.active_brand_id,allowed=await authorize(db,u,active);
+          return reply({success:true,brand_id:active,user:{id:u,name:allowed.brand_name,account_kind:'org'},
+            brand:{id:active,name:allowed.brand_name,status:'active'},entitlements:{brand:{active:true},
+            maintenance_mode:false,is_super_admin:false,modules:{prospect_radar:true,whatsapp:false,agent_workspace:false,
+            campaigns:false,automations:false,catalog:false,lead_import:false},features:{agent_workspace:false}}});
+        });
+      }
+      if(!b)fail('brand_context_mismatch',403);
+      let body={};
+      if(req.method==='POST'){
+        // Bound streamed request size before parsing even with no Content-Length.
+        const reader=req.body?.getReader();let length=0;const chunks=[];
+        if(!reader)fail('invalid_body');
+        while(true){const {done,value}=await reader.read();if(done)break;length+=value.length;
+          if(length>512000){await reader.cancel();fail('body_too_large',413);}chunks.push(value);}
+        const all=new Uint8Array(length);let offset=0;for(const c of chunks){all.set(c,offset);offset+=c.length;}
+        try{body=JSON.parse(dec.decode(all));}catch{fail('invalid_body');}
+        if(!body||typeof body!=='object'||Array.isArray(body))fail('invalid_body');
+      }
+      if((req.method==='GET'&&route==='radar-location')||(req.method==='POST'&&route==='radar-explore')){
+        const location=route==='radar-location',q=safe(location?url.searchParams.get('q'):body.query,location?160:120);
+        const lat=body.latitude,lng=body.longitude,r=body.radius,limit=location?Math.min(10,Math.max(1,Number(url.searchParams.get('limit'))||6)):body.maxResults;
+        if(q.length<2||!integer(limit,1,location?10:40)||(!location&&(!coordinate(lat,lng)||!integer(r,100,50000))))fail('invalid_search');
+        await transaction(async db=>{await lock(db,u,b);const a=await authorize(db,u,b);await budget(db,u,b,a.daily_provider_requests);});
+        // No DB connection held during provider IO. Budget reserved before call.
+        const found=await provider({query:q,location,lat,lng,radius:r,limit});
+        const unique=[...new Map(found.map(prospect).filter(Boolean).map(p=>[p.id,p])).values()];
+        return await transaction(async db=>{
+          await authorize(db,u,b);
+          if(location)return reply({brand_id:b,locations:unique.slice(0,limit).map(p=>({id:p.id,label:p.address||p.name,shortLabel:p.name,...p.location,source:'places'}))});
+          const leads=[];
+          for(const p of unique){
+            if(distance(lat,lng,p.location.latitude,p.location.longitude)>r||await optedOut(db,p))continue;
+            const captured=!!await existing(db,u,b,p);
+            if(body.onlyUncaptured===true&&captured||(body.hasPhone===true||body.hasPhoneFilter===true)&&!p.phone||
+              (body.hasWebsite===true||body.hasWebsiteFilter===true)&&!p.website||
+              p.rating<(Number(body.minRating)||0)||p.reviews<(Number(body.minReviews)||0))continue;
+            leads.push({...p,captureStatus:captured?'captured':'new',captureQuery:q,pilotTicket:await ticket(tickets,u,b,p,q,r,now)});
+            if(leads.length>=limit)break;
+          }
+          return reply({success:true,brand_id:b,leads,center:{latitude:lat,longitude:lng},radius:r,filteredOut:unique.length-leads.length,stale:false});
+        });
+      }
+      return await transaction(async db=>{
+        await lock(db,u,b);await authorize(db,u,b);
+        if(req.method==='GET'&&route==='radar-operations'){
+          const op=url.searchParams.get('operationId');if(op!==null&&!id(op))fail('invalid_operation_id');
+          return reply({success:true,brand_id:b,operation:op?publicOp(await getOp(db,u,b,op)):null,
+            unresolved:publicOp(await unresolved(db,u,b)),recent:(await rows(db,`SELECT ${opFields} FROM public.radar_capture_operations
+              WHERE user_id=$1 AND brand_id=$2 AND receipt IS NOT NULL ORDER BY updated_at DESC LIMIT 10`,[u,b])).map(publicOp)});
+        }
+        if(req.method==='POST'&&route==='close'){
+          const i=body.operationId;if(!id(i)||typeof body.acknowledge!=='boolean')fail('invalid_operation_id');
+          let op=await getOp(db,u,b,i);
+          if(!op)op=await row(db,`INSERT INTO public.radar_capture_operations(user_id,brand_id,operation_id,fingerprint,claim_token,status,place_ids,requested_count)
+            VALUES($1,$2,$3,'cancelled',$4,'cancelled','[]'::jsonb,0) RETURNING *`,[u,b,i,crypto.randomUUID()]);
+          else if(op.status==='review'&&body.acknowledge)op=await row(db,`UPDATE public.radar_capture_operations SET status='acknowledged',updated_at=now()
+            WHERE user_id=$1 AND brand_id=$2 AND operation_id=$3 AND status='review' RETURNING *`,[u,b,i]);
+          return reply({success:true,brand_id:b,operation:publicOp(op)});
+        }
+        if(req.method==='POST'&&route==='radar-capture-v2')return reply({success:true,brand_id:b,operation:publicOp(await capture(db,u,b,body,tickets,now))});
+        if(req.method==='GET'&&route==='radar-state')return reply({success:true,brand_id:b,state:{}});
+        fail('unknown_route',404);
+      });
+    }catch(e){return reply({success:false,error:e instanceof Failure?e.message:'radar_pilot_unavailable'},e instanceof Failure?e.status:503);}
+  };
+}

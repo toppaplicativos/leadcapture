@@ -1,0 +1,6 @@
+project_id = "leadcapture-radar-pilot"
+
+# LeadCapture issues its own HS256 access token. The handler MUST validate it
+# itself, then resolve the actual active owner/brand in the database.
+[functions.radar-pilot]
+verify_jwt = false

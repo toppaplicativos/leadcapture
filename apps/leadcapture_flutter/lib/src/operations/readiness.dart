@@ -4,6 +4,7 @@ import 'package:http/http.dart' as http;
 import '../backend.dart';
 import '../design.dart';
 import '../workspace/api.dart';
+import 'quota.dart';
 
 const _bad = ApiFailure('Diagnóstico indisponível. Atualize para confirmar.');
 const _red = Color(0xff9e4943),
@@ -78,7 +79,7 @@ const _reasons = {
   'official_sender_unverified':
       'Validar conta, remetente, permissões e prova de titularidade na integração oficial.',
   'shared_quota_missing':
-      'Falta reservar e contabilizar o orçamento compartilhado no canal, entre campanhas e automações.',
+      'O orçamento fictício é separado. Falta comprovar capacidade e consumo reais do canal.',
   'native_worker_missing':
       'A fila e o replay atuais são ensaios. Falta worker nativo controlado, deduplicação e interrupção verificadas em ambiente real.',
   'official_callback_missing':
@@ -263,6 +264,9 @@ class ReadinessReport {
       monthlyLimit = j['monthly_plan_limit'] is int
           ? j['monthly_plan_limit'] as int
           : null,
+      qaBudget = j['qa_budget'] == null
+          ? null
+          : QaBudget(object(j['qa_budget'])),
       checks = objects(j['checks']).map(ReadinessCheck.new).toList() {
     final expected = {
       if (campaigns) ..._campaignIds,
@@ -285,13 +289,15 @@ class ReadinessReport {
         checks.map((x) => x.id).toSet().length != expected.length ||
         checks.any((x) => !expected.contains(x.id)) ||
         (j['monthly_plan_limit'] != null && monthlyLimit == null) ||
-        (monthlyLimit != null && (!campaigns || monthlyLimit! < -1))) {
+        (monthlyLimit != null && (!campaigns || monthlyLimit! < -1)) ||
+        (qaBudget != null && (!campaigns || !automations))) {
       throw _bad;
     }
   }
   final DateTime? checkedAt;
   final bool campaigns, automations;
   final int? monthlyLimit;
+  final QaBudget? qaBudget;
   final List<ReadinessCheck> checks;
   int count(String state) => checks.where((c) => c.state == state).length;
 }
@@ -607,6 +613,27 @@ class _ReadinessDialogState extends State<ReadinessDialog> {
           ],
         ),
       ),
+      if (r.qaBudget != null) ...[
+        const SizedBox(height: 12),
+        QuotaOverview(
+          budget: r.qaBudget!,
+          onOpen: widget.api is HttpReadinessBackend
+              ? () async {
+                  final api = widget.api as HttpReadinessBackend;
+                  await showDialog<void>(
+                    context: context,
+                    barrierDismissible: false,
+                    builder: (_) => QuotaDialog(
+                      api: HttpQuotaBackend(api.client, api.origin),
+                      session: widget.session,
+                      brand: widget.brand,
+                    ),
+                  );
+                  if (mounted) await load();
+                }
+              : null,
+        ),
+      ],
       if (!compact) ...[
         const SizedBox(height: 12),
         const Text(

@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const require=createRequire(import.meta.url),ts=require('typescript');
 function load(file,modules={}){
  const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});
- vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,require:p=>Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;
+ vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,require:p=>Object.hasOwn(modules,p)?modules[p]:p==="./nativeSharedQuota"?load("../src/services/nativeSharedQuota.ts",modules):require(p)});return exports;
 }
 if(process.env.RADAR_PGLITE_MODULE){
  const {PGlite}=await import(process.env.RADAR_PGLITE_MODULE),pg=new PGlite();await pg.waitReady;
@@ -96,13 +96,13 @@ if(process.env.RADAR_PGLITE_MODULE){
   assert.equal(check(r,'queue_reconciliation').reason,'no_pending_qa');assert.equal(check(r,'queue_reconciliation').count,0);
   assert.equal(check(r,'legacy_campaigns').reason,'no_active_rows');assert.equal(r.pilot_ready,false);
  });
- test('HTTP authentication, entitlements, no-store, no mutation endpoint and exact scope',async()=>{
+ test('HTTP authentication, entitlements, no-store, isolated quota projection and no dispatch endpoint',async()=>{
   const express=require('express');
   const route=load('../src/routes/nativeOperationalReadiness.ts',{express,'../middleware/auth':{authMiddleware:(req,res,next)=>{if(!req.headers.authorization)return res.status(401).end();req.user={userId:'owner'};next();}},
     '../middleware/brandContext':{requireBrandContext:(req,res,next)=>{req.brandId=req.headers['x-brand-id']||'a';next();}},
     '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({actorUserId:'owner',ownerUserId:'owner',isAffiliate:req.headers['x-affiliate']==='yes'})},
     '../services/planEntitlements':{getEntitlements:async(_u,brand)=>({brand:{active:true},maintenance_mode:false,modules:{campaigns:brand==='a',automations:true},features:{campaigns:true,automations:brand!=='b'},limits:{disparos_per_month:200}})},
-    '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeOperationalReadiness':mod,'../services/nativeOrderOperations':err});
+    '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeOperationalReadiness':mod,'../services/nativeSharedQuota':load('../src/services/nativeSharedQuota.ts',{'../config/database':db,'./nativeOrderOperations':err}),'../services/nativeOrderOperations':err});
   const app=express();app.use(express.json());app.use('/api/operations-native',route.default);
   const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
   const url='http://127.0.0.1:'+server.address().port+'/api/operations-native';
@@ -114,6 +114,14 @@ if(process.env.RADAR_PGLITE_MODULE){
    assert.equal((await post('/readiness',{...auth,'x-brand-id':'b'})).status,403);
    assert.equal((await post('/readiness',auth,{send:true})).status,400);
    const res=await post('/readiness',auth);assert.equal(res.status,200);assert.equal(res.headers.get('cache-control'),'no-store');const out=await res.json();assert.equal(out.brand_id,'a');assert.equal(out.pilot_ready,false);
+   assert.equal((await post('/quota',{})).status,401);
+   assert.equal((await post('/quota',{...auth,'x-affiliate':'yes'})).status,403);
+   assert.equal((await post('/quota',{...auth,'x-brand-id':'b'})).status,403);
+   assert.equal((await post('/quota-automation',{...auth,'x-brand-id':'b'})).status,403);
+   assert.equal((await post('/quota',auth,{send:true})).status,400);
+   const shared=await post('/quota',auth);assert.equal(shared.status,200);assert.equal(shared.headers.get('cache-control'),'no-store');
+   const budget=await shared.json();assert.equal(budget.budget,null);assert.equal(budget.dispatch_enabled,false);
+   assert.equal((await post('/quota-automation',auth,{send:true})).status,400);
    assert.equal((await post('/dispatch',auth)).status,404);
   }finally{await new Promise(r=>server.close(r));}
  });

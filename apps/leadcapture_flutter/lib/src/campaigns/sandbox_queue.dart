@@ -310,6 +310,8 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
     'review_required': 'Revisão pendente',
     'consent_withdrawn': 'Consentimento retirado',
     'authorization_changed': 'Autorização mudou durante a reserva',
+    'budget_period_changed': 'Virada do mês: reserve novamente no novo período',
+    'budget_unavailable': 'Orçamento compartilhado indisponível',
   };
 
   Widget gatePanel(SandboxRun r, bool can) {

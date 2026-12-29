@@ -3,6 +3,7 @@ import {getPool} from "../config/database";
 import {OrderOperationError} from "./nativeOrderOperations";
 import {parseBlocks,parseStrategy} from "./nativeCampaignPlanning";
 import {fakeQaStatus,projectQaStatus,qaStatuses,qaStatusScenarios} from "./nativeCampaignSandboxStatus";
+import {quotaConfig,quotaOperation,quotaCampaignAttempt,quotaPeriod,reserveQuota,settleQuota} from "./nativeSharedQuota";
 import type {CampaignScope} from "./nativeCampaignPlanning";
 
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
@@ -18,13 +19,13 @@ const runKey=(s:CampaignScope,id:string)=>[s.userId,s.brandId,id];
 const actions=["start","pause","stop","process","reconcile","retry","withdraw","grant_consent","authorize_channel","revoke_channel","approve_review"] as const;
 const scenarios=["normal","lost_ack","not_accepted","interrupted","callback_only"] as const;
 type Command={run_id:string;operation_id:string;revision:number;action:typeof actions[number];scenario:typeof scenarios[number]|null;actor:number|null};
-type Lease={seq:number;attempt:number;token:string;scenario:typeof scenarios[number];channelRevision?:number};
-const runCols="id,plan_id,plan_version,plan_fingerprint,title,account,actor_count,block_count,omitted_count,state,revision,created_at,updated_at,coalesce((to_jsonb(native_campaign_sandbox_runs)->>'integrated')::boolean,false) AS integrated,to_jsonb(native_campaign_sandbox_runs)->>'gate_last_block' AS gate_last_block";
+type Lease={seq:number;attempt:number;token:string;scenario:typeof scenarios[number];channelRevision?:number;quotaOperation?:string;quotaMonth?:string};
+const runCols="id,plan_id,plan_version,plan_fingerprint,title,account,actor_count,block_count,omitted_count,state,revision,created_at,updated_at,coalesce((to_jsonb(native_campaign_sandbox_runs)->>'integrated')::boolean,false) AS integrated,to_jsonb(native_campaign_sandbox_runs)->>'gate_last_block' AS gate_last_block,coalesce((to_jsonb(native_campaign_sandbox_runs)->>'quota_required')::boolean,false) AS quota_required";
 
 // The only provider is a persisted fake acceptance row. This module contains no
 // adapter, socket, recipient lookup, URL, phone, scheduling loop or dispatch hook.
 export class NativeCampaignSandbox{
- constructor(private pool=getPool){}
+ constructor(private pool=getPool,private now=()=>new Date()){}
  private async tx<T>(s:CampaignScope,write:boolean,fn:(db:Db,enabled:boolean,available:boolean)=>Promise<T>){
   if(!uid(s.userId)||!uid(s.brandId))fail("brand_scope_required",403);
   const db=await this.pool().getConnection();
@@ -137,6 +138,7 @@ export class NativeCampaignSandbox{
   const fingerprint=hash([raw.run_id,raw.revision,raw.seq,raw.attempt,raw.status,raw.scenario]);
   return this.tx(s,true,async(db,enabled)=>{
    if(!await this.statusEnabled(db,enabled))fail("sandbox_status_disabled",403);
+   await this.gateLock(db,s);
    const r=await this.run(db,s,raw.run_id,true);
    const [old]=await db.query<any[]>("SELECT fingerprint FROM native_campaign_sandbox_status_events WHERE "+runScope+" AND operation_id=?",[...runKey(s,r.id),raw.operation_id]);
    if(old.length){if(old[0].fingerprint!==fingerprint)fail("idempotency_conflict",409);return this.statusView(db,s,r,enabled);}
@@ -160,6 +162,11 @@ export class NativeCampaignSandbox{
      if(!existing){
       if(!["leased","uncertain"].includes(task.state))fail("sandbox_status_inconsistent",503);
       await db.query("INSERT INTO native_campaign_sandbox_provider_events(user_id,brand_id,run_id,seq,attempt,outcome,fake_receipt) VALUES(?,?,?,?,?,'accepted',?)",[...runKey(s,r.id),attempt.seq,attempt.attempt,"fake-"+hash([r.id,attempt.seq,attempt.attempt,"callback"]).slice(0,20)]);
+     }
+     if(r.quota_required){
+      const q=await quotaCampaignAttempt(db,s,r.id,Number(r.plan_version),attempt.seq,attempt.attempt);
+      if(!q&&!existing)fail("qa_quota_unavailable",503);
+      if(q&&q.state!=="consumed")await settleQuota(db,s,q,"consumed",this.now(),existing?.fake_receipt??"fake-"+hash([r.id,attempt.seq,attempt.attempt,"callback"]).slice(0,20));
      }
      if(["leased","uncertain"].includes(task.state))await this.change(db,s,r.id,task.seq,"confirmed");
     }
@@ -321,13 +328,27 @@ export class NativeCampaignSandbox{
     if(a.length!==1||a[0].consent!==true){await this.change(db,s,r.id,next.seq,"blocked");}
     else{
      lease={seq:next.seq,attempt:Number(next.attempts)+1,token:randomUUID(),scenario:c.scenario!,channelRevision:gate?.channel_revision};
+     if(r.integrated){
+      const cfg=await quotaConfig(db,s);
+      if(cfg.flag||cfg.enrolled||r.quota_required){
+       lease.quotaOperation=c.operation_id;
+       lease.quotaMonth=await reserveQuota(db,s,{operation_id:c.operation_id,source:"campaign",source_id:r.id,source_version:Number(r.plan_version),seq:next.seq,attempt:lease.attempt,actor:next.actor,channel_revision:gate!.channel_revision!,fingerprint:r.plan_fingerprint},this.now());
+       await db.query("UPDATE native_campaign_sandbox_runs SET quota_required=true WHERE "+scope+" AND id=?",runKey(s,r.id));
+      }
+     }
      await db.query("UPDATE native_campaign_sandbox_tasks SET state='leased',attempts=attempts+1,lease_token=?,lease_until=now()+interval '30 seconds' WHERE "+runScope+" AND seq=?",[lease.token,...runKey(s,r.id),next.seq]);
     }
    }else if(c.action==="reconcile"){
     if(!pending||!["leased","uncertain"].includes(pending.state))fail("sandbox_state_conflict",409);
     const es=await this.events(db,s,r.id),ev=es.find(e=>e.seq===pending.seq&&e.attempt===pending.attempts);
     if(ev){await this.change(db,s,r.id,pending.seq,await this.terminalOutcome(db,s,r,pending,ev));}
-    else if(pending.lease_expired||pending.state==="uncertain"){await this.change(db,s,r.id,pending.seq,"uncertain");}
+    else if(pending.lease_expired||pending.state==="uncertain"){
+     if(r.quota_required){
+      const q=await quotaCampaignAttempt(db,s,r.id,Number(r.plan_version),pending.seq,pending.attempts);
+      if(!q)fail("qa_quota_unavailable",503);
+      if(q.state==="held")await settleQuota(db,s,q,"uncertain",this.now());
+     }
+     await this.change(db,s,r.id,pending.seq,"uncertain");}
     else fail("sandbox_lease_active",409);
    }else if(c.action==="retry"){
     if(!["running","paused"].includes(r.state)||pending?.state!=="failed"||Number(pending.attempts)>=3)fail("sandbox_state_conflict",409);
@@ -348,16 +369,22 @@ export class NativeCampaignSandbox{
     const r=await this.run(db,s,c.run_id,true),ts=await this.tasks(db,s,r.id),t=ts.find(x=>x.seq===reserve.seq);
     if(!t||t.state!=="leased"||t.lease_token!==reserve.token||t.attempts!==reserve.attempt)return false;
     const [a]=await db.query<any[]>("SELECT consent FROM native_campaign_sandbox_actors WHERE "+runScope+" AND actor=?",[...runKey(s,r.id),t.actor]);
-    if(t.lease_expired){await this.change(db,s,r.id,t.seq,"uncertain");await this.touch(db,s,r);return false;}
+    const q=reserve.quotaOperation?await quotaOperation(db,s,reserve.quotaOperation):null;
+    if(reserve.quotaOperation&&(!q||q.state!=="held"))fail("qa_quota_unavailable",503);
+    if(t.lease_expired){if(q)await settleQuota(db,s,q,"uncertain",this.now());await this.change(db,s,r.id,t.seq,"uncertain");await this.touch(db,s,r);return false;}
     const gate=await this.gates(db,s,r);
     const gateBlock=r.integrated?(!gate?.active?"gate_unavailable":gate.reason??(gate.decisions.find(x=>x.actor===t.actor)?.decision!=="granted"?"consent_withdrawn":gate.channel_revision!==reserve.channelRevision?"authorization_changed":null)):null;
-    const denied=!!gateBlock;
+    const boundaryAt=this.now();
+    const budgetBlocked=q?(!(await quotaConfig(db,s)).enabled?"budget_unavailable":quotaPeriod(boundaryAt)!==q.period?"budget_period_changed":null):null;
+    const denied=!!gateBlock||!!budgetBlocked;
     if(r.state!=="running"||!await this.current(db,s,r,true)||a[0]?.consent!==true||denied){
      // Provably no provider event was attempted in this transaction. Release
      // and restore the attempt budget only for that proven non-attempt.
+     if(q)await settleQuota(db,s,q,"released",boundaryAt,null,budgetBlocked==="budget_period_changed"?"period_changed":"authorization_changed");
      const next=r.state==="stopped"?"cancelled":a[0]?.consent!==true?"blocked":"queued";
      await this.change(db,s,r.id,t.seq,next);
      await db.query("UPDATE native_campaign_sandbox_tasks SET attempts=attempts-1 WHERE "+runScope+" AND seq=?",[...runKey(s,r.id),t.seq]);
+     if(r.integrated&&budgetBlocked)await db.query("UPDATE native_campaign_sandbox_runs SET gate_last_block=? WHERE "+scope+" AND id=?",[budgetBlocked,...runKey(s,r.id)]);
      if(r.integrated&&gateBlock)await db.query("UPDATE native_campaign_sandbox_runs SET gate_last_block=? WHERE "+scope+" AND id=?",[gateBlock,...runKey(s,r.id)]);
      await this.touch(db,s,r,r.state==="running"&&next==="queued"?"paused":undefined);return false;
     }
@@ -367,8 +394,9 @@ export class NativeCampaignSandbox{
      const scopeKey=[s.userId,s.brandId,r.id,t.seq,reserve.attempt];
      await db.query("INSERT INTO native_campaign_sandbox_status_attempts(user_id,brand_id,run_id,seq,attempt,actor,qa_key,correlation,message_id) VALUES(?,?,?,?,?,?,?,?,?)",[...runKey(s,r.id),t.seq,reserve.attempt,t.actor,randomBytes(32).toString("hex"),"qa-"+hash([...scopeKey,"correlation"]).slice(0,32),"qa-msg-"+hash([...scopeKey,"message"]).slice(0,32)]);
     }
-    if(reserve.scenario==="callback_only")return true;
+    if(reserve.scenario==="callback_only"){if(q)await settleQuota(db,s,q,"uncertain",boundaryAt);return true;}
     await db.query("INSERT INTO native_campaign_sandbox_provider_events(user_id,brand_id,run_id,seq,attempt,outcome,fake_receipt) VALUES(?,?,?,?,?,?,?)",[...runKey(s,r.id),t.seq,reserve.attempt,outcome,"fake-"+hash([r.id,t.seq,reserve.attempt,outcome]).slice(0,20)]);
+    if(q)await settleQuota(db,s,q,outcome==="accepted"?"consumed":"released",boundaryAt,outcome==="accepted"?"fake-"+hash([r.id,t.seq,reserve.attempt,outcome]).slice(0,20):null,"provider_nonacceptance");
     return true;
    });
    if(accepted)await this.tx(s,true,async db=>{

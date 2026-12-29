@@ -1,4 +1,5 @@
 import {getPool} from "../config/database";
+import {quotaOverview} from "./nativeSharedQuota";
 import {OrderOperationError} from "./nativeOrderOperations";
 
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
@@ -128,7 +129,8 @@ export class NativeOperationalReadiness {
     add("rollback","pilot","unknown","implementation","staging_rollback_unverified");
    }
    const limit=access.campaigns&&typeof access.monthlyLimit==="number"&&Number.isSafeInteger(access.monthlyLimit)&&access.monthlyLimit>=-1?access.monthlyLimit:null;
-   const out={mode:"read_only_preflight",dispatch_enabled:false,pilot_ready:false,checked_at:this.now().toISOString(),modules:{campaigns:access.campaigns,automations:access.automations},monthly_plan_limit:limit,shared_usage_verified:false,checks};
+   const qa_budget=access.campaigns&&access.automations?await quotaOverview(db,s,this.now()):null;
+   const out={qa_budget,mode:"read_only_preflight",dispatch_enabled:false,pilot_ready:false,checked_at:this.now().toISOString(),modules:{campaigns:access.campaigns,automations:access.automations},monthly_plan_limit:limit,shared_usage_verified:false,checks};
    await db.query("COMMIT");return out;
   }catch(e){await db.query("ROLLBACK").catch(()=>{});throw e;}finally{db.release();}
  }

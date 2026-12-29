@@ -1360,6 +1360,10 @@ class HttpCampaignBackend
             'Proteções integradas indisponíveis. Nenhuma nova tentativa liberada.',
           'sandbox_gate_channel' => 'Canal QA não autorizado.',
           'sandbox_gate_review' => 'A revisão exata precisa ser aprovada.',
+          'qa_quota_exhausted' =>
+            'Orçamento QA compartilhado esgotado. Nenhuma tentativa.',
+          'qa_quota_unavailable' =>
+            'Reserva compartilhada indisponível. Nenhuma nova tentativa.',
           'sandbox_gate_consent' => 'A próxima etapa não tem consentimento QA.',
           'sandbox_gate_state' =>
             'A proteção mudou. Atualize a fila antes de continuar.',

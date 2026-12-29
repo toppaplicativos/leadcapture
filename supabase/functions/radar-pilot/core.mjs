@@ -1,3 +1,4 @@
+import {listJobs,createJob,cancelJob,claimJob,checkLease,finishJob} from './jobs.mjs';
 // Runtime-neutral handler; actual Edge entry point and local HTTP integration
 // tests use this same implementation. No Express, VPS, WhatsApp or worker.
 export class Failure extends Error {
@@ -126,6 +127,15 @@ async function verifiedTicket(k,u,b,p,q,r,now){
   return data.p;
 }
 const unresolved=(db,u,b)=>row(db,"SELECT * FROM public.radar_capture_operations WHERE user_id=$1 AND brand_id=$2 AND status IN ('running','review') LIMIT 1",[u,b]);
+async function remainingCapture(db,u,b,plan){
+  const usage=await row(db,`SELECT count(*) FILTER(WHERE created_at>=date_trunc('day',now()))::int AS day_count,
+    count(*) FILTER(WHERE created_at>=date_trunc('month',now()))::int AS month_count FROM public.customers
+    WHERE owner_user_id=$1 OR user_id=$1`,[u]);
+  const dailyCount=await row(db,`SELECT coalesce(sum(requested_count),0)::int n FROM public.radar_capture_operations
+    WHERE user_id=$1 AND brand_id=$2 AND created_at>=date_trunc('day',now())`,[u,b]);
+  return Math.max(0,Math.min(plan.daily<0?Infinity:plan.daily-usage.day_count,
+    plan.monthly<0?Infinity:plan.monthly-usage.month_count,plan.daily_capture_limit-dailyCount.n));
+}
 async function capture(db,u,b,body,k,now){
   const q=safe(body.query,120),l=safe(body.location,200),r=body.radius,list=body.leads,op=body.operationId;
   if(!id(op)||body.mode!=='crm_only'||body.validateWhatsApp!==false||body.executeAutomation||body.distribute||body.autoFeed||
@@ -142,13 +152,7 @@ async function capture(db,u,b,body,k,now){
   }
   if(await unresolved(db,u,b))fail('radar_operation_unresolved',409);
   const plan=await authorize(db,u,b);
-  const usage=await row(db,`SELECT count(*) FILTER(WHERE created_at>=date_trunc('day',now()))::int AS day_count,
-    count(*) FILTER(WHERE created_at>=date_trunc('month',now()))::int AS month_count FROM public.customers
-    WHERE owner_user_id=$1 OR user_id=$1`,[u]);
-  const dailyCount=await row(db,`SELECT coalesce(sum(requested_count),0)::int n FROM public.radar_capture_operations
-    WHERE user_id=$1 AND brand_id=$2 AND created_at>=date_trunc('day',now())`,[u,b]);
-  if((plan.daily>=0&&usage.day_count+list.length>plan.daily)||(plan.monthly>=0&&usage.month_count+list.length>plan.monthly)||
-    dailyCount.n+list.length>plan.daily_capture_limit)fail('capture_plan_limit',429);
+  if(await remainingCapture(db,u,b,plan)<list.length)fail('capture_plan_limit',429);
   const sig=auto?await digest([q,l,r,draft]):null;
   if(auto){
     const run=await row(db,`SELECT coalesce(sum(requested_count),0)::int n,
@@ -184,9 +188,10 @@ async function capture(db,u,b,body,k,now){
     VALUES($1,$2,$3,$4,$5,$6,$7::jsonb,$8,$9,$10,$11,$12::jsonb) RETURNING *`,
     [u,b,op,fingerprint,crypto.randomUUID(),review?'review':'completed',JSON.stringify(ids),ids.length,auto?.runId??null,auto?.limit??null,sig,JSON.stringify(receipt)]);
 }
-export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabled=false,origins=[],clock=Date.now}){
+export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabled=false,jobsEnabled=false,workerSecret='',origins=[],clock=Date.now}){
   // Fail closed before requests if no separate strong ticket secret.
   let keys;
+  const jobReady=jobsEnabled&&typeof workerSecret==='string'&&workerSecret.length>=32&&workerSecret!==jwtSecret&&workerSecret!==ticketSecret;
   return async req=>{
     const origin=req.headers.get('origin'),headers={'Content-Type':'application/json','Cache-Control':'no-store','Vary':'Origin'};
     if(origin&&origins.includes(origin))Object.assign(headers,{'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Headers':'authorization,content-type,x-brand-id,apikey','Access-Control-Allow-Methods':'GET,POST,OPTIONS'});
@@ -197,8 +202,72 @@ export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabl
       if(!enabled)fail('radar_pilot_disabled',503);
       if(jwtSecret===ticketSecret)fail('pilot_secret_unavailable',503);
       keys??=Promise.all([key(jwtSecret),key(ticketSecret)]);
-      const [jwt,tickets]=await keys,now=clock(),u=await authenticate(req,jwt,now),b=safe(req.headers.get('x-brand-id'),100);
+      const [jwt,tickets]=await keys,now=clock();
       const url=new URL(req.url),route=url.pathname.split('/').filter(Boolean).at(-1);
+      if(req.method==='POST'&&route==='radar-worker'){
+        if(!jobReady||origin)fail('radar_worker_disabled',503);
+        // Cron sends a one-use signed ticket, never the persistent secret.
+        // The pg_net request queue may retain headers temporarily.
+        const supplied=req.headers.get('x-radar-worker-ticket')??'';
+        const [ts,nonce,signature,...extra]=supplied.split('.');
+        if(extra.length||!/^\d{10}$/.test(ts)||!id(nonce)||! /^[a-f0-9]{64}$/.test(signature??'')||
+          Number(ts)<Math.floor(now/1000)-90||Number(ts)>Math.floor(now/1000)+10)fail('worker_unauthorized',401);
+        const workerKey=await key(workerSecret);
+        const bytes=Uint8Array.from(signature.match(/../g),x=>parseInt(x,16));
+        if(!(await crypto.subtle.verify('HMAC',workerKey,bytes,enc.encode('radar-worker:'+ts+':'+nonce))))fail('worker_unauthorized',401);
+        const job=await transaction(async db=>{
+          const inserted=await row(db,`INSERT INTO radar_pilot_private.worker_invocations(nonce) VALUES($1)
+            ON CONFLICT(nonce) DO NOTHING RETURNING nonce`,[nonce]);
+          if(!inserted)fail('worker_ticket_replayed',409);
+          return claimJob(db);
+        });
+        if(!job)return reply({success:true,state:'idle'});
+        const u=job.user_id,b=job.brand_id,j=job;
+        let providerStarted=false,allowedResults=0;
+        try{
+          await transaction(async db=>{
+            await lock(db,u,b);
+            const a=await authorize(db,u,b);
+            await checkLease(db,j,fail);
+            if(await unresolved(db,u,b)||await getOp(db,u,b,j.job_id))fail('radar_operation_unresolved',409);
+            allowedResults=Math.min(j.max_results,await remainingCapture(db,u,b,a));
+            if(allowedResults<=0)fail('capture_plan_limit',429);
+            await budget(db,u,b,a.daily_provider_requests);
+          });
+          providerStarted=true;
+          const found=await provider({query:j.query,location:false,lat:j.latitude,lng:j.longitude,radius:j.radius,limit:allowedResults});
+          await transaction(async db=>{
+            await lock(db,u,b);await authorize(db,u,b);await checkLease(db,j,fail);
+            const unique=[...new Map(found.map(prospect).filter(Boolean).map(p=>[p.id,p])).values()],selected=[];
+            for(const p of unique){
+              if(distance(j.latitude,j.longitude,p.location.latitude,p.location.longitude)>j.radius||await optedOut(db,p)||await existing(db,u,b,p))continue;
+              selected.push({...p,pilotTicket:await ticket(tickets,u,b,p,j.query,j.radius,clock())});
+              if(selected.length>=allowedResults)break;
+            }
+            if(!selected.length){
+              await finishJob(db,j,'completed',{found:unique.length,created:0,existing:0,unconfirmed:0},null,fail);
+              return;
+            }
+            const op=await capture(db,u,b,{operationId:j.job_id,mode:'crm_only',validateWhatsApp:false,query:j.query,location:j.location_label,
+              radius:j.radius,leads:selected},tickets,clock());
+            if(!op.receipt||op.status==='running'||op.status==='cancelled')fail('radar_operation_unresolved',409);
+            // Same transaction as CRM and shared receipt; no split-brain job state.
+            const r=op.receipt;
+            await finishJob(db,j,op.status==='review'?'review':'completed',{found:unique.length,operation_id:op.operation_id,
+              created:r.created,existing:r.results.filter(x=>x.status==='existing').length,unconfirmed:r.results.filter(x=>x.status==='unconfirmed').length},null,fail);
+          });
+          return reply({success:true,state:'processed'});
+        }catch(e){
+          // Provider may have consumed quota; no automatic repeat. Persist only
+          // machine-readable reason; worker response never reveals owner data.
+          try{await transaction(async db=>{
+            await lock(db,u,b);await scopeDb(db,u,b);await checkLease(db,j,fail);
+            await finishJob(db,j,providerStarted?'review':'failed',null,e instanceof Failure?e.message:'worker_interrupted',fail);
+          });}catch{/* Expired lease is reconciled by the next worker claim. */}
+          return reply({success:true,state:'stopped'});
+        }
+      }
+      const u=await authenticate(req,jwt,now),b=safe(req.headers.get('x-brand-id'),100);
       if(req.method==='GET'&&route==='radar-context'){
         return await transaction(async db=>{
           await scopeDb(db,u,'');
@@ -206,7 +275,7 @@ export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabl
           if(!context?.active_brand_id)fail('brand_context_mismatch',403);
           const active=context.active_brand_id,allowed=await authorize(db,u,active);
           return reply({success:true,brand_id:active,user:{id:u,name:allowed.brand_name,account_kind:'org'},
-            brand:{id:active,name:allowed.brand_name,status:'active'},entitlements:{brand:{active:true},
+            brand:{id:active,name:allowed.brand_name,status:'active'},jobs_enabled:jobReady,entitlements:{brand:{active:true},
             maintenance_mode:false,is_super_admin:false,modules:{prospect_radar:true,whatsapp:false,agent_workspace:false,
             campaigns:false,automations:false,catalog:false,lead_import:false},features:{agent_workspace:false}}});
         });
@@ -249,6 +318,13 @@ export function createHandler({transaction,provider,jwtSecret,ticketSecret,enabl
       }
       return await transaction(async db=>{
         await lock(db,u,b);await authorize(db,u,b);
+        if(['radar-jobs','radar-jobs-create','radar-jobs-cancel'].includes(route)){
+          if(!jobReady)fail('radar_jobs_disabled',503);
+          if(req.method==='GET'&&route==='radar-jobs')return reply({success:true,brand_id:b,jobs:await listJobs(db,u,b)});
+          if(req.method==='POST'&&route==='radar-jobs-create')return reply({success:true,brand_id:b,job:await createJob(db,u,b,body,now,fail)});
+          if(req.method==='POST'&&route==='radar-jobs-cancel')return reply({success:true,brand_id:b,job:await cancelJob(db,u,b,body,fail)});
+          fail('unknown_route',404);
+        }
         if(req.method==='GET'&&route==='radar-operations'){
           const op=url.searchParams.get('operationId');if(op!==null&&!id(op))fail('invalid_operation_id');
           return reply({success:true,brand_id:b,operation:op?publicOp(await getOp(db,u,b,op)):null,

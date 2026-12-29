@@ -10,8 +10,7 @@ de Express, PM2, Baileys ou de outro endpoint da VPS para esse fluxo. O login
 novo/renovação de sessão, os outros módulos, validação de WhatsApp e as sessões
 Baileys continuam no backend legado. A auto-captura enquanto o Radar está ativo
 continua disponível nas mesmas condições; execução com o aparelho desligado
-requer uma fila durável + Cron com adesão e cancelamento explícitos (próxima
-fase). Não iniciar tarefa em segundo plano usando somente EdgeRuntime.waitUntil.
+usa a fila durável e worker da Rodada 18, com adesão e cancelamento explícitos, descritos em [radar-jobs-pilot.md](radar-jobs-pilot.md). O Cron gerenciado continua desativado até homologação. Não iniciar tarefa em segundo plano usando somente EdgeRuntime.waitUntil.
 
 A seleção de um endpoint é **por build**, sem fallback automático; não
 redireciona escritas entre motores nem mascara resultado desconhecido. O

@@ -261,6 +261,42 @@ class SecureRadarPreferenceStore implements RadarPreferenceStore {
 // Empty by default. A staging build explicitly selects the independent engine.
 const radarPilotUrl = String.fromEnvironment('RADAR_PILOT_URL');
 
+class RadarJob {
+  RadarJob(JsonMap raw)
+    : id = str(raw['job_id']),
+      status = str(raw['status']),
+      query = str(raw['query']),
+      location = str(raw['location_label']),
+      runAt = DateTime.tryParse(str(raw['run_at']))?.toLocal(),
+      limit = number(raw['max_results']),
+      result = object(raw['result']),
+      errorCode = str(raw['error_code']) {
+    if (!RegExp(r'^[a-f0-9]{32}$').hasMatch(id) ||
+        ![
+          'scheduled',
+          'running',
+          'completed',
+          'review',
+          'failed',
+          'cancelled',
+          'expired',
+        ].contains(status) ||
+        query.isEmpty ||
+        location.isEmpty ||
+        runAt == null ||
+        limit < 1 ||
+        limit > 20) {
+      throw const ApiFailure('Agendamento não confirmado.');
+    }
+  }
+  final String id, status, query, location, errorCode;
+  final DateTime? runAt;
+  final int limit;
+  final JsonMap result;
+  bool get cancellable => status == 'scheduled';
+  int get created => number(result['created']);
+}
+
 class HttpRadarBackend implements RadarBackend {
   HttpRadarBackend({
     http.Client? client,
@@ -349,6 +385,11 @@ class HttpRadarBackend implements RadarBackend {
             'Limite de consultas do piloto atingido. Aguarde.',
           'invalid_prospect_ticket' =>
             'Resultado expirado. Pesquise novamente.',
+          'invalid_job_time' => 'Escolha um horário nas próximas 24 horas.',
+          'job_limit' => 'Você já tem três captações na fila.',
+          'job_duplicate' => 'Já existe um agendamento igual. Confira a fila.',
+          'job_not_cancellable' => 'A captação já começou ou foi encerrada.',
+          'radar_jobs_disabled' => 'Captação agendada ainda não habilitada.',
           'radar_operation_unresolved' =>
             'Existe uma captura sem recibo. Consulte o histórico.',
           'radar_run_limit' => 'Limite da sessão atingido.',
@@ -372,6 +413,45 @@ class HttpRadarBackend implements RadarBackend {
     } catch (_) {
       throw const ApiFailure('Não foi possível conectar ao Radar.');
     }
+  }
+
+  Future<List<RadarJob>> scheduledJobs(Session s, String brand) async {
+    if (!independent) throw const ApiFailure('Piloto não habilitado.');
+    final data = await _request(s, brand, '/api/leads/radar-jobs');
+    if (data['success'] != true || data['jobs'] is! List) {
+      throw const ApiFailure('Fila de captação indisponível.');
+    }
+    return objects(data['jobs']).map(RadarJob.new).toList();
+  }
+
+  Future<RadarJob> scheduleJob(Session s, String brand, JsonMap payload) async {
+    if (!independent) throw const ApiFailure('Piloto não habilitado.');
+    final data = await _request(
+      s,
+      brand,
+      '/api/leads/radar-jobs-create',
+      body: payload,
+    );
+    final job = RadarJob(object(data['job']));
+    if (job.id != payload['jobId']) {
+      throw const ApiFailure('Agendamento divergente.');
+    }
+    return job;
+  }
+
+  Future<RadarJob> cancelJob(Session s, String brand, String id) async {
+    if (!independent) throw const ApiFailure('Piloto não habilitado.');
+    final data = await _request(
+      s,
+      brand,
+      '/api/leads/radar-jobs-cancel',
+      body: {'jobId': id, 'confirm': true},
+    );
+    final job = RadarJob(object(data['job']));
+    if (job.id != id || job.status != 'cancelled') {
+      throw const ApiFailure('Cancelamento não confirmado.');
+    }
+    return job;
   }
 
   Future<JsonMap> pilotContext(Session session) async {

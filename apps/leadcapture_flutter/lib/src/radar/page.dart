@@ -7,6 +7,7 @@ import '../design.dart';
 import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
+import 'jobs_page.dart';
 import 'controller.dart';
 import 'map.dart';
 part 'panels.dart';
@@ -88,6 +89,29 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
       state.pauseAuto('Sessão pausada ao sair da tela ativa.');
       if (mounted && continuous) setState(() => continuous = false);
     }
+  }
+
+  Future<void> openScheduledJobs() async {
+    final backend = widget.backend;
+    final brand = state.brand;
+    if (backend is! HttpRadarBackend ||
+        brand == null ||
+        !state.pilotJobsEnabled) {
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => RadarJobsPage(
+          backend: backend,
+          session: widget.session,
+          brand: brand,
+          initialQuery: state.query,
+          location: state.location,
+          point: state.center,
+          radius: state.filters.radius,
+        ),
+      ),
+    );
   }
 
   Future<void> auto() async {
@@ -665,6 +689,22 @@ class _RadarPageState extends State<RadarPage> with WidgetsBindingObserver {
                                       onAuto: auto,
                                       onRecover: reconcile,
                                     ),
+                                    if (state.pilotJobsEnabled && !immersive)
+                                      Align(
+                                        alignment: Alignment.centerRight,
+                                        child: TextButton.icon(
+                                          onPressed: state.writing
+                                              ? null
+                                              : openScheduledJobs,
+                                          icon: const Icon(
+                                            Icons.event_available_outlined,
+                                            size: 19,
+                                          ),
+                                          label: const Text(
+                                            'Captação agendada',
+                                          ),
+                                        ),
+                                      ),
                                     if (state.error != null)
                                       Padding(
                                         padding: const EdgeInsets.only(top: 5),

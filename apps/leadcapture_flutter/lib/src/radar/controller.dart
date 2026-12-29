@@ -21,6 +21,7 @@ class RadarController extends ChangeNotifier {
   String? pendingId;
   RadarOperation? operation;
   bool operationsReady = false, recovering = false;
+  bool pilotJobsEnabled = false;
   bool autoArmed = false, autoValidate = false;
   String? runId, autoNote, autoDraftTemplate;
   final drafts = <String, RadarDraft>{};
@@ -166,6 +167,7 @@ class RadarController extends ChangeNotifier {
     drafts.clear();
     uncertain = false;
     operationsReady = false;
+    pilotJobsEnabled = false;
     final g = ++_scope;
     _search++;
     _location++;
@@ -223,6 +225,7 @@ class RadarController extends ChangeNotifier {
           : WorkspaceAccess.from(pilotData);
       if (!_same(g)) return;
       access = permissions;
+      pilotJobsEnabled = pilotData?['jobs_enabled'] == true;
       if (!allowed) return;
       JsonMap? saved;
       try {

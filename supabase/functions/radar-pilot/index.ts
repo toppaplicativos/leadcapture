@@ -9,6 +9,7 @@ const pool=connectionString?new pg.Pool({connectionString,max:1,connectionTimeou
   ssl:{rejectUnauthorized:true},statement_timeout:8000,query_timeout:10000}):null;
 Deno.serve(createHandler({
   enabled:env('RADAR_PILOT_ENABLED')==='true'&&!!pool,
+  jobsEnabled:env('RADAR_JOBS_ENABLED')==='true',workerSecret:env('RADAR_WORKER_SECRET'),
   jwtSecret:env('RADAR_LEADCAPTURE_JWT_SECRET'),ticketSecret:env('RADAR_TICKET_SECRET'),
   origins:env('RADAR_ALLOWED_ORIGINS').split(',').map(x=>x.trim()).filter(Boolean),
   provider:placesProvider({kind:env('RADAR_PROVIDER'),key:env('RADAR_PROVIDER_KEY')}),

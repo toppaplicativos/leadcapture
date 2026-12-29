@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createHmac} from 'node:crypto';
+import {createHmac,randomBytes} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {createHandler} from '../supabase/functions/radar-pilot/core.mjs';
 import {placesProvider} from '../supabase/functions/radar-pilot/provider.mjs';
@@ -21,8 +21,8 @@ const transaction=work=>{
   });tail=next.catch(()=>{});return next;
 };
 const place=(id,lat= -3.73,phone='85999991111')=>({id,displayName:{text:'QA '+id},formattedAddress:'Rua QA, Fortaleza',internationalPhoneNumber:phone,location:{latitude:lat,longitude:-38.52},rating:4.8,userRatingCount:20,websiteUri:'https://example.test'});
-let calls=0, supplied=[place('p1'),place('p2',-3.73,'85999992222'),place('p3',-3.73,'85999993333'),place('outside',-7,'85999994444'),place('optout',-3.73,'85999995555')];
-const provider=async()=>{calls++;return supplied;};
+let calls=0, providerFails=false, supplied=[place('p1'),place('p2',-3.73,'85999992222'),place('p3',-3.73,'85999993333'),place('outside',-7,'85999994444'),place('optout',-3.73,'85999995555')];
+const provider=async()=>{calls++;if(providerFails)throw new Error('fixture provider lost reply');return supplied;};
 const make=(enabled=true)=>createHandler({transaction,provider,jwtSecret:secret,ticketSecret,enabled,origins:['https://qa.example.test']});
 let handler=make();
 const req=async(route,body,opts={})=>{
@@ -55,6 +55,7 @@ test.before(async()=>{
  `);
  await db.exec("ALTER TABLE users ENABLE ROW LEVEL SECURITY; ALTER TABLE brand_units ENABLE ROW LEVEL SECURITY; ALTER TABLE user_brand_context ENABLE ROW LEVEL SECURITY; ALTER TABLE master_settings ENABLE ROW LEVEL SECURITY; ALTER TABLE plans ENABLE ROW LEVEL SECURITY; ALTER TABLE subscriptions ENABLE ROW LEVEL SECURITY; ALTER TABLE customers ENABLE ROW LEVEL SECURITY; ALTER TABLE lgpd_optouts ENABLE ROW LEVEL SECURITY");
  await db.exec(await readFile(new URL('../docs/migrations/native-radar-pilot.sql',import.meta.url),'utf8'));
+ await db.exec(await readFile(new URL('../docs/migrations/native-radar-jobs.sql',import.meta.url),'utf8'));
 });
 test('disabled, unenrolled, wrong brand and invalid/expired/staff tokens fail before provider',async()=>{
  for(const opts of [{handler:make(false)},{brand:'b'},{token:jwt('owner',{exp:1})},{token:jwt('owner',{role:'manager',account_kind:'staff'})},{token:jwt()+'a'},{token:jwt('other')}])assert.ok((await req('radar-explore',explore,opts)).status>=400);
@@ -147,5 +148,77 @@ test('missing source RLS fails closed, no provider calls',async()=>{
  assert.equal((await req('radar-explore',explore)).status,503);
  assert.equal(calls,before);
  await db.exec('ALTER TABLE customers ENABLE ROW LEVEL SECURITY');
+});
+
+const workerSecret='fixture-only-worker-secret-unique-long-enough';
+const jobHandler=createHandler({transaction,provider,jwtSecret:secret,ticketSecret,enabled:true,jobsEnabled:true,workerSecret});
+const jobBody=n=>({jobId:op(n),query:'restaurante',location:'Fortaleza',latitude:-3.73,longitude:-38.52,radius:3000,maxResults:5,runAt:new Date(Date.now()+120000+n*1000).toISOString(),confirm:true});
+function workerTicket(key=workerSecret,ts=Math.floor(Date.now()/1000),nonce=randomBytes(16).toString('hex')){
+ return ts+'.'+nonce+'.'+createHmac('sha256',key).update('radar-worker:'+ts+':'+nonce).digest('hex');
+}
+async function worker(key=workerSecret,origin,ticket=workerTicket(key)){
+ const res=await jobHandler(new Request('https://edge.qa.test/functions/v1/radar-pilot/radar-worker',{method:'POST',headers:{'x-radar-worker-ticket':ticket,...(origin?{origin}:{})}}));
+ return {status:res.status,data:await res.json()};
+}
+const jobList=async()=> (await req('radar-jobs',undefined,{handler:jobHandler})).data.jobs;
+test('scheduled capture: capability, explicit confirmation, idempotency, owner isolation and cancel',async()=>{
+ await db.exec("UPDATE radar_pilot_brands SET daily_capture_limit=50 WHERE brand_id='a'");
+ assert.equal((await req('radar-jobs')).status,503);
+ assert.equal((await req('radar-context',undefined,{handler:jobHandler})).data.jobs_enabled,true);
+ const j=jobBody(101);
+ assert.equal((await req('radar-jobs-create',{...j,confirm:false},{handler:jobHandler})).status,400);
+ assert.equal((await req('radar-jobs-create',{...j,runAt:new Date(Date.now()-1).toISOString()},{handler:jobHandler})).status,400);
+ assert.equal((await req('radar-jobs-create',j,{handler:jobHandler,brand:'b'})).status,403);
+ const created=await req('radar-jobs-create',j,{handler:jobHandler});
+ assert.equal(created.status,200);assert.equal(created.data.job.status,'scheduled');
+ assert.deepEqual((await req('radar-jobs-create',j,{handler:jobHandler})).data.job,created.data.job);
+ assert.equal((await req('radar-jobs-create',{...j,maxResults:6},{handler:jobHandler})).status,409);
+ assert.equal((await req('radar-jobs-create',{...j,jobId:op(999)},{handler:jobHandler})).status,409);
+ assert.equal((await req('radar-jobs-cancel',{jobId:j.jobId,confirm:true},{handler:jobHandler})).data.job.status,'cancelled');
+ assert.equal((await jobList()).find(x=>x.job_id===j.jobId).status,'cancelled');
+});
+test('worker only authenticated internal call; capture due with app absent and atomic receipt; never rerun',async()=>{
+ const j=jobBody(102);
+ assert.equal((await req('radar-jobs-create',j,{handler:jobHandler})).status,200);
+ assert.equal((await worker('invalid')).status,401);
+ assert.equal((await worker(workerSecret,undefined,workerTicket(workerSecret,Math.floor(Date.now()/1000)-100))).status,401);
+ const replayable=workerTicket();
+ assert.equal((await worker(workerSecret,undefined,replayable)).data.state,'idle');
+ assert.equal((await worker(workerSecret,undefined,replayable)).status,409);
+ assert.equal((await worker(workerSecret,'https://evil.test')).status,403);
+ const before=await count();supplied=[place('j1',-3.73,'85999998881'),place('j2',-3.73,'85999998882')];
+ assert.equal((await worker()).data.state,'idle');assert.equal(await count(),before);
+ await db.exec("UPDATE radar_pilot_provider_usage SET last_request=now()-interval '3 seconds'; UPDATE radar_pilot_jobs SET run_at=now()-interval '1 second' WHERE job_id='"+j.jobId+"'");
+ const [a,b]=await Promise.all([worker(),worker()]);
+ assert.deepEqual([a.data.state,b.data.state].sort(),['idle','processed']);
+ const job=(await jobList()).find(x=>x.job_id===j.jobId);
+ assert.equal(job.status,'completed');assert.equal(job.result.created,2);
+ assert.equal(await count(),before+2);
+ assert.equal((await req('radar-operations?operationId='+j.jobId,undefined,{handler:jobHandler})).data.operation.receipt.created,2);
+ assert.equal((await worker()).data.state,'idle');assert.equal(await count(),before+2);
+ assert.equal((await req('radar-jobs-cancel',{jobId:j.jobId,confirm:true},{handler:jobHandler})).status,409);
+});
+test('worker honors changed plan and expired/uncertain leases without provider retry',async()=>{
+ const a=jobBody(103),b=jobBody(104),c=jobBody(105);
+ for(const j of [a,b,c])assert.equal((await req('radar-jobs-create',j,{handler:jobHandler})).status,200);
+ await db.query("UPDATE radar_pilot_jobs SET run_at=now()-interval '1 second' WHERE job_id=$1",[a.jobId]);
+ await db.query("UPDATE radar_pilot_jobs SET status='running',lease_until=now()-interval '1 second' WHERE job_id=$1",[b.jobId]);
+ await db.query("UPDATE radar_pilot_jobs SET run_at=now()-interval '31 minutes' WHERE job_id=$1",[c.jobId]);
+ await db.exec("UPDATE users SET is_active=false WHERE id='owner'");
+ const before=calls;assert.equal((await worker()).data.state,'stopped');assert.equal(calls,before);
+ await db.exec("UPDATE users SET is_active=true WHERE id='owner'");
+ const list=await jobList();assert.equal(list.find(x=>x.job_id===a.jobId).status,'failed');
+ assert.equal(list.find(x=>x.job_id===b.jobId).status,'review');assert.equal(list.find(x=>x.job_id===c.jobId).status,'expired');
+ assert.equal((await worker()).data.state,'idle');assert.equal(calls,before);
+});
+test('lost provider response becomes review without additional calls or CRM updates',async()=>{
+ const j=jobBody(106);assert.equal((await req('radar-jobs-create',j,{handler:jobHandler})).status,200);
+ await db.exec("UPDATE radar_pilot_provider_usage SET last_request=now()-interval '3 seconds'");
+ await db.query("UPDATE radar_pilot_jobs SET run_at=now()-interval '1 second' WHERE job_id=$1",[j.jobId]);
+ const before=calls,records=await count();providerFails=true;
+ assert.equal((await worker()).data.state,'stopped');providerFails=false;
+ assert.equal(calls,before+1);assert.equal(await count(),records);
+ assert.equal((await jobList()).find(x=>x.job_id===j.jobId).status,'review');
+ assert.equal((await worker()).data.state,'idle');assert.equal(calls,before+1);
 });
 test.after(async()=>{await db.close();});

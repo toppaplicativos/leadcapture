@@ -656,6 +656,11 @@ void main() {
         find.text('Novas ações bloqueadas até atualizar o estado.'),
         findsOneWidget,
       );
+      expect(find.textContaining('Última leitura confirmada'), findsOneWidget);
+      expect(
+        find.text('Nenhuma etapa foi aceita pelo simulador.'),
+        findsNothing,
+      );
       await tap(t, 'Atualizar fila');
       expect(find.text('Em confirmação'), findsWidgets);
       expect(

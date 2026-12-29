@@ -609,6 +609,24 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
           'Versão ${r.version} · revisão da fila ${r.revision} · somente simulação',
           style: const TextStyle(fontSize: 12, color: muted),
         ),
+        if (checkRequired) ...[
+          const SizedBox(height: 8),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: const Color(0xff9b681d).withValues(alpha: .09),
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Text(
+              'Última leitura confirmada · desatualizada. Não presuma falha; atualize a fila.',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+                color: Color(0xff9b681d),
+              ),
+            ),
+          ),
+        ],
         const SizedBox(height: 10),
         Row(
           children: [
@@ -705,9 +723,11 @@ class _SandboxQueueDialogState extends State<SandboxQueueDialog> {
         ),
         const SizedBox(height: 8),
         if (r.events.isEmpty)
-          const Text(
-            'Nenhuma etapa foi aceita pelo simulador.',
-            style: TextStyle(color: muted, fontSize: 12),
+          Text(
+            checkRequired
+                ? 'Nenhum recibo na última leitura. A situação atual ainda requer conferência.'
+                : 'Nenhuma etapa foi aceita pelo simulador.',
+            style: const TextStyle(color: muted, fontSize: 12),
           )
         else
           for (final e in r.events.reversed)

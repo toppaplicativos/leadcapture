@@ -214,14 +214,36 @@ void main() {
     expect(p.body('x')['strategy'], data);
     final record = CampaignRecord(historyRow());
     expect(record.rate('read_count', 'delivered_count'), isNull);
-    expect(record.rate('delivered_count', 'sent_count'), 1);
+    // Even a seemingly perfect legacy delivery count cannot establish a rate.
+    expect(record.counters['sent_count'], 12);
+    expect(record.counters['delivered_count'], 12);
+    expect(record.rate('delivered_count', 'sent_count'), isNull);
+    expect(record.rate('replied_count', 'delivered_count'), isNull);
+    expect(record.rate('opted_out_count', 'sent_count'), 1);
     expect(
       CampaignRecord({
         ...historyRow(),
         'counters': {...object(historyRow()['counters']), 'sent_count': 0},
-      }).rate('delivered_count', 'sent_count'),
+      }).rate('opted_out_count', 'sent_count'),
       isNull,
     );
+  });
+  test('legacy delivery is unknown even with nonzero read counts', () {
+    final record = CampaignRecord({
+      ...historyRow(),
+      'counters': {
+        ...object(historyRow()['counters']),
+        'sent_count': 2,
+        'delivered_count': 2,
+        'read_count': 1,
+        'replied_count': 1,
+        'opted_out_count': 0,
+      },
+    });
+    expect(record.rate('delivered_count', 'sent_count'), isNull);
+    expect(record.rate('read_count', 'delivered_count'), isNull);
+    expect(record.rate('replied_count', 'delivered_count'), isNull);
+    expect(record.rate('opted_out_count', 'sent_count'), 0);
   });
   for (final size in [
     const Size(390, 844),
@@ -251,6 +273,13 @@ void main() {
         await tap(t, 'Natal de relacionamento');
         expect(find.text('Histórico • Concluída • 26/12/2026'), findsOneWidget);
         expect(find.text('—'), findsWidgets);
+        expect(
+          find.textContaining(
+            'Histórico legado: confirmação de entrega indisponível',
+          ),
+          findsOneWidget,
+        );
+        expect(find.text('Entrega legada*'), findsOneWidget);
         if (size.width < 900) await tap(t, 'Voltar às campanhas');
         await tap(t, 'Planejamentos');
         await tap(t, 'Novo planejamento');

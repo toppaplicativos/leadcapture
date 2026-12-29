@@ -43,7 +43,7 @@ const campaignStatuses = {
 const campaignCounters = {
   'target_count': 'Público registrado',
   'sent_count': 'Enviados',
-  'delivered_count': 'Entregues',
+  'delivered_count': 'Entrega legada*',
   'read_count': 'Lidos',
   'replied_count': 'Respostas',
   'failed_count': 'Falhas',
@@ -99,6 +99,12 @@ class CampaignRecord {
   final bool usesAI;
   final Map<String, int?> counters;
   double? rate(String numerator, String denominator) {
+    // The legacy engine increments delivered_count when a send succeeds,
+    // not on a verified provider delivery receipt. There is no provenance
+    // in this history contract, regardless of channel or counter values.
+    if (numerator == 'delivered_count' || denominator == 'delivered_count') {
+      return null;
+    }
     final n = counters[numerator], d = counters[denominator];
     return n == null || d == null || d == 0 || n > d ? null : n / d;
   }

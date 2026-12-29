@@ -17,10 +17,13 @@ estranhas, datas inexistentes, horários inválidos, limites inconsistentes e
 segmentos sem consentimento. Estratégia integra a revisão otimista e a
 impressão digital do recibo transacional. Clientes antigos que omitem o campo
 não apagam a estratégia. Nada é escrito em campaign_history ou campaign_leads.
-O histórico mostra quatro proporções entre contadores de origem, com
-denominador explícito; ausente, zero, negativo ou numerador superior ao
-denominador → desconhecido. Não inferir vendas, taxa por destinatário ou
-atribuição de campanha com esses contadores.
+O histórico mantém os contadores registrados, incluindo a entrega legada
+explicitamente não verificada: o motor antigo incrementa delivered_count
+no sucesso do envio, sem recibo de entrega. As três razões que dependem
+desse contador permanecem desconhecidas; descadastro/envio é uma proporção
+dos registros, não uma taxa verificada por pessoa. Denominador ausente,
+zero ou numerador superior ao denominador também resulta em desconhecido.
+Não inferir vendas, taxa por destinatário ou atribuição de campanha.
 
 No simulador de automações, `POST /api/automations-native/simulate-matrix`
 avalia as mesmas regras/escopo/mensagem/instante em uma transação de leitura
@@ -52,6 +55,14 @@ conta real ou provedor externo foi acionado.
 4. Teste de interrupção/retomada, retries limitados, ACK perdido, conflito
    de regras, desligamento de consentimento, pause/cancel e limites globais.
    Relatório de cada evento e evidência de não duplicação.
+   Timeout legado não cancela a chamada nem comprova falha: ACK perdido
+   deve permanecer em confirmação, sem repetir o bloco ou iniciar o seguinte
+   às cegas. Recibos repetidos/fora de ordem não incrementam entrega duas
+   vezes nem regridem estado. Consentimento retirado antes do despacho
+   resulta em zero chamadas; contato vindo do Radar/CRM ou consentimento
+   apenas para atualização de pedido não autoriza campanha de marketing.
+   Conexão via QR não comprova canal autorizado para campanha.
+   Vincular revisão aprovada à versão, política de público, marca e canal.
 5. Homologar canais em staging com credenciais autorizadas, orçamento
    explícito e destinatários de teste; ativação real/produção somente após
    autorização específica.

@@ -571,7 +571,7 @@ class _CampaignsPageState extends State<CampaignsPage> {
       ),
       const SizedBox(height: 12),
       notice(
-        'Contadores armazenados pelo sistema de origem. Não são uma verificação independente de entrega. Nenhuma ação de disparo nesta tela.',
+        'Histórico legado: confirmação de entrega indisponível. Nenhuma ação de disparo nesta tela.',
       ),
       const SizedBox(height: 12),
       LayoutBuilder(
@@ -598,10 +598,15 @@ class _CampaignsPageState extends State<CampaignsPage> {
           );
         },
       ),
+      const SizedBox(height: 8),
+      const Text(
+        '* O contador de entrega do legado pode incluir envios sem recibo de entrega.',
+        style: TextStyle(fontSize: 11, color: muted),
+      ),
       const SizedBox(height: 15),
       title(
         'Indicadores de resposta',
-        'Razões dos contadores registrados, não atribuição de vendas.',
+        'Proporções históricas; taxas de entrega dependem de comprovação.',
       ),
       const SizedBox(height: 10),
       LayoutBuilder(
@@ -650,9 +655,12 @@ class _CampaignsPageState extends State<CampaignsPage> {
                             style: const TextStyle(fontSize: 11, color: muted),
                           ),
                         ] else
-                          const Text(
-                            'Base ausente ou inconsistente',
-                            style: TextStyle(fontSize: 11, color: muted),
+                          Text(
+                            r.$2 == 'delivered_count' ||
+                                    r.$3 == 'delivered_count'
+                                ? 'Entrega não verificada'
+                                : 'Base ausente ou inconsistente',
+                            style: const TextStyle(fontSize: 11, color: muted),
                           ),
                       ],
                     ),

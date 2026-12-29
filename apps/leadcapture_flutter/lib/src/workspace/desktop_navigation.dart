@@ -248,6 +248,12 @@ const desktopPrimaryTools = [
     module: 'catalog',
   ),
   WorkspaceTool(
+    'Estoque',
+    Icons.inventory_outlined,
+    '/estoque',
+    module: 'catalog',
+  ),
+  WorkspaceTool(
     'Pedidos',
     Icons.receipt_long_outlined,
     '/pedidos',
@@ -272,6 +278,7 @@ bool isNativeWorkspacePath(String path) =>
     path == '/clientes' ||
     path == '/dashboard' ||
     path == '/produtos' ||
+    path == '/estoque' ||
     path == '/pedidos' ||
     path == '/tirar-pedido';
 

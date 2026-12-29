@@ -59,6 +59,14 @@ export class NativeOrderOperations {
     AND p.type IN ('physical','physical_product')
     AND NOT EXISTS(SELECT 1 FROM product_variants v WHERE v.product_id=p.id AND v.is_active=TRUE)
     AND COALESCE(p.metadata_json->>'availability_mode','')<>'preorder'
+    AND NOT EXISTS(SELECT 1 FROM inventory i WHERE i.product_id=p.id AND (i.user_id IS DISTINCT FROM p.user_id OR i.brand_id IS DISTINCT FROM p.brand_id))
+    AND NOT EXISTS(SELECT 1 FROM stock_reservations r LEFT JOIN commerce_orders o ON o.id=r.order_id AND o.user_id=r.user_id AND o.brand_id=r.brand_id WHERE r.product_id=p.id AND r.status='active' AND (r.user_id IS DISTINCT FROM p.user_id OR r.brand_id IS DISTINCT FROM p.brand_id OR r.quantity IS NULL OR r.quantity<=0 OR o.id IS NULL))
+    AND NOT EXISTS(SELECT 1 FROM commerce_products m WHERE m.id=p.id AND (m.user_id IS DISTINCT FROM p.user_id OR m.brand_id IS DISTINCT FROM p.brand_id OR m.estoque IS DISTINCT FROM p.stock_quantity))
+    AND ((p.stock_quantity IS NULL AND NOT EXISTS(SELECT 1 FROM inventory i WHERE i.product_id=p.id) AND NOT EXISTS(SELECT 1 FROM stock_reservations r WHERE r.product_id=p.id AND r.status='active'))
+      OR (p.stock_quantity IS NOT NULL AND (SELECT COUNT(*) FROM inventory i WHERE i.product_id=p.id)=1
+      AND EXISTS(SELECT 1 FROM inventory i WHERE i.product_id=p.id AND i.user_id=p.user_id AND i.brand_id=p.brand_id
+        AND i.stock_current>=0 AND i.stock_reserved>=0 AND i.stock_available>=0 AND i.stock_current-i.stock_reserved=i.stock_available AND i.stock_available=p.stock_quantity AND i.stock_min=p.stock_threshold_low
+        AND i.stock_reserved=(SELECT COALESCE(SUM(r.quantity),0) FROM stock_reservations r WHERE r.product_id=p.id AND r.user_id=p.user_id AND r.brand_id=p.brand_id AND r.status='active'))))
     ORDER BY p.name,p.id LIMIT 60`,[...scope(s),q,q]);
  }
  async customers(s:OrderScope,raw:string){
@@ -72,6 +80,14 @@ export class NativeOrderOperations {
   const [rows]=await db.query<any[]>(`SELECT p.id,p.name,p.price,p.promo_price,p.unit,p.type,p.metadata_json,p.stock_quantity,p.stock_threshold_low,p.active
    FROM products p WHERE p.user_id=? AND p.brand_id=? AND p.id=? FOR UPDATE`,[...scope(s),pid]);
   const p=rows[0];if(!p||price&&p.active!==true)fail("product_unavailable",409);
+  const [stockPilot]=await db.query<any[]>("SELECT to_regclass('native_inventory_pilot_products') AS pilot");
+  if(stockPilot[0]?.pilot){
+   const [enrolled]=await db.query<any[]>("SELECT user_id,brand_id,enabled FROM native_inventory_pilot_products WHERE product_id=? FOR SHARE",[pid]);
+   if(enrolled[0]?.enabled===true){
+    const [stockGuard]=await db.query<any[]>(`SELECT COUNT(*)::int AS installed FROM pg_trigger t WHERE t.tgname='native_stock_guard' AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal AND t.tgrelid IN(to_regclass('products'),to_regclass('commerce_products'),to_regclass('inventory'),to_regclass('stock_reservations'),to_regclass('stock_movements'),to_regclass('inventory_movements'))`);
+    if(enrolled[0].user_id!==s.userId||enrolled[0].brand_id!==s.brandId||Number(stockGuard[0]?.installed)!==6)fail("stock_reconciliation_required",409);
+   }
+  }
   const md=object(p.metadata_json);
   const [mirrorRows]=await db.query<any[]>("SELECT id,nome,tipo,estoque,preco,preco_promocional,ativo FROM commerce_products WHERE id=? AND user_id=? AND brand_id=? FOR UPDATE",[pid,...scope(s)]);
   const [foreignMirror]=await db.query<any[]>("SELECT 1 AS present FROM commerce_products WHERE id=? AND (user_id IS DISTINCT FROM ? OR brand_id IS DISTINCT FROM ?)",[pid,...scope(s)]);
@@ -84,6 +100,11 @@ export class NativeOrderOperations {
   }
   const [invs]=await db.query<any[]>(`SELECT * FROM inventory WHERE user_id=? AND brand_id=? AND product_id=? FOR UPDATE`,[...scope(s),pid]);
   const tracked=p.stock_quantity!==null&&p.stock_quantity!==undefined,available=tracked?Number(p.stock_quantity):null,inv=invs[0];
+  // A projection alone is not authoritative. Cross-tenant or orphan active reservations
+  // must be reconciled before reserving or deducting physical stock.
+  const [foreignInventory]=await db.query<any[]>("SELECT id FROM inventory WHERE product_id=? AND (user_id IS DISTINCT FROM ? OR brand_id IS DISTINCT FROM ?) LIMIT 1",[pid,...scope(s)]);
+  const [activeReservations]=await db.query<any[]>(`SELECT r.user_id,r.brand_id,r.quantity,r.order_id,o.id AS verified_order FROM stock_reservations r LEFT JOIN commerce_orders o ON o.id=r.order_id AND o.user_id=r.user_id AND o.brand_id=r.brand_id WHERE r.product_id=? AND r.status='active' ORDER BY r.id FOR UPDATE OF r`,[pid]);
+  if(foreignInventory.length||activeReservations.some(r=>r.user_id!==s.userId||r.brand_id!==s.brandId||r.verified_order!==r.order_id||!Number.isSafeInteger(Number(r.quantity))||Number(r.quantity)<=0)||activeReservations.reduce((n,r)=>n+Number(r.quantity),0)!==(tracked?Number(inv?.stock_reserved):0))fail("stock_reconciliation_required",409);
   if(mirror&&(mirror.estoque==null?null:Number(mirror.estoque))!==available)fail("stock_reconciliation_required",409);
   if(tracked){
    if(invs.length!==1||!Number.isInteger(available)||available!<0||!Number.isInteger(Number(inv.stock_current))||!Number.isInteger(Number(inv.stock_reserved))||Number(inv.stock_reserved)<0||Number(inv.stock_current)-Number(inv.stock_reserved)!==available||Number(inv.stock_available)!==available||Number(inv.stock_min)!==Number(p.stock_threshold_low))fail("stock_reconciliation_required",409);

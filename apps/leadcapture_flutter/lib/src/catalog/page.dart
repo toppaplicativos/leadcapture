@@ -300,7 +300,7 @@ class _CatalogPageState extends State<CatalogPage> {
                     children: [
                       _nav('Assistente', Icons.auto_awesome, '/assistente'),
                       _nav('Produtos', Icons.inventory_2_outlined, '/produtos'),
-                      _nav('PDV', Icons.add_shopping_cart, '/tirar-pedido'),
+                      _nav('Estoque', Icons.inventory_outlined, '/estoque'),
                       _nav('Pedidos', Icons.receipt_long_outlined, '/pedidos'),
                     ],
                   ),
@@ -976,7 +976,7 @@ class _CatalogPageState extends State<CatalogPage> {
               if (p['availability_mode'] == 'preorder')
                 _kv('Disponibilidade', 'Pré-venda'),
               const Text(
-                'Quantidade registrada no catálogo; reservas e conciliação são tratadas no estoque.',
+                'Quantidade registrada no catálogo. Confira reservas e conciliação no gestor de estoque.',
                 style: TextStyle(fontSize: 11, color: muted),
               ),
             ]),
@@ -1070,7 +1070,7 @@ class _CatalogPageState extends State<CatalogPage> {
               ]),
             _section('Estoque e loja', [
               _kv('Conciliação', switch (str(d['inventory_state'])) {
-                'consistent' => 'Projeção consistente',
+                'consistent' => 'Projeção coincide',
                 'review' => 'Requer conferência',
                 'untracked' => 'Sem controle',
                 _ => 'Não verificada',
@@ -1174,6 +1174,12 @@ class _CatalogPageState extends State<CatalogPage> {
                 onPressed: legacy,
                 child: const Text('Gerenciar oferta no web'),
               ),
+            const SizedBox(height: 9),
+            OutlinedButton.icon(
+              onPressed: () => path('/estoque'),
+              icon: const Icon(Icons.inventory_outlined),
+              label: const Text('Conferir estoque'),
+            ),
             const SizedBox(height: 9),
             if (p['active'] == true)
               OutlinedButton.icon(

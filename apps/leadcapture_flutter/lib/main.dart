@@ -13,6 +13,7 @@ import 'src/clients/api.dart';
 import 'src/dashboard/api.dart';
 import 'src/orders/api.dart';
 import 'src/catalog/api.dart';
+import 'src/inventory/api.dart';
 import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
 
@@ -42,6 +43,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.dashboard,
     this.orders,
     this.catalog,
+    this.inventory,
     this.desktopMenuStore = const SecureDesktopMenuStore(),
   });
   final LeadBackend backend;
@@ -55,6 +57,7 @@ class LeadCaptureApp extends StatelessWidget {
   final DashboardBackend? dashboard;
   final OrdersBackend? orders;
   final CatalogBackend? catalog;
+  final InventoryBackend? inventory;
   final DesktopMenuStore desktopMenuStore;
   @override
   Widget build(BuildContext context) => DesktopMenuHost(
@@ -90,6 +93,7 @@ class LeadCaptureApp extends StatelessWidget {
                 '/dashboard',
                 '/pedidos',
                 '/produtos',
+                '/estoque',
                 '/tirar-pedido',
               ].contains(ModalRoute.of(c)?.settings.arguments)
               ? ModalRoute.of(c)!.settings.arguments as String
@@ -112,6 +116,16 @@ class LeadCaptureApp extends StatelessWidget {
             store: store,
             backend: workspace,
             radar: radar ?? HttpRadarBackend(),
+            verified: args is Session ? args : null,
+          );
+        },
+        '/estoque': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            inventory: inventory ?? HttpInventoryBackend(),
             verified: args is Session ? args : null,
           );
         },

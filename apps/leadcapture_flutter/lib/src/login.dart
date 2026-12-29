@@ -113,6 +113,7 @@ class _LoginPageState extends State<LoginPage> {
           '/dashboard',
           '/pedidos',
           '/produtos',
+          '/estoque',
           '/tirar-pedido',
         ].contains(widget.returnPath)
         ? widget.returnPath

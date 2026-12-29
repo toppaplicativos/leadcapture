@@ -337,6 +337,28 @@ class _StorefrontPageState extends State<StorefrontPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (!data.store.open ||
+                          data.store.announcement.isNotEmpty)
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(12),
+                          margin: const EdgeInsets.only(bottom: 12),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: .09),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Text(
+                            !data.store.open
+                                ? 'Loja fechada para novos pedidos • catálogo disponível'
+                                : data.store.announcement,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              color: accent,
+                              fontWeight: FontWeight.w600,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
                       _hero(data.store, mobile, desktop),
                       SizedBox(height: mobile || desktop ? 14 : 22),
                       if (desktop)
@@ -409,39 +431,48 @@ class _StorefrontPageState extends State<StorefrontPage> {
                             ],
                           ),
                         ),
-                      SizedBox(
-                        height: 43,
-                        child: ListView.separated(
-                          scrollDirection: Axis.horizontal,
-                          itemCount: categories.length,
-                          separatorBuilder: (_, __) => const SizedBox(width: 8),
-                          itemBuilder: (context, i) {
-                            final cat = categories[i], active = cat == category;
-                            return ChoiceChip(
-                              label: Text(cat),
-                              selected: active,
-                              showCheckmark: false,
-                              selectedColor: accent,
-                              labelStyle: TextStyle(
-                                fontSize: 13,
-                                fontWeight: FontWeight.w600,
-                                color: active ? Colors.white : _text,
-                              ),
-                              backgroundColor: Colors.white,
-                              side: BorderSide(
-                                color: active ? accent : _stroke,
-                              ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(24),
-                              ),
-                              onSelected: (_) => setState(() {
-                                category = cat;
-                                visible = 24;
-                              }),
-                            );
-                          },
+                      if (data.store.categoryCarousel)
+                        SizedBox(
+                          height: 43,
+                          child: ListView.separated(
+                            scrollDirection: Axis.horizontal,
+                            itemCount: categories.length,
+                            separatorBuilder: (_, __) =>
+                                const SizedBox(width: 8),
+                            itemBuilder: (context, i) {
+                              final cat = categories[i],
+                                  active = cat == category;
+                              return ChoiceChip(
+                                label: Text(cat),
+                                selected: active,
+                                showCheckmark: false,
+                                selectedColor: accent,
+                                labelStyle: TextStyle(
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.w600,
+                                  color: active ? Colors.white : _text,
+                                ),
+                                backgroundColor: Colors.white,
+                                side: BorderSide(
+                                  color: active ? accent : _stroke,
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    data.store.categoryShape == 'square'
+                                        ? 4
+                                        : data.store.categoryShape == 'rounded'
+                                        ? 12
+                                        : 24,
+                                  ),
+                                ),
+                                onSelected: (_) => setState(() {
+                                  category = cat;
+                                  visible = 24;
+                                }),
+                              );
+                            },
+                          ),
                         ),
-                      ),
                       SizedBox(height: mobile || desktop ? 14 : 26),
                       Row(
                         children: [
@@ -1058,7 +1089,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
   }
 
   Widget _buy(StoreProduct p) => FilledButton.icon(
-    onPressed: p.unavailable
+    onPressed: shop.data?.store.open == false || p.unavailable
         ? null
         : p.canCart
         ? () async {
@@ -1070,7 +1101,9 @@ class _StorefrontPageState extends State<StorefrontPage> {
       p.canCart ? Icons.shopping_bag_outlined : Icons.arrow_outward_rounded,
     ),
     label: Text(
-      p.unavailable
+      shop.data?.store.open == false
+          ? 'Loja fechada'
+          : p.unavailable
           ? 'Indisponível'
           : p.canCart
           ? 'Adicionar à sacola'

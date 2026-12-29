@@ -14,6 +14,11 @@ String? publicPhoto(dynamic v) {
   if (u == null || u.userInfo.isNotEmpty || u.hasQuery || u.hasFragment) {
     return null;
   }
+  if (RegExp(
+    r'^/api/storefront-native/public/brand-assets/[a-f0-9-]{36}$',
+  ).hasMatch(v)) {
+    return Uri.parse(apiOrigin).resolve(v).toString();
+  }
   if (v.startsWith('/uploads/') &&
       !v.contains('..') &&
       !v.toLowerCase().contains('%2f') &&
@@ -99,9 +104,20 @@ class PublicStore {
       name = _str(j['name']),
       description = _str(j['description']),
       primary = _str(j['primary']),
+      open = j['open'] != false,
+      announcement = _str(j['announcement']),
+      categoryCarousel = j['category_carousel'] != false,
+      categoryShape = _str(j['category_shape']),
       logo = publicPhoto(j['logo']),
       cover = publicPhoto(j['cover']);
-  final String id, slug, name, description, primary;
+  final String id,
+      slug,
+      name,
+      description,
+      primary,
+      announcement,
+      categoryShape;
+  final bool open, categoryCarousel;
   final String? logo, cover;
 }
 
@@ -235,6 +251,8 @@ class HttpStorefrontBackend implements StorefrontBackend, CheckoutBackend {
           'delivery_unavailable' =>
             'Entrega indisponível para esse CEP. Escolha retirada ou a loja original.',
           'quote_expired' => 'A revisão expirou. Confira o pedido de novo.',
+          'store_closed' => 'A loja está fechada para novos pedidos.',
+          'email_required' => 'Informe o e-mail solicitado pela loja.',
           'payment_unavailable' => 'Forma de pagamento indisponível.',
           'checkout_busy' =>
             'A loja está com pedidos pendentes. Tente mais tarde.',

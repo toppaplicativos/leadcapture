@@ -66,12 +66,13 @@ export class NativeCheckout extends NativeOrderOperations{
   const [matches]=await db.query<any[]>(storeSql,[slug,slug]);
   if(matches.length!==1||matches[0].id!==storeId)reject("store_not_found",404);
   const s=matches[0];
-  const [lock]=await db.query<any[]>(`SELECT s.id FROM storefront_stores s JOIN brand_units b ON b.id=s.brand_id
+  const [lock]=await db.query<any[]>(`SELECT s.id,s.brand_json,to_jsonb(s)->'settings_json' AS settings_json FROM storefront_stores s JOIN brand_units b ON b.id=s.brand_id
    WHERE s.id=? AND s.owner_user_id=? AND s.brand_id=? AND s.status='active' AND b.user_id=s.owner_user_id AND b.status='active' FOR SHARE OF s,b`,[s.id,s.owner_user_id,s.brand_id]);
   if(lock.length!==1)reject("store_not_found",404);
-  return {id:s.id,userId:s.owner_user_id,brandId:s.brand_id};
+  return {id:s.id,userId:s.owner_user_id,brandId:s.brand_id,storeOpen:json(lock[0].brand_json)?.status!=="fechado",collectEmail:json(lock[0].settings_json)?.checkout?.collect_email===true};
  }
- private async policy(db:Db,s:{id:string;userId:string;brandId:string}){
+ private async policy(db:Db,s:{id:string;userId:string;brandId:string;storeOpen:boolean;collectEmail:boolean}){
+  if(!s.storeOpen)reject("store_closed",409);
   if(process.env.NATIVE_PUBLIC_CHECKOUT_ENABLED!=="true")reject("checkout_disabled",403);
   checkoutKey();
   await this.pilot(db,s);
@@ -82,21 +83,42 @@ export class NativeCheckout extends NativeOrderOperations{
    const [club]=await db.query<any[]>("SELECT enabled FROM subscriber_club_config WHERE brand_id=? FOR SHARE",[s.brandId]);
    if(club.some(x=>x.enabled===true))reject("checkout_disabled",403);
   }
-  const row=rows[0],payments=json(row.payment_methods),prefixes=json(row.delivery_prefixes),pickup=typeof row.pickup_address==="string"?row.pickup_address.trim():"";
+  const row=rows[0];let payments=json(row.payment_methods);const prefixes=json(row.delivery_prefixes),pickup=typeof row.pickup_address==="string"?row.pickup_address.trim():"";
   const delivery=Array.isArray(prefixes)&&prefixes.length>0&&prefixes.length<=100&&prefixes.every((p:any)=>typeof p==="string"&&/^\d{5}$/.test(p))&&row.delivery_cents!=null&&asInt(Number(row.delivery_cents));
   if(!pickup&&!delivery||!Array.isArray(payments)||!payments.length||payments.some((x:any)=>!["pix","cartao"].includes(x)))reject("checkout_disabled",403);
-  return {pickup:pickup.slice(0,400),prefixes:delivery?prefixes:[],delivery:delivery?Number(row.delivery_cents):null,limit:Number(row.pending_limit),payments:payments as string[]};
+  // Intersect the registered manual pilot methods with exact brand preferences.
+  // An account-level legacy row must never enable a different brand's methods.
+  const [tables]=await db.query<any[]>("SELECT to_regclass('payment_settings') AS settings,to_regclass('payment_methods_config') AS methods");
+  const account=s.userId+"::"+s.brandId;
+  const bool=(v:any)=>v===true||v===1||v==="1"||v==="true";
+  if(tables[0]?.settings){
+   const [pref]=await db.query<any[]>("SELECT default_currency,allow_pix,allow_card FROM payment_settings WHERE account_id=? FOR SHARE",[account]);
+   if(pref.length>1)reject("checkout_disabled",403);
+   if(pref.length){
+    if(pref[0].default_currency!=="BRL")reject("checkout_disabled",403);
+    payments=payments.filter((m:string)=>bool(pref[0][m==="pix"?"allow_pix":"allow_card"]));
+   }
+  }
+  if(tables[0]?.methods){
+   const [configured]=await db.query<any[]>("SELECT method_type,enabled,fee_fixed,fee_percentage,interest_percentage FROM payment_methods_config WHERE account_id=? FOR SHARE",[account]);
+   for(const m of payments){const rows=configured.filter(x=>x.method_type===(m==="pix"?"pix":"card"));if(rows.length>1)reject("checkout_disabled",403);}
+   // Specialized surcharge/interest configurations stay with the original checkout.
+   payments=payments.filter((m:string)=>{const r=configured.find(x=>x.method_type===(m==="pix"?"pix":"card"));return !r||bool(r.enabled)&&Number(r.fee_fixed)===0&&Number(r.fee_percentage)===0&&Number(r.interest_percentage)===0;});
+  }
+  if(!payments.length)reject("payment_unavailable",409);
+  return {pickup:pickup.slice(0,400),prefixes:delivery?prefixes:[],delivery:delivery?Number(row.delivery_cents):null,limit:Number(row.pending_limit),payments:payments as string[],collectEmail:s.collectEmail};
  }
  async options(slug:string,storeId:string){
   return this.transaction(async db=>{
    const s=await this.store(db,slug,storeId),p=await this.policy(db,s);
-   return {store_id:s.id,pickup_address:p.pickup||null,delivery:p.delivery!==null,payments:p.payments,payment_timing:"manual",coupon:"simple"};
+   return {store_id:s.id,pickup_address:p.pickup||null,delivery:p.delivery!==null,payments:p.payments,payment_timing:"manual",coupon:"simple",collect_email:p.collectEmail};
   });
  }
  private async quoteLocked(db:Db,s:{id:string;userId:string;brandId:string},p:Awaited<ReturnType<NativeCheckout["policy"]>>,input:Input){
   const shipping=input.fulfillment.method==="pickup"?(p.pickup?0:null):p.delivery!==null&&p.prefixes.includes(input.fulfillment.address.cep.slice(0,5))?p.delivery:null;
   if(shipping===null)throw new OrderOperationError("delivery_unavailable",409);
   if(!p.payments.includes(input.payment))reject("payment_unavailable",409);
+  if(p.collectEmail&&!input.customer.email)reject("email_required",400);
   // Lock public listing identities; lock products and all stock projections in the
   // same sorted order used by the existing administrative order transaction.
   const [locked]=await db.query<any[]>(`SELECT id FROM storefront_products WHERE store_id=? AND is_active=TRUE AND id IN (${input.items.map(()=>"?").join(",")}) ORDER BY id FOR SHARE`,[s.id,...input.items.map(i=>i.listing_id)]);

@@ -92,6 +92,7 @@ class ShopController extends ChangeNotifier {
 
   bool get cartValid =>
       data != null &&
+      data!.store.open &&
       _cart.isNotEmpty &&
       _cart.entries.every(
         (e) =>
@@ -102,6 +103,7 @@ class ShopController extends ChangeNotifier {
   Future<void> change(StoreProduct p, int n) async {
     if (data == null ||
         loading ||
+        n > 0 && data!.store.open == false ||
         n > 0 && n > p.purchaseLimit ||
         n > 0 &&
             (find(p.id)?.canCart != true ||

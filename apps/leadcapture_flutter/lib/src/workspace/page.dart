@@ -19,6 +19,8 @@ import '../catalog/api.dart';
 import '../catalog/page.dart';
 import '../inventory/api.dart';
 import '../inventory/page.dart';
+import '../store_settings/api.dart';
+import '../store_settings/page.dart';
 import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
@@ -43,6 +45,8 @@ class WorkspaceEntry extends StatefulWidget {
     this.orders,
     this.catalog,
     this.inventory,
+    this.storeSettings,
+    this.storeSettingsTab = 0,
     this.openPos = false,
     this.analysisLaunch,
     this.inboxLaunch,
@@ -60,6 +64,8 @@ class WorkspaceEntry extends StatefulWidget {
   final OrdersBackend? orders;
   final CatalogBackend? catalog;
   final InventoryBackend? inventory;
+  final StoreSettingsBackend? storeSettings;
+  final int storeSettingsTab;
   final bool openPos;
   final DashboardAnalysisLaunch? analysisLaunch;
   final InboxLaunch? inboxLaunch;
@@ -120,7 +126,15 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   void _login() => Navigator.of(context).pushNamedAndRemoveUntil(
     '/login',
     (r) => false,
-    arguments: widget.inventory != null
+    arguments: widget.storeSettings != null
+        ? (widget.storeSettingsTab == 2
+              ? '/pagamentos'
+              : widget.storeSettingsTab == 3
+              ? '/frete'
+              : widget.storeSettingsTab == 4
+              ? '/cupons'
+              : '/loja')
+        : widget.inventory != null
         ? '/estoque'
         : widget.catalog != null
         ? '/produtos'
@@ -158,6 +172,15 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.storeSettings != null) {
+        return StoreSettingsPage(
+          session: _session!,
+          workspace: widget.backend,
+          backend: widget.storeSettings!,
+          onLogout: _logout,
+          initialTab: widget.storeSettingsTab,
+        );
+      }
       if (widget.inventory != null) {
         return InventoryPage(
           session: _session!,
@@ -409,6 +432,10 @@ class _WorkspacePageState extends State<WorkspacePage> {
           '/produtos',
           '/estoque',
           '/tirar-pedido',
+          '/loja',
+          '/pagamentos',
+          '/frete',
+          '/cupons',
         ].contains(safe) &&
         state.access?.brandActive == true &&
         state.access?.maintenance == false &&

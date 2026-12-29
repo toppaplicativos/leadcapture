@@ -15,6 +15,7 @@ import 'src/orders/api.dart';
 import 'src/catalog/api.dart';
 import 'src/inventory/api.dart';
 import 'src/storefront/api.dart';
+import 'src/store_settings/api.dart';
 import 'src/storefront/page.dart';
 import 'src/storefront/controller.dart';
 import 'src/workspace/page.dart';
@@ -48,6 +49,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.catalog,
     this.inventory,
     this.storefront,
+    this.storeSettings,
     this.shoppingStore = const SecureShoppingStore(),
     this.desktopMenuStore = const SecureDesktopMenuStore(),
   });
@@ -64,6 +66,7 @@ class LeadCaptureApp extends StatelessWidget {
   final CatalogBackend? catalog;
   final InventoryBackend? inventory;
   final StorefrontBackend? storefront;
+  final StoreSettingsBackend? storeSettings;
   final ShoppingStore shoppingStore;
   final DesktopMenuStore desktopMenuStore;
   Uri? _validStoreUri(String? name) {
@@ -153,6 +156,10 @@ class LeadCaptureApp extends StatelessWidget {
                 '/produtos',
                 '/estoque',
                 '/tirar-pedido',
+                '/loja',
+                '/pagamentos',
+                '/frete',
+                '/cupons',
               ].contains(ModalRoute.of(c)?.settings.arguments)
               ? ModalRoute.of(c)!.settings.arguments as String
               : '/assistente',
@@ -177,6 +184,23 @@ class LeadCaptureApp extends StatelessWidget {
             verified: args is Session ? args : null,
           );
         },
+        for (final entry in {
+          '/loja': 0,
+          '/pagamentos': 2,
+          '/frete': 3,
+          '/cupons': 4,
+        }.entries)
+          entry.key: (c) {
+            final args = ModalRoute.of(c)?.settings.arguments;
+            return WorkspaceEntry(
+              auth: backend,
+              store: store,
+              backend: workspace,
+              storeSettings: storeSettings ?? HttpStoreSettingsBackend(),
+              storeSettingsTab: entry.value,
+              verified: args is Session ? args : null,
+            );
+          },
         '/estoque': (c) {
           final args = ModalRoute.of(c)?.settings.arguments;
           return WorkspaceEntry(

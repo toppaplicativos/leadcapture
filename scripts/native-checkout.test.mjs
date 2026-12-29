@@ -128,5 +128,19 @@ if(process.env.RADAR_PGLITE_MODULE){
     assert.equal((await post('aurora','submit',{operation:'a'.repeat(64),quote_revision:'b'.repeat(64),checkout:raw(),confirm:true})).status,400);
    }finally{await new Promise(r=>server.close(r));}
  });
- test.after(()=>{delete process.env.NATIVE_PUBLIC_CHECKOUT_ENABLED;delete process.env.NATIVE_PUBLIC_CHECKOUT_KEY;return pg.close();});
+ test('merchant preferences enforced by the native checkout, no cross-brand or owner fallback', async()=>{
+   await pg.exec(`ALTER TABLE storefront_stores ADD COLUMN settings_json jsonb;
+    UPDATE storefront_stores SET settings_json='{"checkout":{"collect_email":true}}',brand_json='{"status":"aberto"}' WHERE id='sa';
+    CREATE TABLE payment_settings(account_id text,default_currency text,allow_pix boolean,allow_card boolean);
+    INSERT INTO payment_settings VALUES ('owner::a','BRL',false,true),('owner::b','BRL',true,false),('owner','BRL',true,true);
+    CREATE TABLE payment_methods_config(account_id text,method_type text,enabled boolean,fee_fixed numeric,fee_percentage numeric,interest_percentage numeric);
+    INSERT INTO payment_methods_config VALUES ('owner::a','card',true,0,0,0);`);
+   const o=await svc.options('aurora','sa');assert.deepEqual(Array.from(o.payments),['cartao']);assert.equal(o.collect_email,true);
+   await assert.rejects(quote({...raw(),coupon:'',payment:'pix'}),e=>e.code==='payment_unavailable');
+   await assert.rejects(quote({...raw(),coupon:'',payment:'cartao',customer:{...raw().customer,email:''}}),e=>e.code==='email_required');
+   const q=await quote({...raw(),coupon:'',payment:'cartao'});assert.equal(q.payment_timing,'manual');
+   await pg.exec("UPDATE payment_methods_config SET fee_fixed=3 WHERE account_id='owner::a'");await assert.rejects(svc.options('aurora','sa'),e=>e.code==='payment_unavailable');
+   await pg.exec(`UPDATE payment_methods_config SET fee_fixed=0 WHERE account_id='owner::a'; UPDATE storefront_stores SET brand_json='{"status":"fechado"}' WHERE id='sa'`);await assert.rejects(svc.options('aurora','sa'),e=>e.code==='store_closed');
+ });
+test.after(()=>{delete process.env.NATIVE_PUBLIC_CHECKOUT_ENABLED;delete process.env.NATIVE_PUBLIC_CHECKOUT_KEY;return pg.close();});
 }

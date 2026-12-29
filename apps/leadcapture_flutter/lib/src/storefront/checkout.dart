@@ -574,8 +574,10 @@ class _CheckoutPageState extends State<CheckoutPage> {
             ),
             field(
               'email',
-              'E-mail (opcional)',
-              required: false,
+              options?['collect_email'] == true
+                  ? 'E-mail'
+                  : 'E-mail (opcional)',
+              required: options?['collect_email'] == true,
               keyboard: TextInputType.emailAddress,
               max: 180,
             ),

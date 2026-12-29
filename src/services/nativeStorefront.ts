@@ -11,12 +11,13 @@ const color=(v:any)=>/^#[0-9a-f]{6}$/i.test(String(v))?String(v):null;
 // The public projection is explicitly limited to remote public image URLs and legacy public uploads.
 export function publicImage(v:any):string|null{
  if(typeof v!=="string"||v.length>2048||/[\\\s]/.test(v))return null;
+ if(/^\/api\/storefront-native\/public\/brand-assets\/[a-f0-9-]{36}$/.test(v))return v;
  if(/^\/uploads\/[a-zA-Z0-9_./%-]+\.(?:png|jpe?g|webp|gif|avif)$/i.test(v)&&!v.includes("..")&&!/%(?:2e|2f|5c)/i.test(v)&&!/(?:private|draft|token|signed|auth)/i.test(v))return v;
  try{const u=new URL(v);if(u.protocol==="https:"&&!u.username&&!u.password&&!u.hash&&!u.search&&!/localhost|\.local$|^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(?:1[6-9]|2\d|3[01])\.|^\[|^0\./i.test(u.hostname)&&!/(?:private|draft|token|signed|auth)/i.test(u.pathname))return u.href;}catch{}
  return null;
 }
 export const storeSql=`SELECT s.id,s.slug,s.name,s.brand_json,s.theme_json,b.name AS brand_name,b.logo_url,b.cover_image,b.slogan,b.primary_color,
- s.owner_user_id,s.brand_id
+ s.owner_user_id,s.brand_id,to_jsonb(s)->'settings_json' AS settings_json
  FROM storefront_stores s JOIN brand_units b ON b.id=s.brand_id AND b.user_id=s.owner_user_id AND b.status='active'
  WHERE s.status='active' AND (s.slug=? OR EXISTS(SELECT 1 FROM storefront_slug_aliases a WHERE a.store_id=s.id AND a.slug=?))
  LIMIT 2`;
@@ -92,6 +93,7 @@ export class NativeStorefront {
     return {id:String(c.id),slug:c.slug,name:str(c.name,180),description:str(c.description,400),image:publicImage(c.image_url),product_ids:selected};
    }).filter(c=>c.product_ids.length>0);
   }catch{collections_state="unavailable";}
-  return {store:{id:String(s.id),slug:s.slug,name:str(s.name||s.brand_name,180),description:str(b.description||b.slogan||s.slogan,500),logo:publicImage(b.logo_url||s.logo_url||t.logo_url),cover:publicImage(b.cover_image||s.cover_image||t.cover_image),primary:color(b.primary_color||s.primary_color||t.primary_color)},products,collections,collections_state,truncated:rows.length>500};
+  const settings=object(s.settings_json),marketing=object(settings.marketing),announcement=object(marketing.announcement_bar),categories=object(object(settings.design).categories_carousel);
+  return {store:{id:String(s.id),slug:s.slug,name:str(s.name||s.brand_name,180),description:str(b.description||b.slogan||s.slogan,500),logo:publicImage(b.logo_url||s.logo_url||t.logo_url),cover:publicImage(b.cover_image||s.cover_image||t.cover_image),primary:color(b.primary_color||s.primary_color||t.primary_color),open:b.status!=="fechado",announcement:announcement.enabled===true?str(announcement.text,160):"",category_carousel:categories.enabled!==false,category_shape:["circle","round","rounded","square"].includes(categories.shape)?categories.shape:"rounded"},products,collections,collections_state,truncated:rows.length>500};
  }
 }

@@ -43,3 +43,11 @@ app.*.map.json
 /android/app/debug
 /android/app/profile
 /android/app/release
+
+# Store signing and workstation-only release configuration.
+/ios/Flutter/LeadCaptureRelease.local.xcconfig
+/android/key.properties
+*.jks
+*.keystore
+*.p12
+*.mobileprovision

@@ -49,3 +49,7 @@ frontend/tsconfig.tsbuildinfo
 
 # Deploy tarball artifacts (one-off snapshots, never source-of-truth)
 *.tar.gz
+
+# Python static build audit
+__pycache__/
+*.pyc

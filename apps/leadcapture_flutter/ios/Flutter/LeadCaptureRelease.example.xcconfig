@@ -1,0 +1,5 @@
+// Copy to LeadCaptureRelease.local.xcconfig on the authorized Mac.
+// Use identifiers verified in App Store Connect; no certificate or password here.
+LC_STORE_RELEASE = NO
+LC_IOS_BUNDLE_ID =
+LC_IOS_TEAM_ID =

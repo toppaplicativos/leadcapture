@@ -14,3 +14,13 @@
 .lc-entry-icon {border-radius:15px;margin:auto;display:block}
 .lc-entry-panel a {color:#315443;text-decoration:underline;font-weight:650}
 .lc-entry-panel .lc-entry-loading {font-size:13px;margin:26px 0 0}
+/* Local first-frame skeleton; store-specific SSR replaces the main shell. */
+.lc-entry-skeleton {
+ width:min(180px,65%); height:5px; border-radius:99px; margin:16px auto 0;
+ background:linear-gradient(90deg,#e1e8de 0%,#659576 50%,#e1e8de 100%);
+ background-size:220% 100%; animation:lc-entry-progress 1.5s ease-in-out infinite;
+}
+@keyframes lc-entry-progress { 0%{background-position:100% 0} 100%{background-position:-100% 0} }
+@media (prefers-reduced-motion: reduce) {
+ .lc-entry-skeleton { animation:none; background:#659576; }
+}

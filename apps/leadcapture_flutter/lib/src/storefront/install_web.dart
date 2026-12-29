@@ -32,3 +32,23 @@ bool get webOnline {
     return true;
   }
 }
+
+@JS('leadCaptureAppInstallState')
+external JSString _appState();
+@JS('leadCaptureAppInstallPrompt')
+external JSPromise<JSString> _appPrompt();
+String appInstallState() {
+  try {
+    return _appState().toDart;
+  } catch (_) {
+    return 'hidden';
+  }
+}
+
+Future<String> promptAppInstall() async {
+  try {
+    return (await _appPrompt().toDart).toDart;
+  } catch (_) {
+    return 'unavailable';
+  }
+}

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'backend.dart';
 import 'design.dart';
+import 'pwa_install.dart';
 
 Future<void> openExisting(
   BuildContext context,
@@ -241,6 +242,12 @@ class _LandingPageState extends State<LandingPage> {
                                       secondary: true,
                                     ),
                                   ],
+                                ),
+                                Align(
+                                  alignment: mobile
+                                      ? Alignment.center
+                                      : Alignment.centerLeft,
+                                  child: const MainPwaInstall(dark: true),
                                 ),
                                 if (!mobile) const SizedBox(height: 24),
                                 if (!mobile)

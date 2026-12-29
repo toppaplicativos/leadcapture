@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'pwa_install.dart';
 import 'backend.dart';
 import 'design.dart';
 import 'landing.dart';
@@ -354,6 +355,7 @@ class _LoginPageState extends State<LoginPage> {
           child: const Text('Conhecer os planos'),
         ),
       ),
+      const Center(child: MainPwaInstall()),
     ],
   );
 

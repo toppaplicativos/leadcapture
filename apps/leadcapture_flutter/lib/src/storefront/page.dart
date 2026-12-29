@@ -3,6 +3,7 @@ import '../landing.dart' show openExisting;
 import 'api.dart';
 import 'controller.dart';
 import 'checkout.dart';
+import 'tracking.dart';
 
 const _paper = Color(0xfffaf9f6),
     _text = Color(0xff202720),
@@ -212,8 +213,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
                   TextButton(onPressed: goHome, child: const Text('Vitrine')),
                   const SizedBox(width: 20),
                   TextButton(
-                    onPressed: () =>
-                        openExisting(context, legacy('/historico')),
+                    onPressed: _tracking,
                     child: const Text('Meus pedidos'),
                   ),
                   const SizedBox(width: 20),
@@ -1145,11 +1145,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
         children: [
           _nav(Icons.storefront_outlined, 'Vitrine', goHome),
           _nav(Icons.shopping_bag_outlined, 'Sacola (${shop.count})', _cart),
-          _nav(
-            Icons.receipt_long_outlined,
-            'Pedidos',
-            () => openExisting(context, legacy('/historico')),
-          ),
+          _nav(Icons.receipt_long_outlined, 'Pedidos', _tracking),
         ],
       ),
     ),
@@ -1171,6 +1167,25 @@ class _StorefrontPageState extends State<StorefrontPage> {
       ),
     ),
   );
+
+  void _tracking() {
+    final backend = widget.backend;
+    final store = shop.data?.store;
+    if (backend is CheckoutBackend && store != null) {
+      Navigator.push(
+        context,
+        MaterialPageRoute(
+          builder: (_) => PublicTrackingPage(
+            store: store,
+            backend: backend as CheckoutBackend,
+            accent: accent,
+          ),
+        ),
+      );
+    } else {
+      openExisting(context, legacy('/historico'));
+    }
+  }
 
   Future<void> _cart() async {
     if (shop.data == null) return;

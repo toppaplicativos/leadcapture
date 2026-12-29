@@ -225,6 +225,7 @@ class HttpStorefrontBackend implements StorefrontBackend, CheckoutBackend {
           'recover',
           'gateway-start',
           'gateway-status',
+          'track',
         ].contains(action)) {
       throw const ApiFailure('Loja inválida.');
     }
@@ -250,6 +251,8 @@ class HttpStorefrontBackend implements StorefrontBackend, CheckoutBackend {
       final j = _map(jsonDecode(utf8.decode(res.bodyBytes)));
       if (res.statusCode != 200 || j['success'] != true) {
         final message = switch (j['error']) {
+          'tracking_not_found' => 'Código inválido, expirado ou de outra loja.',
+          'tracking_unavailable' => 'Acompanhamento indisponível no momento.',
           'checkout_disabled' =>
             'Checkout nativo ainda não disponível nesta loja.',
           'cart_changed' || 'quote_changed' =>

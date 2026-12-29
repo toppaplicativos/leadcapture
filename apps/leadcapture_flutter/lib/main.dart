@@ -17,11 +17,15 @@ import 'src/inventory/api.dart';
 import 'src/storefront/api.dart';
 import 'src/store_settings/api.dart';
 import 'src/storefront/page.dart';
+import 'src/storefront/tracking.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'src/storefront/controller.dart';
 import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
 
 void main() {
+  // Capture the bearer fragment before Flutter's path strategy normalizes URL.
+  final initialUri = kIsWeb ? Uri.base : null;
   usePathUrlStrategy();
   runApp(
     LeadCaptureApp(
@@ -29,6 +33,7 @@ void main() {
       store: const SecureSessionStore(),
       workspace: HttpWorkspaceBackend(),
       crm: HttpCrmBackend(),
+      initialTrackingUri: initialUri,
     ),
   );
 }
@@ -52,6 +57,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.storeSettings,
     this.shoppingStore = const SecureShoppingStore(),
     this.desktopMenuStore = const SecureDesktopMenuStore(),
+    this.initialTrackingUri,
   });
   final LeadBackend backend;
   final SessionStore store;
@@ -69,13 +75,15 @@ class LeadCaptureApp extends StatelessWidget {
   final StoreSettingsBackend? storeSettings;
   final ShoppingStore shoppingStore;
   final DesktopMenuStore desktopMenuStore;
+  final Uri? initialTrackingUri;
   Uri? _validStoreUri(String? name) {
     final uri = Uri.tryParse(name ?? '');
     if (uri == null) return null;
     final parts = uri.pathSegments;
-    if (parts.length != 2 && parts.length != 4 ||
+    if (parts.length != 2 && parts.length != 3 && parts.length != 4 ||
         parts.firstOrNull != 'vitrine' ||
         !validStoreSlug(parts[1]) ||
+        parts.length == 3 && parts[2] != 'pedido' ||
         parts.length == 4 &&
             (parts[2] != 'produto' || !validStoreSlug(parts[3]))) {
       return null;
@@ -83,11 +91,26 @@ class LeadCaptureApp extends StatelessWidget {
     return uri;
   }
 
-  Route<dynamic>? _storeRoute(RouteSettings settings) {
+  Route<dynamic>? _storeRoute(RouteSettings settings, {bool initial = false}) {
     final uri = _validStoreUri(settings.name);
     if (uri == null) return null;
     final parts = uri.pathSegments;
     final args = settings.arguments;
+    if (parts.length == 3 && parts[2] == 'pedido') {
+      final captured = initial && initialTrackingUri?.path == uri.path
+          ? initialTrackingUri!.fragment
+          : '';
+      final supplied = uri.fragment.isNotEmpty ? uri.fragment : captured;
+      return MaterialPageRoute(
+        // Never pass a bearer code through a route name/query.
+        settings: RouteSettings(name: uri.path),
+        builder: (_) => PublicTrackingEntry(
+          slug: parts[1],
+          backend: storefront ?? HttpStorefrontBackend(),
+          initialCode: validTrackingCode(supplied) ? supplied : null,
+        ),
+      );
+    }
     final referral = {
       for (final key in ['ref', 'cupom'])
         if (RegExp(
@@ -147,7 +170,7 @@ class LeadCaptureApp extends StatelessWidget {
                   WidgetsBinding.instance.platformDispatcher.defaultRouteName,
                 ) !=
                 null
-          ? (name) => [_storeRoute(RouteSettings(name: name))!]
+          ? (name) => [_storeRoute(RouteSettings(name: name), initial: true)!]
           : null,
       routes: {
         '/': (c) => LandingPage(

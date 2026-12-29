@@ -23,6 +23,7 @@ for(const [action,fn] of Object.entries({
  recover: (slug:string,body:any)=>checkout.recover(slug,body),
  "gateway-start": (slug:string,body:any)=>checkout.gatewayStart(slug,body),
  "gateway-status": (slug:string,body:any)=>checkout.gatewayStatus(slug,body),
+ track: (slug:string,body:any)=>checkout.track(slug,body),
 })){
  router.post("/stores/:slug/checkout/"+action,rateLimit({name:"native_checkout_"+action,max:action==="submit"||action==="gateway-start"?8:30,windowMs:60000}),async(req,res)=>{
   res.set("Cache-Control","no-store");

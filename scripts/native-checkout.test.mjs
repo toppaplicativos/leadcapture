@@ -50,7 +50,7 @@ if(process.env.RADAR_PGLITE_MODULE){
  INSERT INTO coupons VALUES ('c1','a','QA10','percentage',10,10,null,'all',null,null,2,null,0,true,now()),('cb','b','QA10','fixed',99,null,null,'all',null,null,null,null,0,true,now());
  `);
  await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated");
- for(const f of ['native-order-operations','native-inventory-operations','native-public-checkout','native-checkout-holds','native-checkout-stripe-test'])await pg.exec(readFileSync(new URL('../docs/migrations/'+f+'.sql',import.meta.url),'utf8'));
+ for(const f of ['native-order-operations','native-inventory-operations','native-public-checkout','native-checkout-holds','native-checkout-stripe-test','native-checkout-tracking'])await pg.exec(readFileSync(new URL('../docs/migrations/'+f+'.sql',import.meta.url),'utf8'));
  const raw=()=>({store_id:'sa',customer:{name:'Cliente QA',phone:'85900000000',email:'qa@example.invalid'},items:[{listing_id:'l1',quantity:2,price_cents:8000}],fulfillment:{method:'delivery',cep:'60123-456',street:'Rua QA',number:'10',district:'QA',city:'Fortaleza',state:'CE',complement:''},coupon:'QA10',payment:'pix',consent:true});
  const quote=async(input=raw())=>svc.publicQuote('aurora',input);
  const submit=async(q,input=raw())=>svc.submit('aurora',{operation:q.operation,quote_revision:q.quote_revision,checkout:input,confirm:true});
@@ -345,5 +345,45 @@ if(process.env.RADAR_PGLITE_MODULE){
    await pg.exec("UPDATE payment_methods_config SET fee_fixed=3 WHERE account_id='owner::a'");await assert.rejects(svc.options('aurora','sa'),e=>e.code==='payment_unavailable');
    await pg.exec(`UPDATE payment_methods_config SET fee_fixed=0 WHERE account_id='owner::a'; UPDATE storefront_stores SET brand_json='{"status":"fechado"}' WHERE id='sa'`);await assert.rejects(svc.options('aurora','sa'),e=>e.code==='store_closed');
  });
-test.after(()=>{delete process.env.NATIVE_PUBLIC_CHECKOUT_ENABLED;delete process.env.NATIVE_PUBLIC_CHECKOUT_KEY;return pg.close();});
+ test('public tracking uses opaque scoped expiring code, safe timeline and no PII/token leakage',async()=>{
+  process.env.NATIVE_CHECKOUT_TRACKING_ENABLED='true';
+  process.env.NATIVE_CHECKOUT_TRACKING_KEY=crypto.randomBytes(32).toString('hex');
+  await pg.exec(`UPDATE storefront_stores SET brand_json='{"status":"aberto"}' WHERE id='sa';
+    INSERT INTO native_checkout_tracking_pilot_stores VALUES ('sa','owner','a',true,90)`);
+  const old=await svc.recover('aurora',{store_id:'sa',operation:q1.operation,retire:false});
+  assert.equal(old.tracking_code,undefined); // no invasive retroactive token issuance
+  const input={...raw(),coupon:'',payment:'cartao',items:[{listing_id:'l1',quantity:1,price_cents:8000}]};
+  const q=await quote(input),o=await submit(q,input),code=o.tracking_code;
+  assert.match(code,/^[a-f0-9]{64}$/);assert.ok(Date.parse(o.tracking_expires_at)>Date.now());
+  const stored=(await pg.query("SELECT r.result,t.token_hash FROM native_checkout_receipts r JOIN native_checkout_tracking t ON t.order_id=r.order_id WHERE r.order_id=$1",[o.order_id])).rows[0];
+  assert.notEqual(stored.token_hash,code);assert.ok(!JSON.stringify(stored.result).includes(code));
+  const recovered=await svc.recover('aurora',{store_id:'sa',operation:q.operation,retire:false});assert.equal(recovered.tracking_code,code);
+  await assert.rejects(svc.track('aurora',{store_id:'sa',code:'0'.repeat(64)}),e=>e.code==='tracking_not_found');
+  await assert.rejects(svc.track('outra',{store_id:'sb',code}),e=>e.code==='tracking_not_found');
+  let tracked=await svc.track('aurora',{store_id:'sa',code});
+  assert.equal(tracked.stage,'awaiting_payment');assert.equal(tracked.fulfillment,'delivery');assert.equal(tracked.item_count,1);
+  const safe=JSON.stringify(tracked);
+  for(const privateValue of [code,'qa@example.invalid','85900000000','Cliente QA','Rua QA','checkout_token','payment_link','token_hash','payload_json'])assert.ok(!safe.includes(privateValue),privateValue);
+  assert.deepEqual(Array.from(tracked.milestones,x=>x.stage),['awaiting_payment']);
+  await admin.transition(scope,o.order_id,{operation_id:'1'.repeat(32),revision:1,action:'record_payment',confirm:true,payment_reference:'QA tracking paid',amount_cents:o.total_cents});
+  for(const [action,rev,op] of [['prepare',2,'2'],['ready',3,'3'],['dispatch',4,'4'],['deliver',5,'5']]) {
+   await admin.transition(scope,o.order_id,{operation_id:op.repeat(32),revision:rev,action,confirm:true});
+  }
+  tracked=await svc.track('aurora',{store_id:'sa',code});assert.equal(tracked.stage,'delivered');
+  assert.deepEqual(Array.from(tracked.milestones,x=>x.stage),['awaiting_payment','paid_manual','preparing','ready','in_transit','delivered']);
+  // Store can be temporarily closed without revoking issued tracking codes.
+  await pg.exec(`UPDATE storefront_stores SET brand_json='{"status":"fechado"}' WHERE id='sa'`);
+  assert.equal((await svc.track('aurora',{store_id:'sa',code})).stage,'delivered');
+  const express=require('express');
+  const router=load('../src/routes/nativeStorefront.ts',{'../services/nativeStorefront':storefront,'../services/nativeOrderOperations':order,'../services/nativeCheckout':{NativeCheckout},'../middleware/rateLimit':{rateLimit:()=> (_req,_res,next)=>next()}});
+  const app=express();app.use(express.json());app.use('/api/storefront-native/public',router.default);
+  const server=app.listen(0,'127.0.0.1');await new Promise(resolve=>server.once('listening',resolve));
+  try{const r=await fetch('http://127.0.0.1:'+server.address().port+'/api/storefront-native/public/stores/aurora/checkout/track',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({store_id:'sa',code})});assert.equal(r.status,200);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal((await r.json()).stage,'delivered');}
+  finally{await new Promise(resolve=>server.close(resolve));}
+  await pg.query("UPDATE native_checkout_tracking SET revoked_at=now() WHERE order_id=$1",[o.order_id]);
+  await assert.rejects(svc.track('aurora',{store_id:'sa',code}),e=>e.code==='tracking_not_found');
+  await pg.query("UPDATE native_checkout_tracking SET revoked_at=NULL,expires_at=now()-interval '1 day' WHERE order_id=$1",[o.order_id]);
+  await assert.rejects(svc.track('aurora',{store_id:'sa',code}),e=>e.code==='tracking_not_found');
+ });
+test.after(()=>{delete process.env.NATIVE_CHECKOUT_TRACKING_ENABLED;delete process.env.NATIVE_CHECKOUT_TRACKING_KEY;delete process.env.NATIVE_PUBLIC_CHECKOUT_ENABLED;delete process.env.NATIVE_PUBLIC_CHECKOUT_KEY;return pg.close();});
 }

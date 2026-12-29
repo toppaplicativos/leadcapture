@@ -8,6 +8,8 @@ import 'package:leadcapture_flutter/src/storefront/api.dart';
 import 'package:leadcapture_flutter/src/storefront/checkout.dart';
 import 'package:leadcapture_flutter/src/storefront/controller.dart';
 import 'storefront_test.dart' show ShopFake, CartMemory;
+import 'tracking_test.dart' show TrackingMemory, trackingCode;
+import 'package:leadcapture_flutter/src/storefront/tracking.dart';
 
 class MemoryReceipt implements CheckoutStorage {
   Map<String, dynamic>? record;
@@ -42,6 +44,7 @@ class CheckoutFake implements CheckoutBackend {
       gatewayOpened = false,
       gatewayPaid = false,
       maliciousLink = false;
+  bool trackingEnabled = false;
   Map<String, dynamic>? lastInput;
   String get operation => 'ab' * 32;
   @override
@@ -103,6 +106,30 @@ class CheckoutFake implements CheckoutBackend {
         expect(body['operation'], operation);
         if (committed) return result;
         return {'stage': body['retire'] == true ? 'retired' : 'unknown'};
+      case 'track':
+        expect(body['code'], trackingCode);
+        return {
+          'success': true,
+          'store_id': 'store-aurora',
+          'order_id': 'order-qa',
+          'stage': 'awaiting_payment',
+          'total_cents': 15000,
+          'shipping_cents': 0,
+          'item_count': 2,
+          'payment_timing': 'manual',
+          'fulfillment': 'pickup',
+          'created_at': DateTime.now().toUtc().toIso8601String(),
+          'tracking_expires_at': DateTime.now()
+              .add(const Duration(days: 90))
+              .toUtc()
+              .toIso8601String(),
+          'milestones': [
+            {
+              'stage': 'awaiting_payment',
+              'at': DateTime.now().toUtc().toIso8601String(),
+            },
+          ],
+        };
       case 'gateway-start':
         expect(body['operation'], operation);
         expect(gatewayChosen, true);
@@ -130,6 +157,13 @@ class CheckoutFake implements CheckoutBackend {
         ? 'paid_gateway_test'
         : 'awaiting_payment',
     'total_cents': 15000,
+    if (trackingEnabled) ...{
+      'tracking_code': trackingCode,
+      'tracking_expires_at': DateTime.now()
+          .add(const Duration(days: 90))
+          .toUtc()
+          .toIso8601String(),
+    },
     if (gatewayChosen) ...{
       'payment_timing': 'gateway_test',
       'gateway_state': gatewayPaid
@@ -163,6 +197,7 @@ Future<void> mount(
   CheckoutFake api, {
   Size size = const Size(390, 844),
   Future<bool> Function(Uri)? openGateway,
+  TrackingStorage trackingStorage = const SecureTrackingStorage(),
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -177,6 +212,7 @@ Future<void> mount(
         legacy: () {},
         storage: api.receipt,
         openGateway: openGateway,
+        trackingStorage: trackingStorage,
       ),
     ),
   );
@@ -202,6 +238,25 @@ Future<void> fill(WidgetTester t) async {
 }
 
 void main() {
+  testWidgets(
+    'pedido confirmado salva código na história e abre jornada sem login',
+    (t) async {
+      final shop = await setup(),
+          api = CheckoutFake()..trackingEnabled = true,
+          memory = TrackingMemory();
+      await mount(t, shop, api, trackingStorage: memory);
+      await fill(t);
+      await click(t, r'Confirmar pedido • R$ 150,00');
+      expect(memory.entries.single.code, trackingCode);
+      await click(t, 'Acompanhar pedido');
+      expect(find.text('Jornada do pedido'), findsOneWidget);
+      expect(api.calls.last, 'track');
+      expect(api.calls.where((x) => x == 'submit').length, 1);
+      await t.pumpWidget(const SizedBox());
+      shop.dispose();
+    },
+  );
+
   for (final size in [
     const Size(390, 844),
     const Size(820, 1180),

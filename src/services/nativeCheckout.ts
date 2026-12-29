@@ -259,6 +259,69 @@ export class NativeCheckout extends NativeOrderOperations{
   }
   return {checked:due.length,released,review};
  }
+ private trackingSecret(){
+  const value=process.env.NATIVE_CHECKOUT_TRACKING_KEY;
+  return process.env.NATIVE_CHECKOUT_TRACKING_ENABLED==="true"&&typeof value==="string"&&/^[a-f0-9]{64}$/.test(value)&&value!==process.env.NATIVE_PUBLIC_CHECKOUT_KEY?value:null;
+ }
+ private trackingToken(s:{id:string;userId:string;brandId:string},oid:string,nonce:string,key:string){
+  return createHmac("sha256",key).update(JSON.stringify(["native-tracking-v1",s.id,s.userId,s.brandId,oid,nonce])).digest("hex");
+ }
+ private async issueTracking(db:Db,s:{id:string;userId:string;brandId:string},oid:string){
+  const key=this.trackingSecret();if(!key)return {};
+  const [rows]=await db.query<any[]>("SELECT ttl_days FROM native_checkout_tracking_pilot_stores WHERE store_id=? AND user_id=? AND brand_id=? AND enabled=TRUE FOR SHARE",[s.id,s.userId,s.brandId]);
+  if(!rows.length)return {};
+  const ttl=Number(rows[0].ttl_days);if(rows.length!==1||!Number.isInteger(ttl)||ttl<7||ttl>90)reject("tracking_unavailable",503);
+  const nonce=randomBytes(16).toString("hex"),token=this.trackingToken(s,oid,nonce,key);
+  await db.query(`INSERT INTO native_checkout_tracking(order_id,store_id,user_id,brand_id,nonce,token_hash,expires_at)
+    VALUES (?,?,?,?,?,?,clock_timestamp()+make_interval(days=>?))`,[oid,s.id,s.userId,s.brandId,nonce,hash(token),ttl]);
+  return this.trackingView(db,s,oid);
+ }
+ private async trackingView(db:Db,s:{id:string;userId:string;brandId:string},oid:string){
+  const key=this.trackingSecret();if(!key)return {};
+  const [tables]=await db.query<any[]>("SELECT to_regclass('native_checkout_tracking') AS present");
+  if(!tables[0]?.present)return {};
+  const [rows]=await db.query<any[]>(`SELECT nonce,token_hash,expires_at FROM native_checkout_tracking
+    WHERE order_id=? AND store_id=? AND user_id=? AND brand_id=? AND revoked_at IS NULL AND expires_at>clock_timestamp()`,[oid,s.id,s.userId,s.brandId]);
+  if(rows.length!==1)return {};
+  const row=rows[0],code=this.trackingToken(s,oid,row.nonce,key);
+  // Key rotation must never mint a different code for an existing receipt.
+  if(hash(code)!==row.token_hash)return {};
+  return {tracking_code:code,tracking_expires_at:new Date(row.expires_at).toISOString()};
+ }
+ async track(slug:string,raw:any){
+  keys(raw,["store_id","code"]);
+  if(process.env.NATIVE_CHECKOUT_TRACKING_ENABLED!=="true"||!id(raw.store_id)||!secret(raw.code))reject("tracking_not_found",404);
+  return this.transaction(async db=>{
+   const s=await this.store(db,slug,raw.store_id);
+   const [rows]=await db.query<any[]>(`SELECT t.order_id,t.expires_at,r.result,r.created_at
+    FROM native_checkout_tracking t JOIN native_checkout_receipts r ON r.order_id=t.order_id AND r.store_id=t.store_id AND r.user_id=t.user_id AND r.brand_id=t.brand_id
+    WHERE t.token_hash=? AND t.store_id=? AND t.user_id=? AND t.brand_id=? AND t.revoked_at IS NULL AND t.expires_at>clock_timestamp()`,[hash(raw.code),s.id,s.userId,s.brandId]);
+   if(rows.length!==1)reject("tracking_not_found",404);
+   const row=rows[0],saved=json(row.result);
+   if(!saved||saved.order_id!==row.order_id)reject("tracking_not_found",404);
+   const current=await this.receiptStatus(db,s,saved);
+   const [fulfillment]=await db.query<any[]>("SELECT method,shipping_cents FROM native_checkout_fulfillment WHERE order_id=? AND store_id=? AND user_id=? AND brand_id=?",[row.order_id,s.id,s.userId,s.brandId]);
+   if(fulfillment.length!==1)reject("tracking_unavailable",503);
+   const [count]=await db.query<any[]>(`SELECT COALESCE(SUM(i.quantidade),0)::int AS count FROM commerce_order_items i JOIN native_order_control c ON c.order_id=i.order_id
+    WHERE c.order_id=? AND c.user_id=? AND c.brand_id=?`,[row.order_id,s.userId,s.brandId]);
+   const [events]=await db.query<any[]>(`SELECT event_key,timestamp FROM order_management_timeline
+    WHERE order_id=? AND user_id=? AND brand_id=? AND event_key IN ('native.checkout.created','native.order.paid_manual','native.order.paid_gateway_test','native.order.preparing','native.order.ready','native.order.in_transit','native.order.delivered','native.order.cancelled','native.checkout.expired','native.checkout.gateway_test_expired')
+    ORDER BY timestamp ASC,id ASC LIMIT 30`,[row.order_id,s.userId,s.brandId]);
+   const milestones:Record<string,string>={"native.checkout.created":"awaiting_payment","native.order.paid_manual":"paid_manual",
+    "native.order.paid_gateway_test":"paid_gateway_test","native.order.preparing":"preparing","native.order.ready":"ready",
+    "native.order.in_transit":"in_transit","native.order.delivered":"delivered","native.order.cancelled":"cancelled",
+    "native.checkout.expired":"expired","native.checkout.gateway_test_expired":"expired"};
+   // Do not expose customer data, delivery address, payment reference,
+   // receipt token, gateway link, database nonce or event payload.
+   return {store_id:s.id,order_id:row.order_id,stage:current.stage,total_cents:current.total_cents,
+    payment_timing:current.payment_timing,fulfillment:fulfillment[0].method,shipping_cents:Number(fulfillment[0].shipping_cents),
+    item_count:Number(count[0]?.count??0),created_at:new Date(row.created_at).toISOString(),
+    tracking_expires_at:new Date(row.expires_at).toISOString(),reservation_expires_at:current.reservation_expires_at??null,
+    reservation_state:current.reservation_state??null,reservation_release_reason:current.reservation_release_reason??null,
+    ...(current.gateway_state?{gateway_state:current.gateway_state}:{}),
+    milestones:events.filter(e=>e.timestamp!=null&&Number.isFinite(new Date(e.timestamp).getTime())).map(e=>({stage:milestones[e.event_key],at:new Date(e.timestamp).toISOString()}))};
+  });
+ }
  private async gatewayIntent(db:Db,s:{id:string;userId:string;brandId:string},orderId:string,lock=false){
   const [rows]=await db.query<any[]>(`SELECT *,expires_at<=clock_timestamp() AS due,
     last_attempt_at>clock_timestamp()-interval '20 seconds' AS recently_attempted,
@@ -489,7 +552,7 @@ export class NativeCheckout extends NativeOrderOperations{
    if(!intent)reject("checkout_unavailable",503);
    gatewayState={gateway_state:intent.state,payment_timing:"gateway_test"};
   }
-  return {...result,stage:control[0].stage,...(hold?{reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:hold.state,reservation_release_reason:hold.release_reason}: {}),...gatewayState};
+  return {...result,stage:control[0].stage,...(hold?{reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:hold.state,reservation_release_reason:hold.release_reason}: {}),...gatewayState,...await this.trackingView(db,s,result.order_id)};
  }
  async recover(slug:string,raw:any){
   keys(raw,["store_id","operation","retire"]);if(!secret(raw.operation)||typeof raw.retire!=="boolean")reject("invalid_operation");
@@ -559,7 +622,8 @@ export class NativeCheckout extends NativeOrderOperations{
    }
    const result={order_id:oid,stage:"awaiting_payment",total_cents:q.result.total_cents,store_id:s.id,payment_timing:onlineTest?"gateway_test":"manual",...holdResult};
    await db.query("INSERT INTO native_checkout_receipts(store_id,user_id,brand_id,operation_hash,fingerprint,order_id,result) VALUES (?,?,?,?,?,?,?::jsonb)",[s.id,s.userId,s.brandId,key,fingerprint,oid,JSON.stringify(result)]);
-   return result;
+   const tracking=await this.issueTracking(db,s,oid);
+   return {...result,...tracking};
   });
  }
 }

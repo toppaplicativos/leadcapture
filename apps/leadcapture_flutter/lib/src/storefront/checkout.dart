@@ -5,6 +5,7 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'controller.dart';
+import 'tracking.dart';
 
 const _paper = Color(0xfff7f6f2),
     _ink = Color(0xff202720),
@@ -52,6 +53,7 @@ class CheckoutPage extends StatefulWidget {
     this.storage = const SecureCheckoutStorage(),
     this.hasReferral = false,
     this.openGateway,
+    this.trackingStorage = const SecureTrackingStorage(),
   });
   final ShopController shop;
   final CheckoutBackend backend;
@@ -60,6 +62,7 @@ class CheckoutPage extends StatefulWidget {
   final CheckoutStorage storage;
   final bool hasReferral;
   final Future<bool> Function(Uri)? openGateway;
+  final TrackingStorage trackingStorage;
   @override
   State<CheckoutPage> createState() => _CheckoutPageState();
 }
@@ -423,6 +426,25 @@ class _CheckoutPageState extends State<CheckoutPage> {
     receipt = result;
     unknown = false;
     error = null;
+    final trackingCode = result['tracking_code'];
+    final trackingExpiry = DateTime.tryParse(
+      result['tracking_expires_at']?.toString() ?? '',
+    );
+    if (validTrackingCode(trackingCode) && trackingExpiry != null) {
+      try {
+        await widget.trackingStorage.add(
+          store.id,
+          TrackedOrder(
+            orderId: result['order_id'] as String,
+            code: trackingCode as String,
+            expiresAt: trackingExpiry,
+          ),
+        );
+      } catch (_) {
+        error =
+            'Pedido confirmado. Copie o código de acompanhamento para guardar.';
+      }
+    }
     _watchHold();
   }
 
@@ -510,6 +532,23 @@ class _CheckoutPageState extends State<CheckoutPage> {
     if (!ok && mounted) {
       setState(() => error = 'Não foi possível abrir o checkout de teste.');
     }
+  }
+
+  void openTracking() {
+    final code = receipt?['tracking_code'];
+    if (!validTrackingCode(code)) return;
+    Navigator.push(
+      context,
+      MaterialPageRoute(
+        builder: (_) => PublicTrackingPage(
+          store: store,
+          backend: widget.backend,
+          accent: accent,
+          initialCode: code as String,
+          storage: widget.trackingStorage,
+        ),
+      ),
+    );
   }
 
   Future<void> finish() async {
@@ -1197,6 +1236,14 @@ class _CheckoutPageState extends State<CheckoutPage> {
                   : () => gatewayTest ? checkGateway() : recover(),
               icon: const Icon(Icons.refresh),
               label: const Text('Atualizar confirmação'),
+            ),
+          ],
+          if (validTrackingCode(receipt?['tracking_code'])) ...[
+            const SizedBox(height: 10),
+            action(
+              'Acompanhar pedido',
+              openTracking,
+              icon: Icons.receipt_long_outlined,
             ),
           ],
           errorBox(),

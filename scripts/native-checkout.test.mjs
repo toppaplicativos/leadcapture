@@ -1,6 +1,6 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createRequire} from 'node:module';import vm from 'node:vm';import crypto from 'node:crypto';
 const require=createRequire(import.meta.url),ts=require('typescript');
-function load(file,modules={}){const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,URL,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
+function load(file,modules={}){const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}});vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,URL,URLSearchParams,AbortSignal,fetch,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
 const pricing=load('../src/services/productVolumePricing.ts');
 const basic=load('../src/services/nativeOrderOperations.ts',{'../config/database':{},'./productVolumePricing':pricing});
 
@@ -11,7 +11,8 @@ if(process.env.RADAR_PGLITE_MODULE){
  const order=load('../src/services/nativeOrderOperations.ts',{'../config/database':db,'./productVolumePricing':pricing});
  const offer=load('../src/services/offerCatalog.ts',{'../config/database':db,'../utils/logger':{logger:{warn(){}}}});
  const storefront=load('../src/services/nativeStorefront.ts',{'../config/database':db,'./offerCatalog':offer});
- const {NativeCheckout,parseCheckout}=load('../src/services/nativeCheckout.ts',{'../config/database':db,'./nativeOrderOperations':order,'./nativeStorefront':storefront});
+ const stripe=load('../src/services/nativeStripeTestGateway.ts');
+ const {NativeCheckout,parseCheckout}=load('../src/services/nativeCheckout.ts',{'../config/database':db,'./nativeOrderOperations':order,'./nativeStorefront':storefront,'./nativeStripeTestGateway':stripe});
  const svc=new NativeCheckout(),admin=new order.NativeOrderOperations();
  await pg.exec(`
  CREATE TABLE clients(id text primary key,user_id text,brand_id text,name text,phone text,email text,is_active boolean);
@@ -49,7 +50,7 @@ if(process.env.RADAR_PGLITE_MODULE){
  INSERT INTO coupons VALUES ('c1','a','QA10','percentage',10,10,null,'all',null,null,2,null,0,true,now()),('cb','b','QA10','fixed',99,null,null,'all',null,null,null,null,0,true,now());
  `);
  await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated");
- for(const f of ['native-order-operations','native-inventory-operations','native-public-checkout','native-checkout-holds'])await pg.exec(readFileSync(new URL('../docs/migrations/'+f+'.sql',import.meta.url),'utf8'));
+ for(const f of ['native-order-operations','native-inventory-operations','native-public-checkout','native-checkout-holds','native-checkout-stripe-test'])await pg.exec(readFileSync(new URL('../docs/migrations/'+f+'.sql',import.meta.url),'utf8'));
  const raw=()=>({store_id:'sa',customer:{name:'Cliente QA',phone:'85900000000',email:'qa@example.invalid'},items:[{listing_id:'l1',quantity:2,price_cents:8000}],fulfillment:{method:'delivery',cep:'60123-456',street:'Rua QA',number:'10',district:'QA',city:'Fortaleza',state:'CE',complement:''},coupon:'QA10',payment:'pix',consent:true});
  const quote=async(input=raw())=>svc.publicQuote('aurora',input);
  const submit=async(q,input=raw())=>svc.submit('aurora',{operation:q.operation,quote_revision:q.quote_revision,checkout:input,confirm:true});
@@ -168,6 +169,154 @@ if(process.env.RADAR_PGLITE_MODULE){
    await pg.query("UPDATE coupons SET used_count=$1 WHERE id='c1'",[uses]);
    assert.deepEqual({...await svc.expireDue()},{checked:1,released:1,review:0});
    assert.deepEqual(await stock(),{stock_current:6,stock_reserved:0,stock_available:6});
+ });
+ const sessions=new Map();
+ let providerCreates=0,providerReads=0,loseStart=false;
+ const fakeGateway={
+  configuredAccount:()=>process.env.NATIVE_CHECKOUT_GATEWAY_TEST_ENABLED==='true'?'acct_QA123':null,
+  returnOrigin:()=> 'https://qa.example.test',
+  create:async i=>{
+   providerCreates++;
+   let session=sessions.get(i.id);
+   if(!session){
+    const sid='cs_test_'+i.id.replace(/-/g,'');
+    session={id:sid,object:'checkout.session',livemode:false,mode:'payment',currency:'brl',
+     amount_total:i.amount_cents,expires_at:Math.floor(new Date(i.expires_at).getTime()/1000),
+     client_reference_id:i.id,success_url:i.return_url,cancel_url:i.return_url,metadata:stripe.gatewayMetadata(i),payment_method_types:['card'],
+     status:'open',payment_status:'unpaid',payment_intent:null,url:'https://checkout.stripe.com/c/pay/'+sid};
+    sessions.set(i.id,session);
+   }
+   if(loseStart){loseStart=false;throw new Error('fixture interrupted ACK');}
+   return session;
+  },
+  retrieve:async(i,sid)=>{providerReads++;const s=sessions.get(i.id);if(!s||s.id!==sid)throw Error('not found');return s;},
+  expire:async(i,sid)=>{const s=sessions.get(i.id);assert.equal(s.id,sid);if(s.status==='open'){s.status='expired';s.url=null;}}
+ };
+ const gatewaySvc=new NativeCheckout(fakeGateway);
+ const gatewayInput=()=>({...raw(),coupon:'',payment:'cartao_online_teste'});
+ const gatewayQuote=()=>gatewaySvc.publicQuote('aurora',gatewayInput());
+ const gatewaySubmit=q=>gatewaySvc.submit('aurora',{operation:q.operation,quote_revision:q.quote_revision,checkout:gatewayInput(),confirm:true});
+ const gatewayRaw=q=>({store_id:'sa',operation:q.operation});
+ const getIntent=async orderId=>(await pg.query("SELECT * FROM native_gateway_test_intents WHERE order_id=$1",[orderId])).rows[0];
+ // Ephemeral fixture credentials are generated at runtime; never real provider secrets.
+ const webhookSecret=['whsec',crypto.randomBytes(16).toString('hex')].join('_');
+ const webhook=(i,eventId='evt_Test123456',bad=false)=>{
+  const raw=Buffer.from(JSON.stringify({id:eventId,object:'event',livemode:false,type:'checkout.session.completed',data:{object:{object:'checkout.session',id:sessions.get(i.id).id,metadata:{leadcapture_intent:i.id}}}}));
+  const t=Math.floor(Date.now()/1000),sig=crypto.createHmac('sha256',webhookSecret).update(t+'.').update(raw).digest('hex');
+  return gatewaySvc.gatewayWebhook(raw,'t='+t+',v1='+(bad?'0'.repeat(64):sig));
+ };
+ test('gateway test opt-in, immutable intent and no provider call during quote/submit',async()=>{
+  delete process.env.NATIVE_CHECKOUT_GATEWAY_TEST_ENABLED;
+  await assert.rejects(gatewayQuote(),e=>e.code==='payment_unavailable');
+  process.env.NATIVE_CHECKOUT_GATEWAY_TEST_ENABLED='true';process.env.NATIVE_CHECKOUT_TEST_DB_ACK='isolated-test-database';
+  assert.ok(!(await gatewaySvc.options('aurora','sa')).payments.includes('cartao_online_teste'));
+  await pg.exec("INSERT INTO native_gateway_test_stores VALUES ('sa','owner','a',true,'acct_QA123')");
+  const opts=await gatewaySvc.options('aurora','sa');assert.equal(opts.gateway_test_available,true);assert.ok(opts.payments.includes('cartao_online_teste'));
+  const q=await gatewayQuote();assert.equal(q.payment_timing,'gateway_test');assert.equal(q.reservation_minutes,45);
+  const o=await gatewaySubmit(q);assert.equal(o.gateway_state,'reserved');assert.equal(providerCreates,0);
+  const i=await getIntent(o.order_id);assert.equal(i.amount_cents,o.total_cents);assert.equal(i.currency,'brl');
+  const state=await admin.state(scope,o.order_id);assert.equal(state.gateway_test,true);assert.ok(!state.actions.includes('record_payment')&&!state.actions.includes('cancel'));
+  await assert.rejects(admin.transition(scope,o.order_id,{operation_id:'e'.repeat(32),revision:1,action:'record_payment',confirm:true,payment_reference:'unsafe manual',amount_cents:o.total_cents}),e=>e.code==='gateway_managed_payment');
+  const opened=await gatewaySvc.gatewayStart('aurora',gatewayRaw(q));assert.equal(opened.gateway_state,'open');assert.ok(opened.gateway_url.startsWith('https://checkout.stripe.com/c/pay/cs_test_'));assert.equal(providerCreates,1);
+  assert.equal((await gatewaySvc.gatewayStart('aurora',gatewayRaw(q))).gateway_url,opened.gateway_url);assert.equal(providerCreates,1);
+  await assert.rejects(gatewaySvc.gatewayStatus('outra',{store_id:'sb',operation:q.operation}),e=>e.code==='invalid_operation');
+  // Invalid or ambiguous snapshots cannot deduct stock; signed test webhook
+  // retrieves provider state instead of trusting the event or browser redirect.
+  const s=sessions.get(i.id),before=await stock();s.amount_total++;
+  assert.equal((await gatewaySvc.gatewayStatus('aurora',gatewayRaw(q))).gateway_state,'review');assert.deepEqual(await stock(),before);
+  s.amount_total=i.amount_cents;s.status='complete';s.payment_status='paid';s.url=null;
+  s.payment_intent={id:'pi_QATestPayment123',object:'payment_intent',livemode:false,status:'succeeded',currency:'brl',amount:i.amount_cents,amount_received:i.amount_cents,metadata:stripe.gatewayMetadata(i)};
+  process.env.NATIVE_STRIPE_TEST_WEBHOOK_SECRET=webhookSecret;
+  await assert.rejects(webhook(i,'evt_BadSign123',true),e=>e.code==='gateway_webhook_invalid');
+  assert.deepEqual(await stock(),before);
+  assert.equal((await webhook(i)).received,true);
+  const paid=await gatewaySvc.gatewayStatus('aurora',gatewayRaw(q));assert.equal(paid.stage,'paid_gateway_test');assert.equal(paid.gateway_state,'paid_test');assert.equal(paid.reservation_state,'settled');assert.equal(paid.gateway_url,undefined);
+  const after=await stock();assert.equal(after.stock_current,before.stock_current-2);assert.equal(after.stock_reserved,0);
+  assert.equal((await webhook(i)).received,true);assert.deepEqual(await stock(),after);
+ });
+ test('gateway expiration verified before releasing stock; lost start ACK retains hold',async()=>{
+  const q=await gatewayQuote(),o=await gatewaySubmit(q),i=await getIntent(o.order_id);
+  loseStart=true;const before=providerCreates;
+  await assert.rejects(gatewaySvc.gatewayStart('aurora',gatewayRaw(q)),e=>e.code==='gateway_start_unconfirmed');
+  assert.equal(providerCreates,before+1);
+  assert.equal((await gatewaySvc.gatewayStart('aurora',gatewayRaw(q))).gateway_state,'review');
+  assert.equal(providerCreates,before+1);
+  await pg.query("UPDATE native_gateway_test_intents SET last_attempt_at=now()-interval '25 seconds' WHERE id=$1",[i.id]);
+  const retried=await gatewaySvc.gatewayStart('aurora',gatewayRaw(q));assert.equal(retried.gateway_state,'open');assert.equal(providerCreates,before+2);
+  assert.equal(sessions.size,2);
+  await pg.query("UPDATE native_checkout_holds SET expires_at=now()-interval '1 minute' WHERE order_id=$1",[o.order_id]);
+  // Keep provider and intent matching expiry; simulate terminal provider status.
+  const exp=Math.floor(Date.now()/1000)-60;await pg.query("UPDATE native_gateway_test_intents SET expires_at=to_timestamp($1) WHERE id=$2",[exp,i.id]);
+  sessions.get(i.id).expires_at=exp;
+  assert.deepEqual({...await gatewaySvc.expireDue()},{checked:0,released:0,review:0});
+  const reserved=await stock();assert.equal(reserved.stock_reserved,2);
+  const released=await gatewaySvc.gatewayStatus('aurora',gatewayRaw(q));assert.equal(released.stage,'cancelled');assert.equal(released.gateway_state,'expired');
+  assert.equal((await stock()).stock_reserved,0);assert.equal((await stock()).stock_current,reserved.stock_current);
+  assert.equal((await gatewaySvc.gatewayStatus('aurora',gatewayRaw(q))).stage,'cancelled');
+ });
+ test('unused test reservation expires without provider; unknown start keeps hold until signed payment recovery',async()=>{
+  const q=await gatewayQuote(),o=await gatewaySubmit(q),i=await getIntent(o.order_id),calls=providerCreates;
+  process.env.NATIVE_CHECKOUT_GATEWAY_TEST_WORKER_ENABLED='true';
+  const exp=Math.floor(Date.now()/1000)-60;
+  await pg.query("UPDATE native_checkout_holds SET expires_at=to_timestamp($1) WHERE order_id=$2",[exp,o.order_id]);
+  await pg.query("UPDATE native_gateway_test_intents SET expires_at=to_timestamp($1) WHERE id=$2",[exp,i.id]);
+  const swept=await gatewaySvc.gatewaySweep(3);assert.equal(swept.expired,1);assert.equal(providerCreates,calls);
+  assert.equal((await gatewaySvc.recover('aurora',{...gatewayRaw(q),retire:false})).stage,'cancelled');
+  const q2=await gatewayQuote(),o2=await gatewaySubmit(q2),i2=await getIntent(o2.order_id);
+  loseStart=true;await assert.rejects(gatewaySvc.gatewayStart('aurora',gatewayRaw(q2)),e=>e.code==='gateway_start_unconfirmed');
+  await pg.query("UPDATE native_checkout_holds SET expires_at=to_timestamp($1) WHERE order_id=$2",[exp,o2.order_id]);
+  await pg.query("UPDATE native_gateway_test_intents SET expires_at=to_timestamp($1),last_checked_at=NULL WHERE id=$2",[exp,i2.id]);
+  const before=await stock(),reviews=await gatewaySvc.gatewaySweep();
+  assert.equal(reviews.review,1);assert.equal((await getIntent(o2.order_id)).state,'review');assert.deepEqual(await stock(),before);
+  const s=sessions.get(i2.id);s.expires_at=exp;s.status='complete';s.payment_status='paid';s.url=null;
+  s.payment_intent={id:'pi_QATestPayment456',object:'payment_intent',livemode:false,status:'succeeded',currency:'brl',amount:i2.amount_cents,amount_received:i2.amount_cents,metadata:stripe.gatewayMetadata(i2)};
+  await webhook(i2,'evt_Recovery456');
+  const verified=await gatewaySvc.gatewayStatus('aurora',gatewayRaw(q2));
+  assert.equal(verified.stage,'paid_gateway_test');assert.equal(verified.gateway_state,'paid_test');assert.equal((await stock()).stock_current,before.stock_current-2);
+ });
+ test('dedicated raw webhook route rejects tamper and accepts signed test event without second deduction',async()=>{
+  const express=require('express');
+  const routes=load('../src/routes/nativeGatewayTestWebhook.ts',{'../services/nativeCheckout':{NativeCheckout:class{constructor(){return gatewaySvc;}}},'../services/nativeOrderOperations':order});
+  const app=express();app.use('/webhook',routes.default);const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
+  try{
+   const i=(await pg.query("SELECT * FROM native_gateway_test_intents WHERE state='paid_test' ORDER BY created_at LIMIT 1")).rows[0];
+   const raw=JSON.stringify({id:'evt_RawFixture123',object:'event',livemode:false,type:'checkout.session.completed',data:{object:{object:'checkout.session',id:i.provider_session_id,metadata:{leadcapture_intent:i.id}}}});
+   const t=Math.floor(Date.now()/1000),sig=crypto.createHmac('sha256',webhookSecret).update(t+'.').update(raw).digest('hex');
+   const post=body=>fetch('http://127.0.0.1:'+server.address().port+'/webhook',{method:'POST',headers:{'content-type':'application/json','stripe-signature':'t='+t+',v1='+sig},body});
+   const before=await stock();assert.equal((await post(raw+' ')).status,400);
+   const r=await post(raw);assert.equal(r.status,200);assert.equal((await r.json()).received,true);
+   assert.equal((await post(raw)).status,200);assert.deepEqual(await stock(),before);
+  }finally{await new Promise(r=>server.close(r));}
+ });
+ test('provider snapshot rejects live mode, foreign metadata, forged URL and nonterminal payment',async()=>{
+  const i={id:'intent-qa',order_id:'order-qa',store_id:'sa',amount_cents:10000,expires_at:new Date(Date.now()+45*60000),return_url:'https://qa.example.test/vitrine/aurora'};
+  const sid='cs_test_fixtureABCDEF12345',meta=stripe.gatewayMetadata(i);
+  const base={id:sid,object:'checkout.session',livemode:false,mode:'payment',currency:'brl',amount_total:i.amount_cents,expires_at:Math.floor(i.expires_at.getTime()/1000),
+    client_reference_id:i.id,success_url:i.return_url,cancel_url:i.return_url,metadata:meta,payment_method_types:['card'],status:'open',payment_status:'unpaid',payment_intent:null,url:'https://checkout.stripe.com/c/pay/'+sid};
+  assert.equal(stripe.verifiedGatewayState(i,base).state,'open');
+  for(const bad of [{...base,livemode:true},{...base,currency:'usd'},{...base,metadata:{...meta,leadcapture_store:'foreign'}},{...base,url:'https://evil.example/c/pay/'+sid},
+    {...base,status:'complete',payment_status:'paid'}, {...base,status:'expired',payment_status:'unpaid',payment_intent:{status:'processing'}}]){
+   assert.throws(()=>stripe.verifiedGatewayState(i,bad));
+  }
+  const paid={...base,status:'complete',payment_status:'paid',payment_intent:{object:'payment_intent',id:'pi_QA123456',livemode:false,status:'succeeded',currency:'brl',amount:10000,amount_received:9999,metadata:meta}};
+  assert.throws(()=>stripe.verifiedGatewayState(i,paid));
+  paid.payment_intent.amount_received=10000;
+  assert.equal(stripe.verifiedGatewayState(i,paid).state,'paid_test');
+ });
+ test('test-only adapter uses fixed Stripe API, verifies account, sends stable idempotency and never calls live key',async()=>{
+  const calls=[];
+  process.env.NATIVE_STRIPE_TEST_KEY=['sk','live',crypto.randomBytes(16).toString('hex')].join('_');process.env.NATIVE_STRIPE_TEST_ACCOUNT='acct_QA123';
+  process.env.NATIVE_GATEWAY_TEST_RETURN_ORIGIN='https://qa.example.test';
+  const adapter=new stripe.StripeTestGateway(async(url,init)=>{calls.push({url,init});return new Response(JSON.stringify(url.endsWith('/account')?{object:'account',id:'acct_QA123'}:{object:'checkout.session'}),{status:200});});
+  const i={id:'intent-qa',order_id:'order-qa',store_id:'sa',provider_account:'acct_QA123',amount_cents:10000,expires_at:new Date(Date.now()+45*60000),return_url:'https://qa.example.test/vitrine/aurora'};
+  await assert.rejects(adapter.create(i));assert.equal(calls.length,0);
+  process.env.NATIVE_STRIPE_TEST_KEY=['sk','test',crypto.randomBytes(16).toString('hex')].join('_');
+  await adapter.create(i);
+  assert.equal(calls[0].url,'https://api.stripe.com/v1/account');assert.equal(calls[1].url,'https://api.stripe.com/v1/checkout/sessions');
+  assert.equal(calls[1].init.headers['Idempotency-Key'],'lc-test-session-intent-qa');assert.equal(calls[1].init.redirect,'error');
+  const body=calls[1].init.body;assert.equal(body.get('line_items[0][price_data][unit_amount]'),'10000');
+  assert.equal(body.get('payment_intent_data[metadata][leadcapture_intent]'),'intent-qa');
+  delete process.env.NATIVE_STRIPE_TEST_KEY;delete process.env.NATIVE_STRIPE_TEST_ACCOUNT;delete process.env.NATIVE_GATEWAY_TEST_RETURN_ORIGIN;
  });
  test('HTTP public routes no auth, no-store, strict store and operation scope',async()=>{
    const express=require('express');

@@ -3,7 +3,7 @@ import { getPool } from "../config/database";
 
 /** Bounded one-shot worker. No timer/side effect on import or without explicit flag. */
 async function main(){
- if(process.env.NATIVE_CHECKOUT_HOLD_WORKER_ENABLED!=="true"){
+ if(process.env.NATIVE_CHECKOUT_HOLD_WORKER_ENABLED!=="true"&&process.env.NATIVE_CHECKOUT_GATEWAY_TEST_WORKER_ENABLED!=="true"){
   console.log("Checkout hold worker disabled.");
   return;
  }
@@ -13,9 +13,11 @@ async function main(){
   throw new Error("Explicit database URL required");
  }
  try{
-  const result=await new NativeCheckout().expireDue(10);
-  console.log(JSON.stringify(result)); // counts only, no customer data
-  if(result.review>0)process.exitCode=2;
+  const service=new NativeCheckout();
+  const manual=process.env.NATIVE_CHECKOUT_HOLD_WORKER_ENABLED==="true"?await service.expireDue(10):null;
+  const gateway=process.env.NATIVE_CHECKOUT_GATEWAY_TEST_WORKER_ENABLED==="true"?await service.gatewaySweep(10):null;
+  console.log(JSON.stringify({manual,gateway})); // counts only, no customer data
+  if((manual?.review??0)>0||(gateway?.review??0)>0)process.exitCode=2;
  }finally{await getPool().end();}
 }
 if(require.main===module){

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'api.dart';
 import 'controller.dart';
 
@@ -50,6 +51,7 @@ class CheckoutPage extends StatefulWidget {
     required this.legacy,
     this.storage = const SecureCheckoutStorage(),
     this.hasReferral = false,
+    this.openGateway,
   });
   final ShopController shop;
   final CheckoutBackend backend;
@@ -57,6 +59,7 @@ class CheckoutPage extends StatefulWidget {
   final VoidCallback legacy;
   final CheckoutStorage storage;
   final bool hasReferral;
+  final Future<bool> Function(Uri)? openGateway;
   @override
   State<CheckoutPage> createState() => _CheckoutPageState();
 }
@@ -96,6 +99,8 @@ class _CheckoutPageState extends State<CheckoutPage> {
   String? error;
   Timer? _holdClock;
   bool _expiryChecked = false;
+  Uri? _gatewayLink;
+  bool get gatewayTest => receipt?['payment_timing'] == 'gateway_test';
   DateTime? get deadline => DateTime.tryParse(
     receipt?['reservation_expires_at']?.toString() ?? '',
   )?.toLocal();
@@ -125,7 +130,11 @@ class _CheckoutPageState extends State<CheckoutPage> {
           deadline?.isBefore(DateTime.now()) == true &&
           !working) {
         _expiryChecked = true;
-        recover();
+        if (gatewayTest) {
+          checkGateway();
+        } else {
+          recover();
+        }
       }
     });
   }
@@ -237,7 +246,8 @@ class _CheckoutPageState extends State<CheckoutPage> {
       return false;
     }
     if (q['store_id'] != store.id ||
-        q['payment_timing'] != 'manual' ||
+        q['payment_timing'] !=
+            (payment == 'cartao_online_teste' ? 'gateway_test' : 'manual') ||
         rev is! String ||
         !RegExp(r'^[a-f0-9]{64}$').hasMatch(rev) ||
         q['items'] is! List) {
@@ -348,6 +358,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
         ![
           'awaiting_payment',
           'paid_manual',
+          'paid_gateway_test',
           'preparing',
           'ready',
           'in_transit',
@@ -359,6 +370,35 @@ class _CheckoutPageState extends State<CheckoutPage> {
         result['total_cents'] is! int ||
         result['total_cents'] <= 0) {
       throw const FormatException('Confirmação inválida.');
+    }
+    final timing = result['payment_timing'];
+    if (timing == 'gateway_test') {
+      final state = result['gateway_state'];
+      if (![
+            'reserved',
+            'starting',
+            'open',
+            'review',
+            'paid_test',
+            'expired',
+          ].contains(state) ||
+          (result['stage'] == 'paid_gateway_test' && state != 'paid_test') ||
+          (result['stage'] == 'cancelled' && state != 'expired')) {
+        throw const FormatException('Pagamento de teste não confirmado.');
+      }
+      final raw = result['gateway_url'];
+      _gatewayLink = state == 'open' ? _stripeTestUrl(raw) : null;
+      if (raw != null && _gatewayLink == null) {
+        throw const FormatException('Link de pagamento de teste inválido.');
+      }
+    } else if (result['stage'] == 'paid_gateway_test') {
+      throw const FormatException('Pagamento de teste divergente.');
+    } else {
+      _gatewayLink = null;
+    }
+    if (pending?['accepted_order_id'] != null &&
+        pending?['accepted_order_id'] != result['order_id']) {
+      throw const FormatException('Identidade do pedido mudou.');
     }
     final holdState = result['reservation_state'];
     if (holdState != null &&
@@ -417,6 +457,59 @@ class _CheckoutPageState extends State<CheckoutPage> {
     }
     working = false;
     refresh();
+  }
+
+  Uri? _stripeTestUrl(dynamic raw) {
+    if (raw is! String || raw.length > 3000) return null;
+    final u = Uri.tryParse(raw);
+    if (u == null ||
+        u.scheme != 'https' ||
+        u.host != 'checkout.stripe.com' ||
+        u.port != 443 ||
+        u.userInfo.isNotEmpty ||
+        !RegExp(
+          r'^/(?:c/)?pay/cs_test_[A-Za-z0-9]{10,256}$',
+        ).hasMatch(u.path)) {
+      return null;
+    }
+    return u;
+  }
+
+  Future<void> checkGateway({bool start = false}) async {
+    if (!gatewayTest || pending == null || working) return;
+    working = true;
+    error = null;
+    refresh();
+    try {
+      final result = await call(start ? 'gateway-start' : 'gateway-status', {
+        'store_id': store.id,
+        'operation': pending!['operation'],
+      });
+      await accept(result);
+    } catch (e) {
+      error = e.toString();
+    }
+    working = false;
+    refresh();
+  }
+
+  Future<void> openHostedTest() async {
+    final uri = _gatewayLink;
+    if (!gatewayTest ||
+        receipt?['gateway_state'] != 'open' ||
+        uri == null ||
+        deadline?.isBefore(DateTime.now()) == true) {
+      return;
+    }
+    bool ok = false;
+    try {
+      ok = widget.openGateway != null
+          ? await widget.openGateway!(uri)
+          : await launchUrl(uri, mode: LaunchMode.externalApplication);
+    } catch (_) {}
+    if (!ok && mounted) {
+      setState(() => error = 'Não foi possível abrir o checkout de teste.');
+    }
   }
 
   Future<void> finish() async {
@@ -723,6 +816,18 @@ class _CheckoutPageState extends State<CheckoutPage> {
               payment,
               (v) => payment = v,
             ),
+          if (options?['gateway_test_available'] == true &&
+              (options?['payments'] as List? ?? []).contains(
+                'cartao_online_teste',
+              ))
+            option(
+              'cartao_online_teste',
+              'Cartão online • TESTE',
+              'Checkout hospedado. Não use cartão real.',
+              Icons.shield_outlined,
+              payment,
+              (v) => payment = v,
+            ),
           const SizedBox(height: 8),
           field('coupon', 'Cupom (opcional)', required: false, max: 64),
           CheckboxListTile(
@@ -769,8 +874,14 @@ class _CheckoutPageState extends State<CheckoutPage> {
         ),
         line(
           Icons.payment,
-          payment == 'pix' ? 'Pix' : 'Cartão',
-          'Pagamento diretamente com a loja. Nenhuma cobrança online.',
+          payment == 'pix'
+              ? 'Pix'
+              : payment == 'cartao_online_teste'
+              ? 'Cartão online • TESTE'
+              : 'Cartão',
+          payment == 'cartao_online_teste'
+              ? 'Somente sandbox hospedado. Nenhum cartão real ou cobrança.'
+              : 'Pagamento diretamente com a loja. Nenhuma cobrança online.',
         ),
         if (value('coupon').isNotEmpty)
           line(
@@ -781,7 +892,9 @@ class _CheckoutPageState extends State<CheckoutPage> {
         const Divider(),
         const SizedBox(height: 8),
         Text(
-          quote?['reservation_minutes'] is int
+          payment == 'cartao_online_teste'
+              ? 'Reserva de teste por ${quote?['reservation_minutes']} minutos. A confirmação vem do provedor, nunca do retorno do navegador.'
+              : quote?['reservation_minutes'] is int
               ? 'Ao enviar, o estoque fica reservado por ${quote!['reservation_minutes']} minutos. Combine o pagamento dentro desse prazo; após o vencimento a reserva pode ser liberada.'
               : 'Ao enviar, o estoque será reservado e o pedido ficará aguardando pagamento.',
           style: TextStyle(color: _muted, fontSize: 13, height: 1.45),
@@ -971,8 +1084,12 @@ class _CheckoutPageState extends State<CheckoutPage> {
         if (receipt != null) ...[
           Text(switch (receipt?['stage']) {
             'awaiting_payment' =>
-              'Aguardando pagamento diretamente com a loja. Nenhum valor foi cobrado online.',
+              gatewayTest
+                  ? 'Pedido de teste reservado. Aguarde a confirmação do provedor.'
+                  : 'Aguardando pagamento diretamente com a loja. Nenhum valor foi cobrado online.',
             'paid_manual' => 'Pagamento confirmado pela loja.',
+            'paid_gateway_test' =>
+              'Pagamento de teste confirmado pelo provedor. Nenhum valor real foi cobrado.',
             'preparing' => 'A loja está preparando seu pedido.',
             'ready' => 'Seu pedido está pronto.',
             'in_transit' => 'Seu pedido está em entrega.',
@@ -998,6 +1115,46 @@ class _CheckoutPageState extends State<CheckoutPage> {
               color: accent,
             ),
           ),
+          if (gatewayTest) ...[
+            const SizedBox(height: 14),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: const Color(0xfffff4d9),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Text(
+                'AMBIENTE DE TESTE • Não use cartão real.',
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontWeight: FontWeight.w800,
+                  color: Color(0xff8a5411),
+                ),
+              ),
+            ),
+            if (receipt?['stage'] == 'awaiting_payment') ...[
+              const SizedBox(height: 10),
+              if (_gatewayLink != null)
+                action(
+                  'Abrir pagamento de teste',
+                  openHostedTest,
+                  icon: Icons.open_in_new,
+                )
+              else
+                action(
+                  'Preparar sessão de teste',
+                  () => checkGateway(start: true),
+                  icon: Icons.credit_card_outlined,
+                ),
+              if (receipt?['gateway_state'] == 'review')
+                const Text(
+                  'Confirmação do provedor em revisão. Nenhuma cobrança ou liberação será presumida.',
+                  textAlign: TextAlign.center,
+                  style: TextStyle(color: _muted, fontSize: 12),
+                ),
+            ],
+          ],
           if (timedPending) ...[
             const SizedBox(height: 18),
             Container(
@@ -1023,17 +1180,21 @@ class _CheckoutPageState extends State<CheckoutPage> {
                     ),
                   ),
                   const SizedBox(height: 6),
-                  const Text(
-                    'Confirme o pagamento diretamente com a loja antes do prazo. Atualize para consultar o status real.',
+                  Text(
+                    gatewayTest
+                        ? 'O provedor confirma o pagamento ou o vencimento. A reserva não é liberada apenas pelo relógio.'
+                        : 'Confirme o pagamento diretamente com a loja antes do prazo. Atualize para consultar o status real.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: _muted, fontSize: 12),
+                    style: const TextStyle(color: _muted, fontSize: 12),
                   ),
                 ],
               ),
             ),
             const SizedBox(height: 10),
             OutlinedButton.icon(
-              onPressed: working ? null : () => recover(),
+              onPressed: working
+                  ? null
+                  : () => gatewayTest ? checkGateway() : recover(),
               icon: const Icon(Icons.refresh),
               label: const Text('Atualizar confirmação'),
             ),

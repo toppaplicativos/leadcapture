@@ -33,10 +33,10 @@ const guardCheck=`SELECT COUNT(*)::int AS installed FROM pg_trigger t
  WHERE t.tgname='native_order_guard' AND t.tgenabled IN ('O','A') AND NOT t.tgisinternal
  AND t.tgrelid IN (to_regclass('commerce_orders'),to_regclass('commerce_order_items'),to_regclass('commerce_order_events'),to_regclass('order_management_meta'),to_regclass('order_management_timeline'),to_regclass('order_dispatch_status'),to_regclass('stock_reservations'),to_regclass('stock_movements'))`;
 const transitions:Record<string,Record<string,string>>={
- awaiting_payment:{record_payment:"paid_manual",cancel:"cancelled"},paid_manual:{prepare:"preparing"},preparing:{ready:"ready"},ready:{dispatch:"in_transit"},in_transit:{deliver:"delivered"}
+ awaiting_payment:{record_payment:"paid_manual",cancel:"cancelled"},paid_manual:{prepare:"preparing"},paid_gateway_test:{prepare:"preparing"},preparing:{ready:"ready"},ready:{dispatch:"in_transit"},in_transit:{deliver:"delivered"}
 };
-const labels:Record<string,string>={awaiting_payment:"aguardando_pagamento",paid_manual:"pago",preparing:"em_preparacao",ready:"em_preparacao",in_transit:"em_entrega",delivered:"entregue",cancelled:"cancelado"};
-const delivery:Record<string,string>={awaiting_payment:"nao_iniciado",paid_manual:"aguardando_separacao",preparing:"em_separacao",ready:"pronto_para_envio",in_transit:"saiu_para_entrega",delivered:"entregue",cancelled:"cancelado"};
+const labels:Record<string,string>={awaiting_payment:"aguardando_pagamento",paid_manual:"pago",paid_gateway_test:"pago",preparing:"em_preparacao",ready:"em_preparacao",in_transit:"em_entrega",delivered:"entregue",cancelled:"cancelado"};
+const delivery:Record<string,string>={awaiting_payment:"nao_iniciado",paid_manual:"aguardando_separacao",paid_gateway_test:"aguardando_separacao",preparing:"em_separacao",ready:"pronto_para_envio",in_transit:"saiu_para_entrega",delivered:"entregue",cancelled:"cancelado"};
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
 type Product={id:string;name:string;price_cents:number;quantity:number;total_cents:number;tracked:boolean;available:number|null;inventory:any;metadata:any;mirror:boolean};
 export class NativeOrderOperations {
@@ -146,9 +146,9 @@ export class NativeOrderOperations {
   await db.query("INSERT INTO native_order_receipts(user_id,brand_id,operation_id,fingerprint,order_id,result) VALUES (?,?,?,?,?,?::jsonb)",[...scope(s),op,fingerprint,result.order_id,JSON.stringify(result)]);return result;
  }
  protected async authorizeWrite(db:Db,oid:string){await db.query("SELECT set_config('leadcapture.native_order_id',?,true)",[oid]);}
- private async event(db:Db,s:OrderScope,oid:string,stage:string,op:string,reason:"admin"|"expired"="admin"){
+ private async event(db:Db,s:OrderScope,oid:string,stage:string,op:string,reason:"admin"|"expired"|"gateway_paid"|"gateway_expired"="admin"){
   await db.query(`INSERT INTO order_management_timeline(order_id,user_id,brand_id,status,event_key,actor_type,updated_by,payload_json)
-    VALUES (?,?,?,?,?,?,?,?::jsonb)`,[oid,...scope(s),labels[stage],reason==="expired"?"native.checkout.expired":"native.order."+stage,reason==="expired"?"system":"admin",reason==="expired"?null:s.userId,JSON.stringify({operation_id:op,stage,reason})]);
+    VALUES (?,?,?,?,?,?,?,?::jsonb)`,[oid,...scope(s),labels[stage],(reason==="expired"?"native.checkout.expired":reason==="gateway_expired"?"native.checkout.gateway_test_expired":"native.order."+stage),reason!=="admin"?"system":"admin",reason!=="admin"?null:s.userId,JSON.stringify({operation_id:op,stage,reason})]);
   await db.query("INSERT INTO native_order_notices(id,user_id,brand_id,order_id,event) VALUES (?,?,?,?,?)",[randomUUID(),...scope(s),oid,stage]);
  }
  protected async stock(db:Db,s:OrderScope,oid:string,p:Product,action:"reserve"|"confirm"|"release",origin:"native_pos"|"native_checkout"="native_pos"){
@@ -200,10 +200,15 @@ export class NativeOrderOperations {
   let actions=Object.keys(transitions[row.stage]??{}),reservation:any={};
   const table=await this.one<any>("SELECT to_regclass('native_checkout_holds') AS present");
   if(table?.present){
-   const h=await this.one<any>("SELECT expires_at,state,release_reason,expires_at<=clock_timestamp() AS due FROM native_checkout_holds WHERE order_id=? AND user_id=? AND brand_id=?",[oid,...scope(s)]);
+   const h=await this.one<any>("SELECT expires_at,state,release_reason,to_jsonb(native_checkout_holds)->>'kind' AS kind,expires_at<=clock_timestamp() AS due FROM native_checkout_holds WHERE order_id=? AND user_id=? AND brand_id=?",[oid,...scope(s)]);
    if(h){
     reservation={reservation_expires_at:new Date(h.expires_at).toISOString(),reservation_state:h.state,reservation_release_reason:h.release_reason,reservation_due:h.due===true};
-    if(h.state==="held"&&h.due===true)actions=actions.filter(a=>a!=="record_payment");
+    if(h.kind==="gateway_test"){
+     reservation.gateway_test=true;
+     const intent=await this.one<any>("SELECT state,error_code FROM native_gateway_test_intents WHERE order_id=? AND user_id=? AND brand_id=?",[oid,...scope(s)]);
+     reservation.gateway_state=intent?.state??"review";
+     if(h.state==="held")actions=actions.filter(a=>a!=="record_payment"&&a!=="cancel");
+    }else if(h.state==="held"&&h.due===true)actions=actions.filter(a=>a!=="record_payment");
    }
   }
   return {...row,...reservation,actions};
@@ -220,7 +225,7 @@ export class NativeOrderOperations {
  }
  // Only called by trusted checkout expiry/settlement services after checking
  // exact order scope and deadline. The HTTP admin route cannot choose a reason.
- protected async transitionLocked(db:Db,s:OrderScope,oid:string,raw:any,op:string,fingerprint:string,reference:string|null,reason:"admin"|"expired"="admin"){
+ protected async transitionLocked(db:Db,s:OrderScope,oid:string,raw:any,op:string,fingerprint:string,reference:string|null,reason:"admin"|"expired"|"gateway_paid"|"gateway_expired"="admin"){
    const old=await this.receiptTx(db,s,op,fingerprint);if(old)return old;
    const [rows]=await db.query<any[]>(`SELECT c.stage,c.revision,o.status_pedido::text AS canonical,o.origem,o.data_pagamento,ROUND(o.valor_total*100)::bigint AS total_cents,m.business_status::text AS business,m.payment_status,m.delivery_status
     FROM native_order_control c JOIN commerce_orders o ON o.id=c.order_id AND o.user_id=c.user_id AND o.brand_id=c.brand_id
@@ -228,7 +233,7 @@ export class NativeOrderOperations {
     WHERE c.user_id=? AND c.brand_id=? AND c.order_id=? FOR UPDATE OF c,o,m`,[...scope(s),oid]);
    const cur=rows[0];if(!cur)fail("order_not_managed",404);
    if(Number(cur.revision)!==raw.revision)fail("revision_conflict",409);
-   const next=transitions[cur.stage]?.[raw.action];if(!next)fail("invalid_transition",409);
+   const next=reason==="gateway_paid"&&cur.stage==="awaiting_payment"&&raw.action==="record_payment"?"paid_gateway_test":transitions[cur.stage]?.[raw.action];if(!next)fail("invalid_transition",409);
    const pending=cur.stage==="awaiting_payment";
    if(cur.business!==labels[cur.stage]||cur.delivery_status!==delivery[cur.stage]||cur.canonical!==(pending?"aguardando_pagamento":"pago")||cur.payment_status!==(pending?"pending":"paid")||Boolean(cur.data_pagamento)===pending)fail("order_reconciliation_required",409);
    if(raw.action==="record_payment"&&raw.amount_cents!==Number(cur.total_cents))fail("amount_mismatch",409);
@@ -240,11 +245,14 @@ export class NativeOrderOperations {
        WHERE order_id=? AND user_id=? AND brand_id=? FOR UPDATE`,[oid,...scope(s)]);
      hold=holds[0]??null;
      if(hold&&hold.state!=="held")fail("reservation_reconciliation_required",409);
-     if(hold&&hold.due&&raw.action==="record_payment")fail("reservation_expired",409);
-     if(reason==="expired"&&(!hold||!hold.due||raw.action!=="cancel"))fail("reservation_not_due",409);
+     if(hold?.kind==="gateway_test"&&reason==="admin")fail("gateway_managed_payment",409);
+     if(hold?.kind!=="gateway_test"&&(reason==="gateway_paid"||reason==="gateway_expired"))fail("gateway_managed_payment",409);
+     if(hold&&hold.due&&raw.action==="record_payment"&&reason==="admin")fail("reservation_expired",409);
+     if(reason==="expired"&&(!hold||hold.kind==="gateway_test"||!hold.due||raw.action!=="cancel"))fail("reservation_not_due",409);
+     if(reason==="gateway_expired"&&(!hold||hold.kind!=="gateway_test"||raw.action!=="cancel"))fail("reservation_not_due",409);
     }
    }
-   if(reason==="expired"&&(!pending||!hold))fail("reservation_not_due",409);
+   if(reason!=="admin"&&(!pending||!hold))fail("reservation_not_due",409);
 
    if(reference){
     await db.query("SELECT pg_advisory_xact_lock(hashtext(?),hashtext(?))",[s.userId,s.brandId+":payment-reference:"+reference.toLowerCase()]);
@@ -273,7 +281,7 @@ export class NativeOrderOperations {
       }
      }
      await db.query(`UPDATE native_checkout_holds SET state=?,release_reason=?,coupon_released_at=CASE WHEN ? THEN NOW() ELSE coupon_released_at END,updated_at=NOW()
-       WHERE order_id=? AND user_id=? AND brand_id=? AND state='held'`,[next==="cancelled"?"released":"settled",next==="cancelled"?(reason==="expired"?"expired":"cancelled"):null,couponReleased,oid,...scope(s)]);
+       WHERE order_id=? AND user_id=? AND brand_id=? AND state='held'`,[next==="cancelled"?"released":"settled",next==="cancelled"?((reason==="expired"||reason==="gateway_expired")?"expired":"cancelled"):null,couponReleased,oid,...scope(s)]);
     }
 
    }
@@ -282,7 +290,7 @@ export class NativeOrderOperations {
    if(paid){
     const logistic=next==="in_transit"?"em_rota":delivery[next];
     const [ds]=await db.query<any[]>(`SELECT user_id,brand_id,logistic_status::text AS logistic_status FROM order_dispatch_status WHERE order_id=? FOR UPDATE`,[oid]);
-    if(next==="paid_manual"){
+    if(next==="paid_manual"||next==="paid_gateway_test"){
      if(ds.length)fail("dispatch_conflict",409);
      await db.query("INSERT INTO order_dispatch_status(order_id,user_id,brand_id,logistic_status) VALUES (?,?,?,?)",[oid,...scope(s),logistic]);
     }else{

@@ -218,7 +218,14 @@ class HttpStorefrontBackend implements StorefrontBackend, CheckoutBackend {
     Map<String, dynamic> body,
   ) async {
     if (!validStoreSlug(slug) ||
-        !['options', 'quote', 'submit', 'recover'].contains(action)) {
+        ![
+          'options',
+          'quote',
+          'submit',
+          'recover',
+          'gateway-start',
+          'gateway-status',
+        ].contains(action)) {
       throw const ApiFailure('Loja inválida.');
     }
     try {
@@ -254,6 +261,13 @@ class HttpStorefrontBackend implements StorefrontBackend, CheckoutBackend {
           'store_closed' => 'A loja está fechada para novos pedidos.',
           'email_required' => 'Informe o e-mail solicitado pela loja.',
           'payment_unavailable' => 'Forma de pagamento indisponível.',
+          'gateway_start_unconfirmed' =>
+            'Sessão de teste ainda não confirmada. Consulte o estado antes de tentar novamente.',
+          'gateway_test_amount' =>
+            'Valor fora do limite do piloto de pagamento.',
+          'gateway_disabled' => 'Pagamento de teste não habilitado.',
+          'gateway_managed_payment' =>
+            'Confira o estado no provedor antes de registrar pagamento.',
           'checkout_busy' =>
             'A loja está com pedidos pendentes. Tente mais tarde.',
           'invalid_phone' => 'Confira o telefone.',

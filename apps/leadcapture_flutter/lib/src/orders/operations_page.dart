@@ -17,6 +17,7 @@ String _money(dynamic x) {
 const _stage = {
   'awaiting_payment': 'Aguardando pagamento',
   'paid_manual': 'Recebimento registrado',
+  'paid_gateway_test': 'Pagamento de teste confirmado',
   'preparing': 'Em separação',
   'ready': 'Pronto para envio',
   'in_transit': 'Em rota',
@@ -954,6 +955,26 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
                   Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
+                      if (o['gateway_test'] == true) ...[
+                        const Text(
+                          'AMBIENTE DE TESTE',
+                          style: TextStyle(
+                            color: Colors.orange,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(switch (o['gateway_state']) {
+                          'paid_test' =>
+                            'Pagamento de teste verificado pelo provedor',
+                          'expired' =>
+                            'Sessão de teste expirada e reserva liberada',
+                          'open' =>
+                            'Aguardando pagamento no checkout hospedado',
+                          'review' => 'Conciliação do provedor em revisão',
+                          _ => 'Aguardando sessão de teste',
+                        }, style: const TextStyle(color: muted, fontSize: 12)),
+                        const SizedBox(height: 12),
+                      ],
                       const Text(
                         'Reserva de estoque',
                         style: TextStyle(
@@ -996,7 +1017,14 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
                       ),
                     ),
                     for (final entry in _stage.entries.where(
-                      (e) => !['cancelled', 'retired'].contains(e.key),
+                      (e) => ![
+                        'cancelled',
+                        'retired',
+                        if (o['gateway_test'] == true)
+                          'paid_manual'
+                        else
+                          'paid_gateway_test',
+                      ].contains(e.key),
                     ))
                       Padding(
                         padding: const EdgeInsets.symmetric(vertical: 7),

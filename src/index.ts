@@ -120,6 +120,7 @@ import adminAgentRoutes from "./routes/adminAgent";
 import masterRoutes from "./routes/master";
 import pushRoutes from "./routes/push";
 import stripeWebhookRoutes from "./routes/stripeWebhook";
+import nativeGatewayTestWebhookRoutes from "./routes/nativeGatewayTestWebhook";
 import publicSignupRoutes from "./routes/publicSignup";
 import adminEmailsRoutes from "./routes/adminEmails";
 import entitlementsRoutes from "./routes/entitlements";
@@ -189,6 +190,7 @@ app.use(requestContextMiddleware);
 // so HMAC/signature verification uses the exact raw body bytes (same pattern
 // as Tattoo AI `req.text()` and Stripe constructEvent).
 app.use("/api/stripe/webhook", stripeWebhookRoutes);
+app.use("/api/native-gateway-test/webhook", nativeGatewayTestWebhookRoutes);
 
 // Instagram/Meta webhooks — public, raw body, BEFORE json/auth/platformGuard.
 // Aliases: /api/meta/webhook (leadcapture), /api/instagram/webhook (Tattoo AI),

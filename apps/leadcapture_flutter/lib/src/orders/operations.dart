@@ -343,6 +343,7 @@ class OrderOpsController extends ChangeNotifier {
         ![
           'awaiting_payment',
           'paid_manual',
+          'paid_gateway_test',
           'preparing',
           'ready',
           'in_transit',

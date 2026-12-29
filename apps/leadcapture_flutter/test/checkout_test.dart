@@ -37,6 +37,11 @@ class CheckoutFake implements CheckoutBackend {
       .add(const Duration(minutes: 15))
       .toUtc()
       .toIso8601String();
+  bool gatewayAvailable = false,
+      gatewayChosen = false,
+      gatewayOpened = false,
+      gatewayPaid = false,
+      maliciousLink = false;
   Map<String, dynamic>? lastInput;
   String get operation => 'ab' * 32;
   @override
@@ -54,16 +59,22 @@ class CheckoutFake implements CheckoutBackend {
           'payment_timing': 'manual',
           'pickup_address': 'Rua QA 10',
           'delivery': true,
-          'payments': ['pix', 'cartao'],
+          'payments': [
+            'pix',
+            'cartao',
+            if (gatewayAvailable) 'cartao_online_teste',
+          ],
+          if (gatewayAvailable) 'gateway_test_available': true,
           if (timed) 'reservation_minutes': 15,
         };
       case 'quote':
         lastInput = body;
+        gatewayChosen = body['payment'] == 'cartao_online_teste';
         return {
           'store_id': 'store-aurora',
           'operation': operation,
           'quote_revision': 'cd' * 32,
-          'payment_timing': 'manual',
+          'payment_timing': gatewayChosen ? 'gateway_test' : 'manual',
           'items': [
             {
               'listing_id': 'kit',
@@ -78,7 +89,8 @@ class CheckoutFake implements CheckoutBackend {
           'shipping_cents': 0,
           'total_cents': altered ? 1 : 15000,
           'pickup_address': 'Rua QA 10',
-          if (timed) 'reservation_minutes': 15,
+          if (timed || gatewayChosen)
+            'reservation_minutes': gatewayChosen ? 45 : 15,
         };
       case 'submit':
         expect(receipt.record!['operation'], operation);
@@ -91,6 +103,19 @@ class CheckoutFake implements CheckoutBackend {
         expect(body['operation'], operation);
         if (committed) return result;
         return {'stage': body['retire'] == true ? 'retired' : 'unknown'};
+      case 'gateway-start':
+        expect(body['operation'], operation);
+        expect(gatewayChosen, true);
+        gatewayOpened = true;
+        return {
+          ...result,
+          'gateway_url': maliciousLink
+              ? 'https://evil.test/c/pay/cs_test_qa1234567890'
+              : 'https://checkout.stripe.com/c/pay/cs_test_qa1234567890',
+        };
+      case 'gateway-status':
+        expect(body['operation'], operation);
+        return result;
       default:
         throw StateError('unexpected $action');
     }
@@ -99,11 +124,27 @@ class CheckoutFake implements CheckoutBackend {
   Map<String, dynamic> get result => {
     'store_id': 'store-aurora',
     'order_id': 'order-qa',
-    'stage': expired ? 'cancelled' : 'awaiting_payment',
+    'stage': expired
+        ? 'cancelled'
+        : gatewayPaid
+        ? 'paid_gateway_test'
+        : 'awaiting_payment',
     'total_cents': 15000,
-    if (timed) ...{
+    if (gatewayChosen) ...{
+      'payment_timing': 'gateway_test',
+      'gateway_state': gatewayPaid
+          ? 'paid_test'
+          : gatewayOpened
+          ? 'open'
+          : 'reserved',
+    },
+    if (timed || gatewayChosen) ...{
       'reservation_expires_at': holdDeadline,
-      'reservation_state': expired ? 'released' : 'held',
+      'reservation_state': expired
+          ? 'released'
+          : gatewayPaid
+          ? 'settled'
+          : 'held',
       'reservation_release_reason': expired ? 'expired' : null,
     },
   };
@@ -121,6 +162,7 @@ Future<void> mount(
   ShopController shop,
   CheckoutFake api, {
   Size size = const Size(390, 844),
+  Future<bool> Function(Uri)? openGateway,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -134,6 +176,7 @@ Future<void> mount(
         accent: const Color(0xff315443),
         legacy: () {},
         storage: api.receipt,
+        openGateway: openGateway,
       ),
     ),
   );
@@ -159,6 +202,99 @@ Future<void> fill(WidgetTester t) async {
 }
 
 void main() {
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets(
+      'gateway teste explícito, link seguro e confirmação somente do servidor ${size.width}',
+      (t) async {
+        final shop = await setup(),
+            api = CheckoutFake()..gatewayAvailable = true;
+        final opened = <Uri>[];
+        await mount(
+          t,
+          shop,
+          api,
+          size: size,
+          openGateway: (uri) async {
+            opened.add(uri);
+            return true;
+          },
+        );
+        await t.enterText(find.byType(TextFormField).at(0), 'Cliente QA');
+        await t.enterText(find.byType(TextFormField).at(1), '85900000000');
+        await click(t, 'Continuar para entrega');
+        await click(t, 'Cartão online • TESTE');
+        await click(t, 'Autorizo o uso dos meus dados para este pedido.');
+        await click(t, 'Revisar pedido');
+        expect(
+          find.textContaining('Somente sandbox hospedado'),
+          findsOneWidget,
+        );
+        await click(t, r'Confirmar pedido • R$ 150,00');
+        expect(
+          find.text('AMBIENTE DE TESTE • Não use cartão real.'),
+          findsOneWidget,
+        );
+        expect(opened, isEmpty);
+        await click(t, 'Preparar sessão de teste');
+        expect(opened, isEmpty);
+        await click(t, 'Abrir pagamento de teste');
+        expect(opened.single.host, 'checkout.stripe.com');
+        expect(
+          find.textContaining('Pedido de teste reservado'),
+          findsOneWidget,
+        );
+        api.gatewayPaid = true;
+        await click(t, 'Atualizar confirmação');
+        expect(
+          find.textContaining('Pagamento de teste confirmado pelo provedor'),
+          findsOneWidget,
+        );
+        expect(api.calls.where((x) => x == 'submit').length, 1);
+        expect(t.takeException(), isNull);
+        await t.pumpWidget(const SizedBox());
+        shop.dispose();
+      },
+    );
+  }
+  testWidgets('checkout não abre link de pagamento fora de Stripe teste', (
+    t,
+  ) async {
+    final shop = await setup(),
+        api = CheckoutFake()
+          ..gatewayAvailable = true
+          ..maliciousLink = true;
+    final opened = <Uri>[];
+    await mount(
+      t,
+      shop,
+      api,
+      openGateway: (uri) async {
+        opened.add(uri);
+        return true;
+      },
+    );
+    await t.enterText(find.byType(TextFormField).at(0), 'Cliente QA');
+    await t.enterText(find.byType(TextFormField).at(1), '85900000000');
+    await click(t, 'Continuar para entrega');
+    await click(t, 'Cartão online • TESTE');
+    await click(t, 'Autorizo o uso dos meus dados para este pedido.');
+    await click(t, 'Revisar pedido');
+    await click(t, r'Confirmar pedido • R$ 150,00');
+    await click(t, 'Preparar sessão de teste');
+    expect(
+      find.textContaining('Link de pagamento de teste inválido'),
+      findsOneWidget,
+    );
+    expect(find.text('Abrir pagamento de teste'), findsNothing);
+    expect(opened, isEmpty);
+    await t.pumpWidget(const SizedBox());
+    shop.dispose();
+  });
+
   for (final size in [
     const Size(390, 844),
     const Size(820, 1180),

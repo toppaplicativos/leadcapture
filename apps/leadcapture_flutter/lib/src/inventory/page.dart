@@ -34,6 +34,7 @@ const _movements = {
 };
 const _stages = {
   'paid_manual': 'Recebimento registrado',
+  'paid_gateway_test': 'Pagamento de teste confirmado',
   'preparing': 'Em separação',
   'ready': 'Pronto para envio',
   'in_transit': 'Em rota',
@@ -1424,7 +1425,10 @@ class _InventoryPageState extends State<InventoryPage> {
                   children: [
                     for (final (keys, title) in [
                       (['ready'], 'Pronto para envio'),
-                      (['paid_manual', 'preparing'], 'Separação'),
+                      (
+                        ['paid_manual', 'paid_gateway_test', 'preparing'],
+                        'Separação',
+                      ),
                       (['in_transit'], 'Em rota'),
                       (['delivered'], 'Entregues'),
                     ])

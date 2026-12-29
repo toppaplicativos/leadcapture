@@ -2,6 +2,7 @@ import {createHash,createHmac,timingSafeEqual,randomUUID,randomBytes} from "cryp
 import {getPool} from "../config/database";
 import {NativeOrderOperations,OrderOperationError} from "./nativeOrderOperations";
 import {validSlug,storeSql,listingSql,product} from "./nativeStorefront";
+import {StripeTestGateway,NativeTestGateway,GatewayIntentIdentity,GatewaySnapshot,GatewayError,verifiedGatewayState,hostedTestUrl,verifyGatewayTestWebhook} from "./nativeStripeTestGateway";
 
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
 const reject=(code:string,status=400):never=>{throw new OrderOperationError(code,status);};
@@ -28,7 +29,7 @@ const cents=(v:any)=>v==null||v===""?NaN:Math.round(Number(v)*100);
 const asInt=(v:any)=>Number.isSafeInteger(v)&&v>=0;
 export function parseCheckout(v:any){
  keys(v,["items","customer","fulfillment","coupon","payment","consent","store_id"]);
- if(!id(v.store_id)||v.consent!==true||!["pix","cartao"].includes(v.payment))reject("invalid_input");
+ if(!id(v.store_id)||v.consent!==true||!["pix","cartao","cartao_online_teste"].includes(v.payment))reject("invalid_input");
  if(!Array.isArray(v.items)||!v.items.length||v.items.length>12)reject("invalid_cart");
  const seen=new Set();
  const items=v.items.map((x:any)=>{keys(x,["listing_id","quantity","price_cents"]);
@@ -56,6 +57,8 @@ type Input=ReturnType<typeof parseCheckout>;
 // Independent opt-in; no public write path exists without these registry entries,
 // database guards and server flag. Never treat a quote as a reservation or a payment.
 export class NativeCheckout extends NativeOrderOperations{
+ constructor(private readonly gateway:NativeTestGateway=new StripeTestGateway()){super();}
+
  private async transaction<T>(fn:(db:Db)=>Promise<T>):Promise<T>{
   const db=await this.pool().getConnection();
   try{await db.query("BEGIN");const result=await fn(db);await db.query("COMMIT");return result;}
@@ -69,7 +72,7 @@ export class NativeCheckout extends NativeOrderOperations{
   const [lock]=await db.query<any[]>(`SELECT s.id,s.brand_json,to_jsonb(s)->'settings_json' AS settings_json FROM storefront_stores s JOIN brand_units b ON b.id=s.brand_id
    WHERE s.id=? AND s.owner_user_id=? AND s.brand_id=? AND s.status='active' AND b.user_id=s.owner_user_id AND b.status='active' FOR SHARE OF s,b`,[s.id,s.owner_user_id,s.brand_id]);
   if(lock.length!==1)reject("store_not_found",404);
-  return {id:s.id,userId:s.owner_user_id,brandId:s.brand_id,storeOpen:json(lock[0].brand_json)?.status!=="fechado",collectEmail:json(lock[0].settings_json)?.checkout?.collect_email===true};
+  return {id:s.id,userId:s.owner_user_id,brandId:s.brand_id,slug:String(s.slug||slug),storeOpen:json(lock[0].brand_json)?.status!=="fechado",collectEmail:json(lock[0].settings_json)?.checkout?.collect_email===true};
  }
  private async policy(db:Db,s:{id:string;userId:string;brandId:string;storeOpen:boolean;collectEmail:boolean}){
   if(!s.storeOpen)reject("store_closed",409);
@@ -112,13 +115,21 @@ export class NativeCheckout extends NativeOrderOperations{
    if(holds.length>1)reject("checkout_disabled",403);
    if(holds[0]){holdMinutes=Number(holds[0].hold_minutes);if(!Number.isInteger(holdMinutes)||holdMinutes<5||holdMinutes>60)reject("checkout_disabled",403);}
   }
-  return {pickup:pickup.slice(0,400),prefixes:delivery?prefixes:[],delivery:delivery?Number(row.delivery_cents):null,limit:Number(row.pending_limit),payments:payments as string[],collectEmail:s.collectEmail,holdMinutes};
+  let gatewayAccount:string|null=null;
+  if(holdMinutes&&payments.includes("cartao")&&process.env.NATIVE_CHECKOUT_GATEWAY_TEST_ENABLED==="true"&&process.env.NATIVE_CHECKOUT_TEST_DB_ACK==="isolated-test-database"){
+   const acct=this.gateway.configuredAccount(),origin=this.gateway.returnOrigin();
+   if(acct&&origin){
+    const [enrolled]=await db.query<any[]>("SELECT provider_account FROM native_gateway_test_stores WHERE store_id=? AND user_id=? AND brand_id=? AND enabled=TRUE FOR SHARE",[s.id,s.userId,s.brandId]);
+    if(enrolled.length===1&&enrolled[0].provider_account===acct){gatewayAccount=acct;payments=[...payments,"cartao_online_teste"];}
+   }
+  }
+  return {pickup:pickup.slice(0,400),prefixes:delivery?prefixes:[],delivery:delivery?Number(row.delivery_cents):null,limit:Number(row.pending_limit),payments:payments as string[],collectEmail:s.collectEmail,holdMinutes,gatewayAccount};
  }
  async options(slug:string,storeId:string){
   return this.transaction(async db=>{
    const s=await this.store(db,slug,storeId),p=await this.policy(db,s);
    await this.releaseOneDue(db,s);
-   return {store_id:s.id,pickup_address:p.pickup||null,delivery:p.delivery!==null,payments:p.payments,payment_timing:"manual",coupon:"simple",collect_email:p.collectEmail,...(p.holdMinutes?{reservation_minutes:p.holdMinutes}:{})};
+   return {store_id:s.id,pickup_address:p.pickup||null,delivery:p.delivery!==null,payments:p.payments,payment_timing:"manual",coupon:"simple",collect_email:p.collectEmail,...(p.holdMinutes?{reservation_minutes:p.holdMinutes}:{}),...(p.gatewayAccount?{gateway_test_available:true,gateway_reservation_minutes:45}:{})};
   });
  }
  private async quoteLocked(db:Db,s:{id:string;userId:string;brandId:string},p:Awaited<ReturnType<NativeCheckout["policy"]>>,input:Input){
@@ -181,8 +192,11 @@ export class NativeCheckout extends NativeOrderOperations{
    couponId=c.id;
   }
   const total=subtotal-discount+shipping;if(total<1||total>9999999999)reject("invalid_total");
-  const result={store_id:s.id,items:mapped.map(({i,row},n)=>({listing_id:i.listing_id,name:lines[n].name,quantity:i.quantity,price_cents:i.price_cents,total_cents:lines[n].total_cents})),subtotal_cents:subtotal,discount_cents:discount,shipping_cents:shipping,total_cents:total,payment_timing:"manual",pickup_address:input.fulfillment.method==="pickup"?p.pickup:null,...(p.holdMinutes?{reservation_minutes:p.holdMinutes}:{})};
-  return {lines,couponId,result:{...result,quote_revision:hash([s,input,result,couponId])}};
+  const onlineTest=input.payment==="cartao_online_teste";
+  if(onlineTest&&(!p.gatewayAccount||total<100||total>1000000))reject("gateway_test_amount",409);
+  const reservationMinutes=onlineTest?45:p.holdMinutes;
+  const result={store_id:s.id,items:mapped.map(({i,row},n)=>({listing_id:i.listing_id,name:lines[n].name,quantity:i.quantity,price_cents:i.price_cents,total_cents:lines[n].total_cents})),subtotal_cents:subtotal,discount_cents:discount,shipping_cents:shipping,total_cents:total,payment_timing:onlineTest?"gateway_test":"manual",pickup_address:input.fulfillment.method==="pickup"?p.pickup:null,...(reservationMinutes?{reservation_minutes:reservationMinutes}:{})};
+  return {lines,couponId,result:{...result,quote_revision:hash([s,input,result,couponId,...(onlineTest?[p.gatewayAccount,this.gateway.returnOrigin()]:[])])}};
  }
  async publicQuote(slug:string,raw:any){const input=parseCheckout(raw);return this.transaction(async db=>{const s=await this.store(db,slug,input.store_id),p=await this.policy(db,s);await this.releaseOneDue(db,s);return {...(await this.quoteLocked(db,s,p,input)).result,operation:issueOperation(s.id)};});}
  private async operation(db:Db,s:{id:string;userId:string;brandId:string},key:string){
@@ -202,7 +216,7 @@ export class NativeCheckout extends NativeOrderOperations{
     WHERE c.order_id=? AND c.user_id=? AND c.brand_id=? AND h.store_id=? FOR UPDATE OF c`,[orderId,s.userId,s.brandId,s.id]);
   if(rows[0]?.stage!=="awaiting_payment")return false;
   const hold=await this.hold(db,s,orderId);
-  if(!hold||hold.state!=="held"||!hold.due)return false;
+  if(!hold||hold.kind==="gateway_test"||hold.state!=="held"||!hold.due)return false;
   await this.pilot(db,s);
   const op=hash(["native-checkout-expiry",orderId]).slice(0,32);
   const raw={revision:Number(rows[0].revision),action:"cancel",operation_id:op,confirm:true};
@@ -218,7 +232,7 @@ export class NativeCheckout extends NativeOrderOperations{
   await db.query("SAVEPOINT native_checkout_expiry_sweep");
   try {
    const [rows]=await db.query<any[]>(`SELECT c.order_id FROM native_order_control c JOIN native_checkout_holds h ON h.order_id=c.order_id AND h.user_id=c.user_id AND h.brand_id=c.brand_id
-     WHERE h.store_id=? AND h.user_id=? AND h.brand_id=? AND h.state='held' AND h.expires_at<=clock_timestamp() AND c.stage='awaiting_payment'
+     WHERE h.store_id=? AND h.user_id=? AND h.brand_id=? AND h.state='held' AND COALESCE(to_jsonb(h)->>'kind','manual')='manual' AND h.expires_at<=clock_timestamp() AND c.stage='awaiting_payment'
      ORDER BY h.expires_at,h.order_id FOR UPDATE OF c SKIP LOCKED LIMIT 1`,[s.id,s.userId,s.brandId]);
    if(rows[0])await this.expireLocked(db,s,rows[0].order_id);
    await db.query("RELEASE SAVEPOINT native_checkout_expiry_sweep");
@@ -235,7 +249,7 @@ export class NativeCheckout extends NativeOrderOperations{
   const due=await this.transaction(async db=>{
    const [rows]=await db.query<any[]>(`SELECT h.order_id,h.store_id,h.user_id,h.brand_id FROM native_checkout_holds h
     JOIN native_order_control c ON c.order_id=h.order_id AND c.user_id=h.user_id AND c.brand_id=h.brand_id
-    WHERE h.state='held' AND h.expires_at<=clock_timestamp() AND c.stage='awaiting_payment' ORDER BY h.expires_at,h.order_id LIMIT ?`,[limit]);
+    WHERE h.state='held' AND COALESCE(to_jsonb(h)->>'kind','manual')='manual' AND h.expires_at<=clock_timestamp() AND c.stage='awaiting_payment' ORDER BY h.expires_at,h.order_id LIMIT ?`,[limit]);
    return rows;
   });
   let released=0,review=0;
@@ -245,10 +259,223 @@ export class NativeCheckout extends NativeOrderOperations{
   }
   return {checked:due.length,released,review};
  }
+ private async gatewayIntent(db:Db,s:{id:string;userId:string;brandId:string},orderId:string,lock=false){
+  const [rows]=await db.query<any[]>(`SELECT *,expires_at<=clock_timestamp() AS due,
+    last_attempt_at>clock_timestamp()-interval '20 seconds' AS recently_attempted,
+    expires_at>clock_timestamp()+interval '31 minutes' AS start_window
+    FROM native_gateway_test_intents WHERE order_id=? AND store_id=? AND user_id=? AND brand_id=?`+(lock?" FOR UPDATE":""),[orderId,s.id,s.userId,s.brandId]);
+  return rows[0]??null;
+ }
+ private async lockGateway(db:Db,s:{id:string;userId:string;brandId:string},orderId:string){
+  // Match the admin transition lock order: canonical order before intent/hold.
+  const [orders]=await db.query<any[]>("SELECT stage,revision FROM native_order_control WHERE order_id=? AND user_id=? AND brand_id=? FOR UPDATE",[orderId,s.userId,s.brandId]);
+  if(!orders[0])reject("store_not_found",404);
+  const intent=await this.gatewayIntent(db,s,orderId,true);
+  if(!intent)reject("gateway_not_found",404);
+  return {intent,order:orders[0]};
+ }
+ private async gatewayContext(db:Db,slug:string,raw:any){
+  keys(raw,["store_id","operation"]);
+  if(!id(raw.store_id)||!secret(raw.operation))reject("invalid_operation");
+  const s=await this.store(db,slug,raw.store_id);verifyOperation(s.id,raw.operation);
+  const old=await this.operation(db,s,hash(raw.operation));
+  const result=old?json(old.result):null;
+  if(!result||result.payment_timing!=="gateway_test"||!id(result.order_id))reject("gateway_not_found",404);
+  return {s,result};
+ }
+ private async gatewayResponse(db:Db,s:{id:string;userId:string;brandId:string},result:any,includeUrl=false){
+  const data=await this.receiptStatus(db,s,result);
+  if(includeUrl){
+   const i=await this.gatewayIntent(db,s,result.order_id);
+   if(i?.state==="open"&&!i.due){
+    const url=hostedTestUrl(i.hosted_url,i.provider_session_id);
+    if(url)return {...data,gateway_url:url};
+   }
+  }
+  return data;
+ }
+ private async markGatewayReview(s:{id:string;userId:string;brandId:string},orderId:string,code:string){
+  // Never overwrite an already verified terminal state on a late failure.
+  await this.transaction(async db=>{
+   const {intent:i}=await this.lockGateway(db,s,orderId);
+   if(i.state==="paid_test"||i.state==="expired")return;
+   await db.query("UPDATE native_gateway_test_intents SET state='review',error_code=?,last_checked_at=clock_timestamp(),updated_at=NOW() WHERE id=? AND order_id=? AND user_id=? AND brand_id=?",[code,i.id,orderId,s.userId,s.brandId]);
+  }).catch(()=>undefined);
+ }
+ private async finalizeGateway(db:Db,s:{id:string;userId:string;brandId:string},i:any,order:any,state:"paid_test"|"expired",paymentId:string|null){
+  if(order.stage!=="awaiting_payment")reject("gateway_order_reconciliation",409);
+  await this.pilot(db,s);
+  const op=hash(["gateway-test",i.id,state]).slice(0,32);
+  const ref=state==="paid_test"?"stripe_test:"+paymentId:null;
+  const raw={revision:Number(order.revision),action:state==="paid_test"?"record_payment":"cancel",operation_id:op,
+   confirm:true,...(state==="paid_test"?{amount_cents:Number(i.amount_cents),payment_reference:ref}:{})};
+  await this.transitionLocked(db,s,i.order_id,raw,op,hash(["gateway-test",i.id,state,paymentId]),ref,state==="paid_test"?"gateway_paid":"gateway_expired");
+  await db.query("UPDATE native_gateway_test_intents SET state=?,provider_payment_id=?,hosted_url=NULL,error_code=NULL,updated_at=NOW() WHERE id=? AND order_id=? AND user_id=? AND brand_id=?",[state,paymentId,i.id,i.order_id,s.userId,s.brandId]);
+ }
+ private async recordGatewaySnapshot(s:{id:string;userId:string;brandId:string},result:any,expected:GatewayIntentIdentity,raw:GatewaySnapshot){
+  const verified=verifiedGatewayState(expected,raw);
+  return this.transaction(async db=>{
+   const {intent:i,order}=await this.lockGateway(db,s,result.order_id);
+   if(i.id!==expected.id||i.provider_account!==expected.provider_account||i.amount_cents!==expected.amount_cents||
+      (i.provider_session_id&&i.provider_session_id!==verified.sessionId))reject("gateway_snapshot_mismatch",409);
+   if(i.state==="paid_test"||i.state==="expired")return this.gatewayResponse(db,s,result);
+   // The provider identifier is durably bound before settlement and cannot be
+   // silently replaced. Unique constraints guard cross-order payment reuse.
+   await db.query("UPDATE native_gateway_test_intents SET provider_session_id=?,updated_at=NOW() WHERE id=? AND order_id=? AND user_id=? AND brand_id=?",[verified.sessionId,i.id,i.order_id,s.userId,s.brandId]);
+   if(verified.state==="open"){
+    await db.query("UPDATE native_gateway_test_intents SET state='open',hosted_url=?,error_code=NULL,updated_at=NOW() WHERE id=? AND order_id=? AND user_id=? AND brand_id=?",[verified.url,i.id,i.order_id,s.userId,s.brandId]);
+   }else await this.finalizeGateway(db,s,i,order,verified.state,verified.paymentId);
+   return this.gatewayResponse(db,s,result,true);
+  });
+ }
+ async gatewayStart(slug:string,raw:any){
+  const prep=await this.transaction(async db=>{
+   const {s,result}=await this.gatewayContext(db,slug,raw);
+   const {intent:i,order}=await this.lockGateway(db,s,result.order_id);
+   if(i.state==="paid_test"||i.state==="expired")return {s,result,response:await this.gatewayResponse(db,s,result)};
+   if(i.provider_session_id)return {s,result,existing:true};
+   // No new provider creation after the start window. A claim whose result
+   // is lost is never treated as “no payment” or automatically released.
+   if(i.due&&i.state==="reserved"&&!i.started_at){
+    await this.finalizeGateway(db,s,i,order,"expired",null);
+    return {s,result,response:await this.gatewayResponse(db,s,result)};
+   }
+   if(!i.start_window){
+    if(i.started_at)await db.query("UPDATE native_gateway_test_intents SET state='review',error_code='start_unconfirmed',updated_at=NOW() WHERE id=?",[i.id]);
+    return {s,result,response:await this.gatewayResponse(db,s,result)};
+   }
+   if(i.recently_attempted)return {s,result,response:await this.gatewayResponse(db,s,result)};
+   const policy=await this.policy(db,s);
+   if(policy.gatewayAccount!==i.provider_account||order.stage!=="awaiting_payment")reject("gateway_disabled",403);
+   await db.query("UPDATE native_gateway_test_intents SET state='starting',started_at=COALESCE(started_at,NOW()),last_attempt_at=NOW(),updated_at=NOW() WHERE id=? AND user_id=? AND brand_id=?",[i.id,s.userId,s.brandId]);
+   return {s,result,intent:i as GatewayIntentIdentity};
+  });
+  if(prep.response)return prep.response;
+  if(prep.existing)return this.gatewayStatus(slug,raw);
+  const i=prep.intent!;
+  let snapshot:GatewaySnapshot;
+  try{snapshot=await this.gateway.create(i);}
+  catch(e:any){await this.markGatewayReview(prep.s,i.order_id,e instanceof GatewayError?e.code:"gateway_unavailable");reject("gateway_start_unconfirmed",503);}
+  try{return await this.recordGatewaySnapshot(prep.s,prep.result,i,snapshot!);}
+  catch(e:any){await this.markGatewayReview(prep.s,i.order_id,e instanceof GatewayError?e.code:"gateway_reconciliation_required");reject("gateway_start_unconfirmed",503);}
+ }
+ async gatewayStatus(slug:string,raw:any){
+  const prep=await this.transaction(async db=>{
+   const {s,result}=await this.gatewayContext(db,slug,raw),{intent:i,order}=await this.lockGateway(db,s,result.order_id);
+   if(i.state==="paid_test"||i.state==="expired")return {s,result,response:await this.gatewayResponse(db,s,result)};
+   if(!i.provider_session_id){
+    if(i.due&&i.state==="reserved"&&!i.started_at)await this.finalizeGateway(db,s,i,order,"expired",null);
+    else if(i.due&&i.started_at)await db.query("UPDATE native_gateway_test_intents SET state='review',error_code='start_unconfirmed',updated_at=NOW() WHERE id=?",[i.id]);
+    return {s,result,response:await this.gatewayResponse(db,s,result)};
+   }
+   return {s,result,intent:i};
+  });
+  if(prep.response)return prep.response;
+  return this.reconcileRemote(prep.s,prep.result,prep.intent!);
+ }
+ private async reconcileRemote(s:{id:string;userId:string;brandId:string},result:any,i:any){
+  try{
+   // Read-only provider status is retrievable; only a verified terminal
+   // state is allowed to mutate the order. Do not trust browser redirects.
+   let raw=await this.gateway.retrieve(i,i.provider_session_id);
+   const snapshot=verifiedGatewayState(i,raw);
+   if(snapshot.state==="open"&&i.due){
+    await this.gateway.expire(i,i.provider_session_id).catch(()=>undefined);
+    raw=await this.gateway.retrieve(i,i.provider_session_id);
+   }
+   const verified=await this.recordGatewaySnapshot(s,result,i,raw);
+   await this.transaction(async db=>{
+    await db.query("UPDATE native_gateway_test_intents SET last_checked_at=clock_timestamp() WHERE id=? AND user_id=? AND brand_id=?",[i.id,s.userId,s.brandId]);
+   });
+   return verified;
+  }catch(e:any){
+   await this.markGatewayReview(s,i.order_id,e instanceof GatewayError?e.code:"gateway_reconciliation_required");
+   return this.transaction(db=>this.gatewayResponse(db,s,result));
+  }
+ }
+ private async gatewayStoredContext(db:Db,intentId:string){
+  const [rows]=await db.query<any[]>(`SELECT i.*,r.result FROM native_gateway_test_intents i
+    JOIN native_checkout_receipts r ON r.order_id=i.order_id AND r.store_id=i.store_id AND r.user_id=i.user_id AND r.brand_id=i.brand_id
+    JOIN storefront_stores t ON t.id=i.store_id AND t.owner_user_id=i.user_id AND t.brand_id=i.brand_id
+    JOIN brand_units b ON b.id=i.brand_id AND b.user_id=i.user_id
+    WHERE i.id=?`,[intentId]);
+  if(rows.length!==1)return null;
+  const row=rows[0],result=json(row.result);
+  if(!result||result.order_id!==row.order_id||result.payment_timing!=="gateway_test")reject("gateway_reconciliation_required",409);
+  return {s:{id:row.store_id,userId:row.user_id,brandId:row.brand_id},result,row};
+ }
+ async gatewayWebhook(raw:Buffer,signature:unknown){
+  if(process.env.NATIVE_CHECKOUT_GATEWAY_TEST_ENABLED!=="true"||process.env.NATIVE_CHECKOUT_TEST_DB_ACK!=="isolated-test-database"||!this.gateway.configuredAccount())reject("gateway_disabled",403);
+  let event:ReturnType<typeof verifyGatewayTestWebhook>;
+  try{event=verifyGatewayTestWebhook(raw,signature,process.env.NATIVE_STRIPE_TEST_WEBHOOK_SECRET??"");}
+  catch{reject("gateway_webhook_invalid",400);}
+  if(!event!)return {received:true};
+  if(event.account&&event.account!==this.gateway.configuredAccount())reject("gateway_account_mismatch",403);
+  const prep=await this.transaction(async db=>{
+   const [seen]=await db.query<any[]>("SELECT event_id FROM native_gateway_test_events WHERE event_id=?",[event!.eventId]);
+   if(seen.length)return null;
+   const context=await this.gatewayStoredContext(db,event!.intentId);
+   if(!context)return null;
+   const {s,result}=context,{intent:i}=await this.lockGateway(db,s,result.order_id);
+   if(i.provider_account!==this.gateway.configuredAccount()||!i.started_at||(i.provider_session_id&&i.provider_session_id!==event!.sessionId))reject("gateway_snapshot_mismatch",409);
+   return {s,result,i};
+  });
+  if(!prep)return {received:true};
+  try{
+   // The signed webhook may recover a session ID if its creation response
+   // was interrupted; retrieve the provider object and verify all fields.
+   const snapshot=await this.gateway.retrieve(prep.i,event!.sessionId);
+   if(verifiedGatewayState(prep.i,snapshot).state==="open")reject("gateway_webhook_unconfirmed",503);
+   await this.recordGatewaySnapshot(prep.s,prep.result,prep.i,snapshot);
+   await this.transaction(async db=>{
+    await db.query("INSERT INTO native_gateway_test_events(event_id,intent_id) VALUES (?,?) ON CONFLICT(event_id) DO NOTHING",[event!.eventId,prep.i.id]);
+   });
+   return {received:true};
+  }catch(e:any){
+   await this.markGatewayReview(prep.s,prep.i.order_id,e instanceof GatewayError?e.code:"gateway_reconciliation_required");
+   reject("gateway_webhook_unconfirmed",503);
+  }
+ }
+ async gatewaySweep(limit=10){
+  if(process.env.NATIVE_CHECKOUT_GATEWAY_TEST_WORKER_ENABLED!=="true"||process.env.NATIVE_CHECKOUT_TEST_DB_ACK!=="isolated-test-database"||!this.gateway.configuredAccount())reject("gateway_worker_disabled",403);
+  if(!Number.isInteger(limit)||limit<1||limit>20)reject("invalid_limit");
+  const ids=await this.transaction(async db=>{
+   const [rows]=await db.query<any[]>(`SELECT id FROM native_gateway_test_intents WHERE provider_account=? AND state NOT IN ('paid_test','expired')
+    AND (expires_at<=clock_timestamp() OR provider_session_id IS NOT NULL)
+    AND (last_checked_at IS NULL OR last_checked_at<clock_timestamp()-interval '60 seconds') ORDER BY expires_at,id LIMIT ?`,[this.gateway.configuredAccount(),limit]);
+   return rows;
+  });
+  let paid=0,expired=0,review=0,pending=0;
+  for(const item of ids){
+   try{
+    const prep=await this.transaction(async db=>{
+     const context=await this.gatewayStoredContext(db,item.id);
+     if(!context)return null;
+     const {s,result}=context,{intent:i,order}=await this.lockGateway(db,s,result.order_id);
+     if(i.state==="paid_test"||i.state==="expired")return {s,result,response:await this.gatewayResponse(db,s,result)};
+     await db.query("UPDATE native_gateway_test_intents SET last_checked_at=clock_timestamp() WHERE id=? AND user_id=? AND brand_id=?",[i.id,s.userId,s.brandId]);
+     if(!i.provider_session_id){
+      if(i.due&&i.state==="reserved"&&!i.started_at)await this.finalizeGateway(db,s,i,order,"expired",null);
+      else if(i.due&&i.started_at)await db.query("UPDATE native_gateway_test_intents SET state='review',error_code='start_unconfirmed',updated_at=NOW() WHERE id=?",[i.id]);
+      return {s,result,response:await this.gatewayResponse(db,s,result)};
+     }
+     return {s,result,intent:i};
+    });
+    if(!prep)continue;
+    const data=prep.response??await this.reconcileRemote(prep.s,prep.result,prep.intent);
+    if(data.gateway_state==="paid_test")paid++;
+    else if(data.gateway_state==="expired")expired++;
+    else if(data.gateway_state==="review")review++;
+    else pending++;
+   }catch{review++;}
+  }
+  return {checked:ids.length,paid,expired,review,pending};
+ }
+
  private async receiptStatus(db:Db,s:{id:string;userId:string;brandId:string},result:any){
   if(result.stage==="retired")return result;
   let hold=await this.hold(db,s,result.order_id);
-  if(hold?.state==="held"&&hold.due){
+  if(hold?.state==="held"&&hold.kind!=="gateway_test"&&hold.due){
    // Only on operator-enabled holds. If stock reconciliation cannot be
    // verified, fail this response and keep the durable receipt for recovery.
    await this.expireLocked(db,s,result.order_id);
@@ -256,7 +483,13 @@ export class NativeCheckout extends NativeOrderOperations{
   }
   const [control]=await db.query<any[]>("SELECT stage FROM native_order_control WHERE order_id=? AND user_id=? AND brand_id=?",[result.order_id,s.userId,s.brandId]);
   if(control.length!==1)reject("checkout_unavailable",503);
-  return {...result,stage:control[0].stage,...(hold?{reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:hold.state,reservation_release_reason:hold.release_reason}: {})};
+  let gatewayState:any={};
+  if(hold?.kind==="gateway_test"){
+   const intent=await this.gatewayIntent(db,s,result.order_id);
+   if(!intent)reject("checkout_unavailable",503);
+   gatewayState={gateway_state:intent.state,payment_timing:"gateway_test"};
+  }
+  return {...result,stage:control[0].stage,...(hold?{reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:hold.state,reservation_release_reason:hold.release_reason}: {}),...gatewayState};
  }
  async recover(slug:string,raw:any){
   keys(raw,["store_id","operation","retire"]);if(!secret(raw.operation)||typeof raw.retire!=="boolean")reject("invalid_operation");
@@ -288,7 +521,7 @@ export class NativeCheckout extends NativeOrderOperations{
    const buyer=input.customer;
    await db.query("INSERT INTO native_order_control(order_id,user_id,brand_id,stage) VALUES (?,?,?,'awaiting_payment')",[oid,s.userId,s.brandId]);
    await db.query(`INSERT INTO commerce_orders(id,user_id,brand_id,valor_total,subtotal,desconto,cupom_codigo,forma_pagamento,status_pedido,origem,customer_name,customer_phone,customer_email,checkout_token,checkout_expires_at,payment_link,data_criacao)
-     VALUES (?,?,?,?,?,?,?,?,'aguardando_pagamento','checkout_web',?,?,?,?,NOW()-INTERVAL '1 minute',NULL,NOW())`,[oid,s.userId,s.brandId,q.result.total_cents/100,q.result.subtotal_cents/100,q.result.discount_cents/100,input.coupon||null,input.payment,buyer.name,buyer.phone,buyer.email||null,randomBytes(32).toString("hex")]);
+     VALUES (?,?,?,?,?,?,?,?,'aguardando_pagamento','checkout_web',?,?,?,?,NOW()-INTERVAL '1 minute',NULL,NOW())`,[oid,s.userId,s.brandId,q.result.total_cents/100,q.result.subtotal_cents/100,q.result.discount_cents/100,input.coupon||null,input.payment==="cartao_online_teste"?"cartao":input.payment,buyer.name,buyer.phone,buyer.email||null,randomBytes(32).toString("hex")]);
    for(const line of q.lines){
     await db.query("INSERT INTO commerce_order_items(order_id,product_id,nome,quantidade,valor_unitario,valor_total,metadata_json) VALUES (?,?,?,?,?,?,?::jsonb)",[oid,line.id,line.name,line.quantity,line.price_cents/100,line.total_cents/100,JSON.stringify(line.metadata)]);
     await db.query("INSERT INTO native_order_allocations(order_id,user_id,brand_id,product_id,quantity,tracked) VALUES (?,?,?,?,?,TRUE)",[oid,s.userId,s.brandId,line.id,line.quantity]);
@@ -306,13 +539,25 @@ export class NativeCheckout extends NativeOrderOperations{
    await db.query(`INSERT INTO order_management_timeline(order_id,user_id,brand_id,status,event_key,actor_type,payload_json) VALUES (?,?,?,'aguardando_pagamento','native.checkout.created','customer','{}'::jsonb)`,[oid,s.userId,s.brandId]);
    await db.query("INSERT INTO native_order_notices(id,user_id,brand_id,order_id,event) VALUES (?,?,?,?,'awaiting_payment')",[randomUUID(),s.userId,s.brandId,oid]);
    let holdResult:Record<string,any>={};
-   if(p.holdMinutes){
-    await db.query(`INSERT INTO native_checkout_holds(order_id,store_id,user_id,brand_id,expires_at)
-      VALUES (?,?,?,?,clock_timestamp()+make_interval(mins=>?))`,[oid,s.id,s.userId,s.brandId,p.holdMinutes]);
+   const onlineTest=input.payment==="cartao_online_teste";
+   const minutes=onlineTest?45:p.holdMinutes;
+   if(minutes){
+    if(onlineTest){
+     await db.query(`INSERT INTO native_checkout_holds(order_id,store_id,user_id,brand_id,expires_at,kind)
+       VALUES (?,?,?,?,date_trunc('second',clock_timestamp())+make_interval(mins=>?),'gateway_test')`,[oid,s.id,s.userId,s.brandId,minutes]);
+    }else await db.query(`INSERT INTO native_checkout_holds(order_id,store_id,user_id,brand_id,expires_at)
+      VALUES (?,?,?,?,clock_timestamp()+make_interval(mins=>?))`,[oid,s.id,s.userId,s.brandId,minutes]);
     const hold=await this.hold(db,s,oid);if(!hold)reject("checkout_unavailable",503);
     holdResult={reservation_expires_at:new Date(hold.expires_at).toISOString(),reservation_state:"held",reservation_release_reason:null};
+    if(onlineTest){
+     const origin=this.gateway.returnOrigin();if(!origin||!p.gatewayAccount)reject("gateway_disabled",403);
+     const returnUrl=new URL("/vitrine/"+encodeURIComponent(s.slug),origin!).toString();
+     await db.query(`INSERT INTO native_gateway_test_intents(id,order_id,store_id,user_id,brand_id,provider_account,amount_cents,currency,method,expires_at,return_url)
+       VALUES (?,?,?,?,?,?,?,'brl','card',?,?)`,[randomUUID(),oid,s.id,s.userId,s.brandId,p.gatewayAccount,q.result.total_cents,hold.expires_at,returnUrl]);
+     holdResult.gateway_state="reserved";
+    }
    }
-   const result={order_id:oid,stage:"awaiting_payment",total_cents:q.result.total_cents,store_id:s.id,payment_timing:"manual",...holdResult};
+   const result={order_id:oid,stage:"awaiting_payment",total_cents:q.result.total_cents,store_id:s.id,payment_timing:onlineTest?"gateway_test":"manual",...holdResult};
    await db.query("INSERT INTO native_checkout_receipts(store_id,user_id,brand_id,operation_hash,fingerprint,order_id,result) VALUES (?,?,?,?,?,?,?::jsonb)",[s.id,s.userId,s.brandId,key,fingerprint,oid,JSON.stringify(result)]);
    return result;
   });

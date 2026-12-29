@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../backend.dart';
 import '../design.dart';
+import '../operations/readiness.dart';
 import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
@@ -33,11 +34,13 @@ class CampaignsPage extends StatefulWidget {
     required this.workspace,
     required this.api,
     required this.onLogout,
+    this.readinessApi,
   });
   final Session session;
   final WorkspaceBackend workspace;
   final CampaignBackend api;
   final Future<void> Function() onLogout;
+  final ReadinessBackend? readinessApi;
   @override
   State<CampaignsPage> createState() => _CampaignsPageState();
 }
@@ -48,6 +51,33 @@ class _CampaignsPageState extends State<CampaignsPage> {
     widget.workspace,
     widget.api,
   )..initialize();
+  late final ReadinessBackend? readinessApi =
+      widget.readinessApi ??
+      (widget.api is HttpCampaignBackend
+          ? HttpReadinessBackend(
+              client: (widget.api as HttpCampaignBackend).client,
+              origin: (widget.api as HttpCampaignBackend).origin,
+            )
+          : null);
+  Future<void> showReadiness() async {
+    final api = readinessApi, brand = c.brand;
+    if (api == null || brand == null) return;
+    final action = await openReadiness(
+      context,
+      api: api,
+      session: widget.session,
+      brand: brand.id,
+      brandName: brand.name,
+      originArea: 'campaigns',
+    );
+    if (!mounted || c.brand?.id != brand.id || action == null) return;
+    if (action == 'campaigns' || action == 'campaign_history') {
+      await changeTab(action == 'campaign_history' ? 0 : 1);
+    } else if (action == 'automations' || action == 'automation_history') {
+      await navigate('/automacoes');
+    }
+  }
+
   final search = TextEditingController();
   int tab = 0;
   String filter = 'all';
@@ -357,6 +387,10 @@ class _CampaignsPageState extends State<CampaignsPage> {
           'Central de campanhas',
           'Histórico registrado e planejamento multicanal',
         ),
+        if (readinessApi != null) ...[
+          const SizedBox(height: 12),
+          ReadinessEntry(onTap: c.writing ? null : showReadiness),
+        ],
         const SizedBox(height: 14),
         Row(
           children: [

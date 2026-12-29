@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../backend.dart';
 import '../design.dart';
+import '../operations/readiness.dart';
 import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
@@ -32,6 +33,7 @@ class AutomationsPage extends StatefulWidget {
     required this.workspace,
     required this.api,
     required this.onLogout,
+    this.readinessApi,
     this.draftApi,
   });
   final Session session;
@@ -39,6 +41,7 @@ class AutomationsPage extends StatefulWidget {
   final AutomationBackend api;
   final AutomationDraftBackend? draftApi;
   final Future<void> Function() onLogout;
+  final ReadinessBackend? readinessApi;
   @override
   State<AutomationsPage> createState() => _AutomationsPageState();
 }
@@ -49,6 +52,35 @@ class _AutomationsPageState extends State<AutomationsPage> {
     widget.workspace,
     widget.api,
   )..initialize();
+  late final ReadinessBackend? readinessApi =
+      widget.readinessApi ??
+      (widget.api is HttpAutomationBackend
+          ? HttpReadinessBackend(
+              client: (widget.api as HttpAutomationBackend).client,
+              origin: (widget.api as HttpAutomationBackend).origin,
+            )
+          : null);
+  Future<void> showReadiness() async {
+    final api = readinessApi, brand = c.brand;
+    if (api == null || brand == null) return;
+    final action = await openReadiness(
+      context,
+      api: api,
+      session: widget.session,
+      brand: brand.id,
+      brandName: brand.name,
+      originArea: 'automations',
+    );
+    if (!mounted || c.brand?.id != brand.id || action == null) return;
+    if (action == 'automations' || action == 'automation_history') {
+      await changeTab(
+        action == 'automation_history' || draftApi == null ? 0 : 3,
+      );
+    } else if (action == 'campaigns' || action == 'campaign_history') {
+      await navigate('/campanhas');
+    }
+  }
+
   final search = TextEditingController(),
       message = TextEditingController(text: 'Olá, gostaria de saber mais.'),
       window = TextEditingController(text: '0'),
@@ -371,6 +403,10 @@ class _AutomationsPageState extends State<AutomationsPage> {
               ? 'Gatilhos, limites e execuções registradas'
               : 'Modelos disponíveis e configuração registrada na marca',
         ),
+        if (readinessApi != null) ...[
+          const SizedBox(height: 12),
+          ReadinessEntry(onTap: showReadiness),
+        ],
         const SizedBox(height: 13),
         Row(
           children: [

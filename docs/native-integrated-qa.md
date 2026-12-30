@@ -108,3 +108,20 @@ produção deve ser modificado pelo servidor de homologação.
 - Build web separado com API padrão de produção: 46 arquivos, 36.224.428
   bytes brutos, auditoria estática sem questões e sem marcadores de QA.
   O build é candidato, não foi publicado ou conectado a dados reais.
+
+### Extensão de integração R47
+A automação e seu editor de rascunhos foram adicionados ao mesmo fixture
+com handlers Express reais. Em outras três jornadas Chromium, a navegação
+passou também por /automacoes e confirmou um rascunho e uma definição
+fictícios, ambos com execução desabilitada. Não há confirmação de conexão
+WhatsApp ou de automação real. Total: nove jornadas de navegador, sendo
+três da versão anterior e seis da versão R47 (a última série com automações).
+
+### Higiene antes da publicação
+Quatro scripts de manutenção legados continham uma conexão de banco
+literal. Eles agora exigem DATABASE_URL presente no ambiente e não
+possuem fallback; teste e syntax check sem abrir conexão. O histórico Git
+e versões implantadas não foram alterados; cabe ao responsável pelo
+Supabase confirmar a conta, rotacionar a senha antiga e atualizar os
+serviços autorizados de forma coordenada. Não reescrever histórico nem
+rotacionar credenciais sem essa janela de manutenção.

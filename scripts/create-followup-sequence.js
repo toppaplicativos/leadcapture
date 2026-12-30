@@ -21,8 +21,11 @@
 const { Pool } = require('pg');
 const { randomUUID } = require('crypto');
 
+if (!process.env.DATABASE_URL?.trim()) {
+  throw new Error('DATABASE_URL é obrigatória; configure o ambiente autorizado.');
+}
 const pool = new Pool({
-  connectionString: 'postgresql://postgres.pkgqdewqaonkzhzprpgq:%40Milionarios2026@aws-1-us-east-2.pooler.supabase.com:5432/postgres',
+  connectionString: process.env.DATABASE_URL,
   ssl: { rejectUnauthorized: false },
 });
 

@@ -3,7 +3,7 @@ import {getPool} from "../config/database";
 import {OrderOperationError} from "./nativeOrderOperations";
 import {parseBlocks,parseStrategy} from "./nativeCampaignPlanning";
 import {fakeQaStatus,projectQaStatus,qaStatuses,qaStatusScenarios} from "./nativeCampaignSandboxStatus";
-import {quotaConfig,quotaOperation,quotaCampaignAttempt,quotaPeriod,reserveQuota,settleQuota} from "./nativeSharedQuota";
+import {qaSupervisorAllows,type QaSupervisorFence,quotaConfig,quotaOperation,quotaCampaignAttempt,quotaPeriod,reserveQuota,settleQuota} from "./nativeSharedQuota";
 import type {CampaignScope} from "./nativeCampaignPlanning";
 
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
@@ -19,7 +19,7 @@ const runKey=(s:CampaignScope,id:string)=>[s.userId,s.brandId,id];
 const actions=["start","pause","stop","process","reconcile","retry","withdraw","grant_consent","authorize_channel","revoke_channel","approve_review"] as const;
 const scenarios=["normal","lost_ack","not_accepted","interrupted","callback_only"] as const;
 type Command={run_id:string;operation_id:string;revision:number;action:typeof actions[number];scenario:typeof scenarios[number]|null;actor:number|null};
-export type SandboxWorkerFence={id:string;leaseToken:string};
+export type SandboxWorkerFence={id:string;leaseToken:string;supervisor?:QaSupervisorFence};
 type Lease={seq:number;attempt:number;token:string;scenario:typeof scenarios[number];channelRevision?:number;quotaOperation?:string;quotaMonth?:string};
 const runCols="id,plan_id,plan_version,plan_fingerprint,title,account,actor_count,block_count,omitted_count,state,revision,created_at,updated_at,coalesce((to_jsonb(native_campaign_sandbox_runs)->>'integrated')::boolean,false) AS integrated,to_jsonb(native_campaign_sandbox_runs)->>'gate_last_block' AS gate_last_block,coalesce((to_jsonb(native_campaign_sandbox_runs)->>'quota_required')::boolean,false) AS quota_required";
 
@@ -289,7 +289,7 @@ export class NativeCampaignSandbox{
  private async workerAllowed(db:Db,s:CampaignScope,c:Command,fence:SandboxWorkerFence){
   if(!uuid(fence.id)||!fence.leaseToken||c.operation_id!==fence.id||c.action!=="process"||c.scenario!=="normal"||process.env.NATIVE_QA_WORKER_ENABLED!=="true")return false;
   const [rows]=await db.query<any[]>("SELECT j.id FROM native_qa_worker_jobs j JOIN native_qa_worker_pilot p ON p.user_id=j.user_id AND p.brand_id=j.brand_id WHERE j.user_id=? AND j.brand_id=? AND j.id=? AND j.run_id=? AND j.run_revision=? AND j.state='claimed' AND j.lease_token=? AND j.lease_until>clock_timestamp() AND p.enabled=true",[s.userId,s.brandId,fence.id,c.run_id,c.revision,fence.leaseToken]);
-  return rows.length===1;
+  return rows.length===1&&await qaSupervisorAllows(db,s,fence.supervisor);
  }
  async command(s:CampaignScope,raw:any,fence?:SandboxWorkerFence){
   const c=this.parse(raw);const fingerprint=hash([c.run_id,c.revision,c.action,c.scenario,c.actor]);

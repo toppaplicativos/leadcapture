@@ -127,3 +127,22 @@ export class NativeSharedQuota {
   });
  }
 }
+
+// Internal QA-only supervisor fence. No token is part of an HTTP response.
+export type QaSupervisorFence={epoch:number;token:string};
+export async function qaSupervisorRow(db:Db,s:Scope){
+ const [t]=await db.query<any[]>("SELECT to_regclass('native_qa_supervisors') AS supervisors,to_regclass('native_qa_supervisor_commands') AS commands");
+ if(!t[0]?.supervisors||!t[0]?.commands)return null;
+ const [rows]=await db.query<any[]>("SELECT *,coalesce(leader_until>clock_timestamp(),false) AS leader_fresh FROM native_qa_supervisors WHERE "+where,key(s));
+ return rows[0]??null;
+}
+export async function qaSupervisorAllows(db:Db,s:Scope,fence?:QaSupervisorFence){
+ const row=await qaSupervisorRow(db,s);
+ if(!fence)return !row||row.desired==="stopped";
+ return !!row&&row.enabled===true&&process.env.NATIVE_QA_SUPERVISOR_ENABLED==="true"&&row.desired==="running"&&row.leader_fresh===true&&Number(row.epoch)===fence.epoch&&row.leader_token===fence.token;
+}
+export async function qaSupervisorView(db:Db,s:Scope,workerEnabled:boolean){
+ const row=await qaSupervisorRow(db,s);if(!row)return null;
+ const enabled=workerEnabled&&row.enabled===true&&process.env.NATIVE_QA_SUPERVISOR_ENABLED==="true";
+ return {enabled,desired:row.desired,observed:row.desired==="stopped"?"stopped":row.desired==="paused"?"paused":!enabled?"disabled":row.leader_fresh===true?"online":"waiting",revision:Number(row.revision),epoch:Number(row.epoch),heartbeat_at:row.heartbeat_at,last_pulse_at:row.last_pulse_at,pulses:Number(row.pulses),last_result:row.last_result};
+}

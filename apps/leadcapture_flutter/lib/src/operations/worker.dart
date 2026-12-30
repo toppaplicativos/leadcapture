@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:flutter/material.dart';
@@ -32,12 +33,52 @@ const _reasons = {
 bool _id(dynamic x) => x is String && RegExp(r'^[a-f0-9]{32}$').hasMatch(x);
 bool _pos(dynamic x) => x is int && x > 0;
 
+class SupervisorView {
+  SupervisorView(JsonMap j)
+    : enabled = j['enabled'] == true,
+      desired = j['desired'] as String? ?? '',
+      observed = j['observed'] as String? ?? '',
+      revision = j['revision'] is int ? j['revision'] as int : 0,
+      epoch = j['epoch'] is int ? j['epoch'] as int : -1,
+      pulses = j['pulses'] is int ? j['pulses'] as int : -1,
+      heartbeat = DateTime.tryParse(j['heartbeat_at']?.toString() ?? ''),
+      lastPulse = DateTime.tryParse(j['last_pulse_at']?.toString() ?? '') {
+    if (j['enabled'] is! bool ||
+        !['stopped', 'running', 'paused'].contains(desired) ||
+        ![
+          'stopped',
+          'paused',
+          'disabled',
+          'online',
+          'waiting',
+        ].contains(observed) ||
+        revision < 1 ||
+        epoch < 0 ||
+        pulses < 0 ||
+        (observed == 'online' &&
+            (!enabled || desired != 'running' || heartbeat == null)) ||
+        (desired == 'paused' && observed != 'paused') ||
+        (desired == 'stopped' && observed != 'stopped') ||
+        (desired == 'running' &&
+            !['waiting', 'online', 'disabled'].contains(observed))) {
+      throw _error;
+    }
+  }
+  final bool enabled;
+  final String desired, observed;
+  final int revision, epoch, pulses;
+  final DateTime? heartbeat, lastPulse;
+}
+
 class WorkerReport {
   WorkerReport(JsonMap j, String brand)
     : available = j['available'] == true,
       enabled = j['enabled'] == true,
       runs = objects(j['runs']),
-      jobs = objects(j['jobs']) {
+      jobs = objects(j['jobs']),
+      supervision = j['supervision'] == null
+          ? null
+          : SupervisorView(object(j['supervision'])) {
     if (j['success'] != true ||
         j['brand_id'] != brand ||
         j['synthetic'] != true ||
@@ -78,6 +119,7 @@ class WorkerReport {
   }
   final bool available, enabled;
   final List<JsonMap> runs, jobs;
+  final SupervisorView? supervision;
   int count(String state) => jobs.where((j) => j['state'] == state).length;
   int get active => count('queued') + count('claimed') + count('uncertain');
 }
@@ -107,6 +149,7 @@ class HttpWorkerBackend implements WorkerBackend {
           'worker-enqueue',
           'worker-pulse',
           'worker-cancel',
+          'worker-supervisor-control',
         ].contains(action) ||
         !RegExp(r'^[A-Za-z0-9_-]{1,80}$').hasMatch(brand)) {
       throw _error;
@@ -136,6 +179,11 @@ class HttpWorkerBackend implements WorkerBackend {
             'A fila mudou ou não está ativa. Atualize.',
           'qa_worker_disabled' => 'Motor fictício não habilitado.',
           'qa_worker_limit' => 'Limite do laboratório atingido.',
+          'qa_supervisor_fence' =>
+            'O modo contínuo está em controle. Atualize o estado.',
+          'qa_supervisor_precondition' =>
+            'O estado do supervisor mudou. Atualize.',
+          'qa_supervisor_disabled' => 'Supervisão contínua não habilitada.',
           _ => _error.message,
         }, status: res.statusCode);
       }
@@ -169,15 +217,66 @@ class _WorkerDialogState extends State<WorkerDialog> {
   int limit = 1;
   JsonMap? pending;
   String? pendingAction;
+  Timer? refreshTimer;
+  bool polling = false, confirming = false;
+  int requestEpoch = 0;
   @override
   void initState() {
     super.initState();
     read();
+    refreshTimer = Timer.periodic(const Duration(seconds: 4), (_) => poll());
+  }
+
+  @override
+  void dispose() {
+    refreshTimer?.cancel();
+    super.dispose();
+  }
+
+  void selectRun(WorkerReport r) {
+    report = r;
+    if (!r.runs.any((x) => x['id'] == selected)) {
+      selected = r.runs.firstOrNull?['id'] as String?;
+    }
+  }
+
+  Future<void> poll() async {
+    if (!mounted ||
+        busy ||
+        polling ||
+        confirming ||
+        pending != null ||
+        report?.supervision?.desired != 'running') {
+      return;
+    }
+    polling = true;
+    final epoch = requestEpoch;
+    try {
+      final r = await widget.api.request(
+        widget.session,
+        widget.brand,
+        'worker',
+        {},
+      );
+      if (mounted && !busy && epoch == requestEpoch) {
+        setState(() => selectRun(r));
+      }
+    } catch (e) {
+      if (mounted && !busy && epoch == requestEpoch) {
+        setState(() {
+          report = null;
+          error = _error.message;
+        });
+      }
+    } finally {
+      polling = false;
+    }
   }
 
   Future<void> read() => request('worker', {});
   Future<void> request(String action, JsonMap body) async {
     if (busy && report != null) return;
+    requestEpoch++;
     setState(() {
       busy = true;
       error = null;
@@ -195,10 +294,7 @@ class _WorkerDialogState extends State<WorkerDialog> {
       );
       if (mounted) {
         setState(() {
-          report = r;
-          if (!r.runs.any((x) => x['id'] == selected)) {
-            selected = r.runs.firstOrNull?['id'] as String?;
-          }
+          selectRun(r);
           if (action != 'worker') {
             pending = null;
             pendingAction = null;
@@ -226,6 +322,7 @@ class _WorkerDialogState extends State<WorkerDialog> {
     (_) => Random.secure().nextInt(256).toRadixString(16).padLeft(2, '0'),
   ).join();
   Future<void> confirm(String action, JsonMap body, String label) async {
+    confirming = true;
     final yes = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
@@ -245,6 +342,7 @@ class _WorkerDialogState extends State<WorkerDialog> {
         ],
       ),
     );
+    confirming = false;
     if (yes == true && mounted) await request(action, body);
   }
 
@@ -396,6 +494,10 @@ class _WorkerDialogState extends State<WorkerDialog> {
   List<Widget> control(WorkerReport r) {
     final run = r.runs.where((x) => x['id'] == selected).firstOrNull;
     return [
+      if (r.supervision != null) ...[
+        supervision(r.supervision!),
+        const SizedBox(height: 12),
+      ],
       Container(
         padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
@@ -446,6 +548,7 @@ class _WorkerDialogState extends State<WorkerDialog> {
         ),
       if (r.runs.isNotEmpty)
         DropdownButtonFormField<String>(
+          key: ValueKey(selected),
           initialValue: run?['id'] as String?,
           isExpanded: true,
           decoration: const InputDecoration(
@@ -497,7 +600,11 @@ class _WorkerDialogState extends State<WorkerDialog> {
       ),
       const SizedBox(height: 8),
       FilledButton.icon(
-        onPressed: r.enabled && r.active > 0 && pending == null
+        onPressed:
+            r.enabled &&
+                r.active > 0 &&
+                pending == null &&
+                (r.supervision == null || r.supervision!.desired == 'stopped')
             ? () => confirm('worker-pulse', {
                 'limit': limit,
                 'confirm': true,
@@ -525,11 +632,126 @@ class _WorkerDialogState extends State<WorkerDialog> {
           child: const Text('Consultar mesma operação'),
         ),
       const SizedBox(height: 8),
-      const Text(
-        'Não inicia worker contínuo, não envia WhatsApp e não altera campanhas reais.',
+      Text(
+        r.supervision != null && r.supervision!.desired != 'stopped'
+            ? 'Lote manual bloqueado enquanto o supervisor está em controle.'
+            : 'Lote manual não inicia o supervisor. Sem envio real.',
         style: TextStyle(color: muted, fontSize: 11),
       ),
     ];
+  }
+
+  String shortTime(DateTime? t) {
+    if (t == null) return 'Ainda sem sinal';
+    final d = t.toLocal();
+    String pad(int n) => n.toString().padLeft(2, '0');
+    return '${pad(d.hour)}:${pad(d.minute)}:${pad(d.second)}';
+  }
+
+  Widget supervision(SupervisorView v) {
+    final observed = switch (v.observed) {
+      'online' => 'Processo ativo',
+      'waiting' => 'Aguardando processo',
+      'paused' => 'Pausado',
+      'disabled' => 'Configuração inativa',
+      _ => 'Parado',
+    };
+    final online = v.observed == 'online';
+    Widget button(String action, String label, IconData icon) =>
+        OutlinedButton.icon(
+          onPressed: pending == null
+              ? () => confirm('worker-supervisor-control', {
+                  'action': action,
+                  'revision': v.revision,
+                  'operation_id': newId(),
+                  'confirm': true,
+                }, '$label?')
+              : null,
+          icon: Icon(icon, size: 17),
+          label: Text(label),
+        );
+    return Container(
+      padding: const EdgeInsets.all(15),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        border: Border.all(color: _border),
+        borderRadius: BorderRadius.circular(16),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.sensors, color: emerald),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Supervisão contínua QA',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w800),
+                ),
+              ),
+              Container(
+                width: 10,
+                height: 10,
+                decoration: BoxDecoration(
+                  color: online ? emerald : _amber,
+                  shape: BoxShape.circle,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 7),
+          Text(
+            observed,
+            style: TextStyle(
+              fontSize: 22,
+              fontWeight: FontWeight.w800,
+              color: online ? emerald : _amber,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Último sinal: ${shortTime(v.heartbeat)}',
+            style: const TextStyle(color: muted, fontSize: 12),
+          ),
+          Text(
+            '${v.pulses} verificações · ciclo ${v.epoch}',
+            style: const TextStyle(color: muted, fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          if (v.desired == 'stopped' && v.enabled)
+            button('start', 'Iniciar contínuo QA', Icons.play_arrow),
+          if (v.desired == 'running')
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                button('pause', 'Pausar contínuo', Icons.pause),
+                button('stop', 'Parar contínuo', Icons.stop),
+              ],
+            ),
+          if (v.desired == 'paused')
+            Wrap(
+              spacing: 6,
+              runSpacing: 4,
+              children: [
+                if (v.enabled)
+                  button('resume', 'Retomar contínuo', Icons.play_arrow),
+                button('stop', 'Parar contínuo', Icons.stop),
+              ],
+            ),
+          const SizedBox(height: 8),
+          Text(
+            v.observed == 'waiting'
+                ? 'Execução autorizada, mas sem sinal recente. A fila permanece protegida.'
+                : v.desired == 'paused'
+                ? 'Novas tentativas suspensas. Trabalhos e recibos preservados.'
+                : 'Processo independente da interface. Sem envio real.',
+            style: const TextStyle(color: muted, fontSize: 12),
+          ),
+        ],
+      ),
+    );
   }
 
   Widget metric(String label, int n) => Column(
@@ -593,7 +815,7 @@ class _WorkerDialogState extends State<WorkerDialog> {
             ),
             const SizedBox(height: 4),
             Text(
-              'Revisão ${j['run_revision']} · ${j['claims']} aquisição(ões) · ${(j['id'] as String).substring(0, 8)}',
+              'Revisão ${j['run_revision']} · ${j['claims']} aquisição(ões) · ${j['evidence_checks'] ?? 0} consultas · ${(j['id'] as String).substring(0, 8)}',
               style: const TextStyle(color: muted, fontSize: 11),
             ),
             if (['queued', 'claimed'].contains(j['state']))

@@ -2,14 +2,14 @@ import {createHash,randomUUID} from "crypto";
 import {getPool} from "../config/database";
 import {OrderOperationError} from "./nativeOrderOperations";
 import {NativeCampaignSandbox} from "./nativeCampaignSandbox";
-import {quotaConfig,quotaLock} from "./nativeSharedQuota";
+import {qaSupervisorAllows,qaSupervisorView,type QaSupervisorFence,quotaConfig,quotaLock} from "./nativeSharedQuota";
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
 type Scope={userId:string;brandId:string};
 const where="user_id=? AND brand_id=?";
 const key=(s:Scope)=>[s.userId,s.brandId];
 const uid=(v:any)=>typeof v==="string"&&/^[a-f0-9]{32}$/.test(v);
 const fail=(code:string,status=409):never=>{throw new OrderOperationError(code,status);};
-const safeCols="id,run_id,run_revision,plan_version,title,state,claims,reason,created_at,updated_at";
+const safeCols="id,run_id,run_revision,plan_version,title,state,claims,coalesce((to_jsonb(native_qa_worker_jobs)->>'evidence_checks')::integer,0) AS evidence_checks,reason,created_at,updated_at";
 function fields(v:any,ks:string[]){if(!v||typeof v!=="object"||Array.isArray(v)||Object.keys(v).sort().join(",")!==ks.slice().sort().join(","))fail("invalid_worker_input",400);}
 const op=(job:string,kind:string)=>createHash("sha256").update(job+":"+kind).digest("hex").slice(0,32);
 
@@ -41,7 +41,7 @@ export class NativeQaWorker {
   if(!cfg.available)return {...cfg,synthetic:true,dispatch_enabled:false,runs:[],jobs:[]};
   const [runs]=await db.query<any[]>("SELECT r.id,r.title,r.plan_version,r.revision FROM native_campaign_sandbox_runs r WHERE r.user_id=? AND r.brand_id=? AND r.integrated=true AND r.state='running' AND EXISTS(SELECT 1 FROM native_campaign_sandbox_tasks t WHERE t.user_id=r.user_id AND t.brand_id=r.brand_id AND t.run_id=r.id AND t.state='queued') AND NOT EXISTS(SELECT 1 FROM native_campaign_sandbox_tasks t WHERE t.user_id=r.user_id AND t.brand_id=r.brand_id AND t.run_id=r.id AND t.state IN ('leased','uncertain','failed')) AND NOT EXISTS(SELECT 1 FROM native_qa_worker_jobs j WHERE j.user_id=r.user_id AND j.brand_id=r.brand_id AND j.run_id=r.id AND j.state IN ('queued','claimed','uncertain')) ORDER BY r.updated_at DESC LIMIT 50",key(s));
   const [jobs]=await db.query<any[]>("SELECT "+safeCols+" FROM native_qa_worker_jobs WHERE "+where+" ORDER BY created_at DESC,id DESC LIMIT 100",key(s));
-  return {...cfg,synthetic:true,dispatch_enabled:false,runs,jobs};
+  return {...cfg,synthetic:true,dispatch_enabled:false,runs,jobs,supervision:await qaSupervisorView(db,s,cfg.enabled)};
  }
  async report(s:Scope,raw:any){fields(raw,[]);return this.tx(s,false,db=>this.view(db,s));}
  async enqueue(s:Scope,raw:any){
@@ -62,14 +62,25 @@ export class NativeQaWorker {
    return this.view(db,s);
   });
  }
- private async claim(s:Scope,exclude:string[]){
+ private async claim(s:Scope,exclude:string[],fence?:QaSupervisorFence){
   return this.tx(s,true,async db=>{
    if(!(await this.options(db,s)).enabled)fail("qa_worker_disabled",403);
+   if(!await qaSupervisorAllows(db,s,fence))fail("qa_supervisor_fence",409);
    await db.query("UPDATE native_qa_worker_jobs SET state='uncertain',reason='claim_limit',lease_token=NULL,lease_until=NULL,updated_at=now() WHERE "+where+" AND claims>=50 AND (state='uncertain' AND reason<>'claim_limit' OR state='claimed' AND lease_until<=clock_timestamp())",key(s));
-   const [rs]=await db.query<any[]>("SELECT id,run_id,run_revision,plan_version,state,claims FROM native_qa_worker_jobs WHERE "+where+" AND claims<50 AND (state='queued' OR (state='claimed' AND lease_until<=clock_timestamp()) OR state='uncertain')"+(exclude.length?" AND id NOT IN ("+exclude.map(()=>"?").join(",")+")":"")+" ORDER BY CASE state WHEN 'queued' THEN 0 WHEN 'claimed' THEN 1 ELSE 2 END,created_at,id LIMIT 1 FOR UPDATE SKIP LOCKED",[...key(s),...exclude]);
+   const args=[...key(s),...exclude];
+   const skip=exclude.length?" AND j.id NOT IN ("+exclude.map(()=>"?").join(",")+")":"";
+   // Continuous recovery does not poll unchanged ambiguous evidence. A terminal
+   // scoped quota receipt wakes the same job, even after its execution claim cap.
+   // The durable command prevents any new process attempt in recovery-only claims.
+   const recorded="EXISTS(SELECT 1 FROM native_campaign_sandbox_commands c WHERE c.user_id=j.user_id AND c.brand_id=j.brand_id AND c.run_id=j.run_id AND c.operation_id=j.id AND c.action='process')";
+   const terminal="EXISTS(SELECT 1 FROM native_qa_quota_reservations q WHERE q.user_id=j.user_id AND q.brand_id=j.brand_id AND q.operation_id=j.id AND q.source='campaign' AND q.source_id=j.run_id AND q.source_version=j.plan_version AND q.state IN ('consumed','released'))";
+   const eligible=fence?
+    "((j.claims<50 AND (j.state='queued' OR (j.state='claimed' AND j.lease_until<=clock_timestamp()))) OR (j.state='uncertain' AND "+recorded+" AND "+terminal+" AND j.updated_at<=clock_timestamp()-interval '60 seconds'))":
+    "j.claims<50 AND (j.state='queued' OR (j.state='claimed' AND j.lease_until<=clock_timestamp()) OR j.state='uncertain')";
+   const [rs]=await db.query<any[]>("SELECT j.id,j.run_id,j.run_revision,j.plan_version,j.state,j.claims,"+recorded+" AS recorded FROM native_qa_worker_jobs j WHERE j.user_id=? AND j.brand_id=? AND ("+eligible+")"+skip+" ORDER BY CASE j.state WHEN 'queued' THEN 0 WHEN 'claimed' THEN 1 ELSE 2 END,j.created_at,j.id LIMIT 1 FOR UPDATE SKIP LOCKED",args);
    const j=rs[0];if(!j)return null;
-   const token=randomUUID();
-   await db.query("UPDATE native_qa_worker_jobs SET state='claimed',reason='claimed',claims=claims+1,lease_token=?,lease_until=clock_timestamp()+interval '30 seconds',updated_at=now() WHERE "+where+" AND id=?",[token,...key(s),j.id]);
+   const token=randomUUID(),evidenceOnly=!!fence&&j.recorded===true;
+   await db.query("UPDATE native_qa_worker_jobs SET state='claimed',reason='claimed',"+(evidenceOnly?"evidence_checks=least(evidence_checks+1,1000000)":"claims=claims+1")+",lease_token=?,lease_until=clock_timestamp()+interval '30 seconds',updated_at=now() WHERE "+where+" AND id=?",[token,...key(s),j.id]);
    return {...j,token};
   });
  }
@@ -92,13 +103,13 @@ export class NativeQaWorker {
    await db.query("UPDATE native_qa_worker_jobs SET state=?,reason=?,lease_token=NULL,lease_until=NULL,updated_at=now() WHERE "+where+" AND id=? AND state='claimed' AND lease_token=?",[state,reason,...key(s),j.id,j.token]);
   });
  }
- private async perform(s:Scope,j:any){
+ private async perform(s:Scope,j:any,fence?:QaSupervisorFence){
   let problem:string|null=null;
   try{
    const evidence=await this.evidence(s,j);
-   if(!evidence.recorded){
+   if(!evidence.recorded&&j.state!=="uncertain"&&j.recorded!==true){
     // Claim crash before command commit: same immutable operation, never new ID.
-    await this.queue.command(s,{run_id:j.run_id,operation_id:j.id,revision:j.run_revision,action:"process",scenario:"normal",actor:null},{id:j.id,leaseToken:j.token});
+    await this.queue.command(s,{run_id:j.run_id,operation_id:j.id,revision:j.run_revision,action:"process",scenario:"normal",actor:null},{id:j.id,leaseToken:j.token,supervisor:fence});
    }
   }catch(e){problem=e instanceof OrderOperationError?e.code:"interrupted";}
   let e=await this.evidence(s,j);
@@ -112,16 +123,23 @@ export class NativeQaWorker {
   if(e.recorded&&e.seq===null)return this.finish(s,j,"blocked","no_attempt");
   if(e.recorded)return this.finish(s,j,"uncertain","uncertain");
   if(problem==="qa_quota_exhausted")return this.finish(s,j,"blocked","quota_exhausted");
-  if(problem&&problem!=="interrupted")return this.finish(s,j,"blocked","precondition_changed");
+  if(problem&&problem!=="interrupted"&&problem!=="qa_worker_fence")return this.finish(s,j,"blocked","precondition_changed");
   // No durable command: leave claim for expiry. Recovery must use this same id.
  }
  async pulse(s:Scope,raw:any){
   fields(raw,["limit","confirm"]);if(!Number.isInteger(raw.limit)||raw.limit<1||raw.limit>3||raw.confirm!==true)fail("invalid_worker_input",400);
-  const seen:string[]=[];
-  for(let i=0;i<raw.limit;i++){
-   const j=await this.claim(s,seen);if(!j)break;seen.push(j.id);await this.perform(s,j);
-  }
+  await this.batch(s,raw.limit);
   return this.report(s,{});
+ }
+ // Not an HTTP entry point. Only the supervisor can supply the fenced capability.
+ async supervisedPulse(s:Scope,fence:QaSupervisorFence){
+  await this.batch(s,1,fence);
+ }
+ private async batch(s:Scope,limit:number,fence?:QaSupervisorFence){
+  const seen:string[]=[];
+  for(let i=0;i<limit;i++){
+   const j=await this.claim(s,seen,fence);if(!j)break;seen.push(j.id);await this.perform(s,j,fence);
+  }
  }
  async cancel(s:Scope,raw:any){
   fields(raw,["operation_id","confirm"]);if(!uid(raw.operation_id)||raw.confirm!==true)fail("invalid_worker_input",400);

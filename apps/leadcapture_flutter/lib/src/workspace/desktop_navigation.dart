@@ -300,6 +300,7 @@ bool isNativeWorkspacePath(String path) =>
     path == '/automacoes' ||
     path == '/fluxos' ||
     path == '/afiliados' ||
+    path == '/instagram' ||
     path == '/configuracoes' ||
     path == '/galeria' ||
     path == '/privacidade/solicitacoes';

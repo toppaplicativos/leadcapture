@@ -5,7 +5,7 @@ import {validSlug} from "../services/nativeStorefront";
 import {publicReferralQuery} from "../services/publicReferralQuery";
 import {readStorePage,readBrandAsset,StorePageReader,PublicAssetReader,manifestFor,renderPwaIcon,renderStoreHtml,parseStorePath,canonicalStorePath} from "../services/nativePwa";
 
-const shellRoutes=new Set(["/","/inicio","/login","/planos","/assistente","/leads","/busca","/mensagens","/whatsapp","/clientes","/dashboard","/pedidos","/produtos","/estoque","/tirar-pedido","/loja","/pagamentos","/frete","/cupons","/notificacoes","/index.html"]);
+const shellRoutes=new Set(["/","/inicio","/login","/planos","/assistente","/leads","/busca","/mensagens","/whatsapp","/clientes","/dashboard","/pedidos","/produtos","/estoque","/tirar-pedido","/loja","/pagamentos","/frete","/cupons","/notificacoes","/instagram","/index.html"]);
 const files=new Set(["/main.dart.js","/flutter_bootstrap.js","/flutter.js","/manifest.json","/favicon.png","/version.json","/lc-shell-worker.js","/lc-install.js","/lc-entry.css"]);
 const validMarketingQuery=["utm_source","utm_medium","utm_campaign","utm_content","utm_term"];
 function originalQuery(req:Request){return new URL(req.originalUrl,"https://preview.invalid").searchParams;}
@@ -89,4 +89,5 @@ export function nativeFlutterWebFromEnv(){
  if(["leadcapture.online","www.leadcapture.online","app.leadcapture.online","mob.leadcapture.online","admin.leadcapture.online","parceiros.leadcapture.online","afiliados.leadcapture.online"].includes(u.hostname))throw Error("native_preview_cannot_replace_existing_host");
  return createNativeFlutterWebRouter({origin,root});
 }
+
 

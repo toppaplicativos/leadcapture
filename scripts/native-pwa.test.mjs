@@ -91,11 +91,12 @@ test('preview Express host guard, canonical public pages, private routes, manife
   assert.equal((await get('/pwa-native/store/sem-app/manifest.webmanifest')).status,404);
   assert.equal((await get('/vitrine/aurora/produto/absent')).status,404);
   const tracking=await get('/vitrine/aurora/pedido');assert.equal(tracking.headers.get('referrer-policy'),'no-referrer');assert.ok(!(await tracking.text()).includes('rel="manifest"'));
-  const shell=await get('/frete');assert.equal(shell.status,200);
+  const shell=await get('/frete');assert.equal(shell.status,200);const instagram=await get('/instagram');assert.equal(instagram.status,200);assert.equal(instagram.headers.get('cache-control'),'no-store');
   const index=await get('/index.html');assert.ok(!(await index.text()).includes('Aurora Studio'));
   assert.equal((await get('/unknown')).status,404);
   // Different Host never intercepts existing web app.
   const legacy=await new Promise((resolve,reject)=>{const req=http.get(origin+'/legacy',{headers:{Host:'other.example.invalid'}},res=>{let s='';res.on('data',x=>s+=x);res.on('end',()=>resolve(s));});req.on('error',reject);});assert.equal(legacy,'legacy unaffected');
  }finally{await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true});}
 });
+
 

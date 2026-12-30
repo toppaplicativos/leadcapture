@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { AuthRequest } from "../middleware/auth";
 import { CommerceService } from "../services/commerce";
 import { InventoryService } from "../services/inventory";
+import { expeditionJournalFailure } from "../services/stockExpeditionJournal";
 import { ClientsService } from "../services/clients";
 import { query, queryOne } from "../config/database";
 import { ensureMobDeliveryForOrder, getMobTrackingForOrder } from "../services/mobOrderBridge";
@@ -828,7 +829,8 @@ router.post("/inventory/expedition", async (req: AuthRequest, res: Response) => 
     const result = await inventoryService.registerExpedition(ctx.ownerUserId, ctx.brandId, order_id, ctx.managerUserId);
     res.json({ success: true, ...result });
   } catch (e: any) {
-    res.status(400).json({ error: e.message || "Falha ao registrar expedição" });
+    const failure = expeditionJournalFailure(e);
+    res.status(failure.status).json({ error: failure.error, code: failure.code });
   }
 });
 
@@ -1083,3 +1085,4 @@ router.delete("/clients/:id", async (req: AuthRequest, res: Response) => {
 });
 
 export default router;
+

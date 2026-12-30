@@ -70,10 +70,10 @@ export function trackingUrlFor(token: string): string {
   return `${MOB_TRACK_BASE}/rastreio/${encodeURIComponent(token)}`;
 }
 
-async function loadOrderNotes(orderId: string): Promise<string | null> {
+async function loadOrderNotes(orderId: string, ownerUserId: string, brandId: string): Promise<string | null> {
   const meta = await queryOne<any>(
-    `SELECT notes FROM order_management_meta WHERE order_id = ? LIMIT 1`,
-    [orderId]
+    `SELECT notes FROM order_management_meta WHERE order_id = ? AND user_id = ? AND brand_id = ? LIMIT 1`,
+    [orderId, ownerUserId, brandId]
   ).catch(() => null);
   return meta?.notes ? String(meta.notes).trim() : null;
 }
@@ -84,14 +84,14 @@ async function findDeliveryByOrder(
   orderId: string
 ): Promise<MobDelivery | null> {
   await mobLogisticsService.ensureSchema();
-  const row = await queryOne<any>(
-    `SELECT * FROM mob_deliveries
-     WHERE owner_user_id = ? AND brand_id = ? AND order_id = ?
-     ORDER BY created_at DESC LIMIT 1`,
-    [ownerUserId, brandId, orderId]
+  const rows = await query<any[]>(
+    `SELECT id,owner_user_id,brand_id FROM mob_deliveries WHERE order_id = ? ORDER BY id`,
+    [orderId]
   );
-  if (!row) return null;
-  return mobLogisticsService.getDeliveryById(String(row.id));
+  if (rows.length > 1 || rows.some(row => row.owner_user_id !== ownerUserId || row.brand_id !== brandId)) {
+    throw new Error("mob_order_reconciliation_required");
+  }
+  return rows.length ? mobLogisticsService.getDeliveryById(String(rows[0].id)) : null;
 }
 
 /**
@@ -128,18 +128,9 @@ export async function ensureMobDeliveryForOrder(input: {
       return { delivery: null, tracking_url: null, created: false, skipped_reason: "mob_disabled" };
     }
 
-    const existing = await findDeliveryByOrder(input.ownerUserId, brandId, input.orderId);
-    if (existing) {
-      return {
-        delivery: existing,
-        tracking_url: trackingUrlFor(existing.tracking_token),
-        created: false,
-      };
-    }
-
     const address =
       input.deliveryAddress ||
-      (await loadOrderNotes(input.orderId)) ||
+      (await loadOrderNotes(input.orderId, input.ownerUserId, brandId)) ||
       null;
 
     const biz = String(input.businessStatus || "pago") as OrderBusinessStatus;
@@ -158,7 +149,7 @@ export async function ensureMobDeliveryForOrder(input: {
       // Still create — operator can fill address later
     }
 
-    const delivery = await mobLogisticsService.createDelivery({
+    const receipt = await mobLogisticsService.createDeliveryWithReceipt({
       ownerUserId: input.ownerUserId,
       brandId,
       orderId: input.orderId,
@@ -172,6 +163,11 @@ export async function ensureMobDeliveryForOrder(input: {
       notes: input.notes || undefined,
       status,
     });
+
+    const delivery = receipt.delivery;
+    if (!receipt.created) {
+      return { delivery, tracking_url: trackingUrlFor(delivery.tracking_token), created: false };
+    }
 
     // Move to ready queue when payment approved / preparing
     let finalDelivery = delivery;
@@ -192,7 +188,7 @@ export async function ensureMobDeliveryForOrder(input: {
     try {
       const { notifyCourierOffer, notifyOrgDeliveryEvent } = await import("./mobPush");
       if (
-        ["ready_for_dispatch", "awaiting_courier", "payment_approved", "preparing"].includes(
+        finalDelivery.modality !== "pickup" && ["ready_for_dispatch", "awaiting_courier", "payment_approved", "preparing"].includes(
           finalDelivery.status
         )
       ) {
@@ -456,3 +452,4 @@ export async function listOrderLinkedDeliveries(
     tracking_url: trackingUrlFor(r.tracking_token),
   }));
 }
+

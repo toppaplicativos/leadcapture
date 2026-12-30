@@ -1191,40 +1191,57 @@ class _InstagramStudioState extends State<InstagramStudio> {
   }
 
   @override
-  Widget build(BuildContext context) => Column(
-    children: [
-      Container(color: Colors.white, width: double.infinity, child: tabs()),
-      const Divider(height: 1),
-      Expanded(
-        child: LayoutBuilder(
-          builder: (_, b) => ListView(
-            key: ValueKey('ig-body-$tab'),
-            padding: EdgeInsets.fromLTRB(
-              b.maxWidth < 600 ? 14 : 24,
-              16,
-              b.maxWidth < 600 ? 14 : 24,
-              24,
-            ),
-            children: [
-              switch (tab) {
-                1 => composer(b.maxWidth - 40),
-                2 => queue(b.maxWidth - 40),
-                3 => calendar(b.maxWidth - 40),
-                _ => overview(b.maxWidth - 40),
-              },
-              if (widget.openOriginal != null && !widget.qa)
-                Align(
-                  alignment: Alignment.centerLeft,
-                  child: TextButton.icon(
-                    onPressed: widget.openOriginal,
-                    icon: const Icon(Icons.open_in_new, size: 16),
-                    label: const Text("Abrir Studio web original"),
+  Widget build(BuildContext context) {
+    // Position follows the device viewport, not the width left by a desktop rail.
+    // The parent page already provides SafeArea and resizes for the keyboard.
+    final phone = MediaQuery.sizeOf(context).width < 600;
+    final navigation = Container(
+      key: const Key('ig-navigation'),
+      color: Colors.white,
+      width: double.infinity,
+      child: tabs(),
+    );
+    return Column(
+      children: [
+        if (!phone) ...[
+          navigation,
+          const Divider(height: 1),
+        ],
+        Expanded(
+          child: LayoutBuilder(
+            builder: (_, b) => ListView(
+              key: ValueKey('ig-body-$tab'),
+              padding: EdgeInsets.fromLTRB(
+                b.maxWidth < 600 ? 14 : 24,
+                16,
+                b.maxWidth < 600 ? 14 : 24,
+                24,
+              ),
+              children: [
+                switch (tab) {
+                  1 => composer(b.maxWidth - 40),
+                  2 => queue(b.maxWidth - 40),
+                  3 => calendar(b.maxWidth - 40),
+                  _ => overview(b.maxWidth - 40),
+                },
+                if (widget.openOriginal != null && !widget.qa)
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: TextButton.icon(
+                      onPressed: widget.openOriginal,
+                      icon: const Icon(Icons.open_in_new, size: 16),
+                      label: const Text("Abrir Studio web original"),
+                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
-      ),
-    ],
-  );
+        if (phone) ...[
+          const Divider(height: 1),
+          navigation,
+        ],
+      ],
+    );
+  }
 }

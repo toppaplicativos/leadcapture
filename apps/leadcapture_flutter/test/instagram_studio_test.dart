@@ -188,6 +188,19 @@ void main() {
       await settle(t);
       expect(find.text('Aurora Studio'), findsWidgets);
       expect(find.text('@aurorastudio'), findsOneWidget);
+      // All four destinations stay visible, outside the scrolling content.
+      final navigation = find.byKey(const Key('ig-navigation'));
+      final navRect = t.getRect(navigation);
+      final bodyRect = t.getRect(find.byKey(const ValueKey('ig-body-0')));
+      if (size.width < 600) {
+        expect(navRect.top, greaterThanOrEqualTo(bodyRect.bottom));
+        expect(navRect.bottom, closeTo(size.height, 1));
+      } else {
+        expect(navRect.bottom, lessThanOrEqualTo(bodyRect.top));
+      }
+      for (var i = 0; i < 4; i++) {
+        expect(find.byKey(ValueKey('ig-tab-$i')).hitTestable(), findsOneWidget);
+      }
       await capture(t, '${size.width.toInt()}-01-visao-geral');
       await tap(t, find.byKey(const ValueKey('ig-tab-1')));
       await t.enterText(

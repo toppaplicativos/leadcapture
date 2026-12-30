@@ -9,13 +9,17 @@ const exports={};
 const source=readFileSync(new URL('../src/services/mobDeliveryTransactions.ts',import.meta.url),'utf8');
 const compiled=ts.transpileModule(source,{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});
 assert.equal(compiled.diagnostics.filter(x=>x.category===ts.DiagnosticCategory.Error).length,0);
-vm.runInNewContext(compiled.outputText,{exports,require});
+const projection={};
+const pCode=ts.transpileModule(readFileSync(new URL('../src/services/nativeMobProjection.ts',import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});
+assert.equal(pCode.diagnostics.filter(x=>x.category===ts.DiagnosticCategory.Error).length,0);
+vm.runInNewContext(pCode.outputText,{exports:projection,require});
+vm.runInNewContext(compiled.outputText,{exports,require:id=>id==='./nativeMobProjection'?projection:require(id)});
 const {createMobDeliveryReceipt,commitMobStatusEvent,mobTransaction}=exports;
 const scope={ownerUserId:'owner',brandId:'brand',orderId:'order'};
 const ddl=`
 CREATE TABLE commerce_orders(id text primary key,user_id text,brand_id text,status_pedido text,data_pagamento timestamp);
 CREATE TABLE order_management_meta(order_id text primary key,user_id text,brand_id text,business_status text,payment_status text);
-CREATE TABLE mob_deliveries(id text primary key,owner_user_id text,brand_id text,order_id text,status text,courier_id text);
+CREATE TABLE mob_deliveries(id text primary key,owner_user_id text,brand_id text,order_id text,status text,courier_id text,modality text);
 CREATE TABLE mob_delivery_events(id text primary key,delivery_id text,from_status text,to_status text,actor_type text,actor_id text,courier_id text,lat float,lng float,source text,device_info text,note text);
 INSERT INTO commerce_orders VALUES('order','owner','brand','pago',now()),('other','owner','other-brand','pago',now());
 INSERT INTO order_management_meta VALUES('order','owner','brand','pago','paid');
@@ -43,7 +47,7 @@ test('cross-brand and wrong owner, pending payment and terminal order fail befor
 });
 test('duplicate or wrongly scoped historic link fails closed without cleanup',async t=>{
  const {pg,tx,count}=await fixture(t);await tx(q=>create(q));
- await pg.exec("INSERT INTO mob_deliveries VALUES('d2','owner','other','order','payment_approved',NULL)");
+ await pg.exec("INSERT INTO mob_deliveries VALUES('d2','owner','other','order','payment_approved',NULL,NULL)");
  await assert.rejects(tx(q=>create(q,'d3')),/reconciliation_required/);assert.equal(await count('mob_deliveries'),2);
 });
 test('creation rolls back if event fails and next attempt recovers',async t=>{
@@ -82,7 +86,7 @@ if(process.env.LC_MOB_LOCAL_PG==='1')test('real PostgreSQL serializes receipt an
 test('actual Mob service creates and replays one tracking token, transitions through scoped assignment, and rejects pickup couriers',async t=>{
  const {pg,count}=await fixture(t);
  await pg.exec(`
- ALTER TABLE mob_deliveries ADD COLUMN unit_id text, ADD COLUMN modality text, ADD COLUMN priority int, ADD COLUMN customer_name text, ADD COLUMN customer_phone text, ADD COLUMN customer_email text,
+ ALTER TABLE mob_deliveries ADD COLUMN unit_id text, ADD COLUMN priority int, ADD COLUMN customer_name text, ADD COLUMN customer_phone text, ADD COLUMN customer_email text,
  ADD COLUMN pickup_address text, ADD COLUMN pickup_lat float, ADD COLUMN pickup_lng float, ADD COLUMN dropoff_address text, ADD COLUMN dropoff_lat float, ADD COLUMN dropoff_lng float,
  ADD COLUMN products_total numeric, ADD COLUMN delivery_fee numeric, ADD COLUMN payment_method text, ADD COLUMN distance_km float, ADD COLUMN eta_minutes int,
  ADD COLUMN quote_snapshot_json jsonb, ADD COLUMN notes text, ADD COLUMN pickup_code text, ADD COLUMN delivery_pin text, ADD COLUMN tracking_token text unique,

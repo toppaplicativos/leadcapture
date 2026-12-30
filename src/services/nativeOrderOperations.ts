@@ -194,7 +194,7 @@ export class NativeOrderOperations {
  }
  async state(s:OrderScope,oid:string){
   if(!id(oid))fail("invalid_id");if(!await this.capability(s))fail("pilot_disabled",403);
-  const row=await this.one<any>(`SELECT c.order_id,c.stage,c.revision,ROUND(o.valor_total*100)::bigint AS total_cents
+  const row=await this.one<any>(`SELECT c.order_id,c.stage,c.revision,o.origem AS order_origin,ROUND(o.valor_total*100)::bigint AS total_cents
     FROM native_order_control c JOIN commerce_orders o ON o.id=c.order_id AND o.user_id=c.user_id AND o.brand_id=c.brand_id
     WHERE c.user_id=? AND c.brand_id=? AND c.order_id=?`,[...scope(s),oid]);if(!row)return null;
   let actions=Object.keys(transitions[row.stage]??{}),reservation:any={};
@@ -224,7 +224,19 @@ export class NativeOrderOperations {
     }
    }
   }
-  return {...row,...reservation,...address,actions};
+  let mobManaged=false;
+  if(row.order_origin==="checkout_web"&&["ready","in_transit"].includes(row.stage)){
+   const tables=await this.one<any>("SELECT to_regclass('native_mob_projection_pilot_brands') AS pilot,to_regclass('mob_deliveries') AS mob");
+   if(tables?.pilot&&tables?.mob){
+    const opt=await this.one<any>("SELECT enabled FROM native_mob_projection_pilot_brands WHERE user_id=? AND brand_id=?",scope(s));
+    if(opt?.enabled===true){
+     const linked=await this.many<any[]>("SELECT id,owner_user_id,brand_id,modality FROM mob_deliveries WHERE order_id=?",[oid]);
+     mobManaged=linked.length>0;
+     if(mobManaged)actions=actions.filter(x=>x!=="dispatch"&&x!=="deliver");
+    }
+   }
+  }
+  return {...row,...reservation,...address,actions,...(mobManaged?{mob_managed_delivery:true}:{})};
  }
  async notices(s:OrderScope){if(!await this.capability(s))fail("pilot_disabled",403);return this.many<any[]>("SELECT order_id,event,created_at FROM native_order_notices WHERE user_id=? AND brand_id=? ORDER BY created_at DESC,id LIMIT 30",scope(s));}
  async transition(s:OrderScope,oid:string,raw:any){
@@ -240,12 +252,26 @@ export class NativeOrderOperations {
  // exact order scope and deadline. The HTTP admin route cannot choose a reason.
  protected async transitionLocked(db:Db,s:OrderScope,oid:string,raw:any,op:string,fingerprint:string,reference:string|null,reason:"admin"|"expired"|"gateway_paid"|"gateway_expired"="admin"){
    const old=await this.receiptTx(db,s,op,fingerprint);if(old)return old;
+   // Control first: Mob projection and checkout settlement use this lock order.
+   const [controlLock]=await db.query<any[]>("SELECT order_id FROM native_order_control WHERE order_id=? AND user_id=? AND brand_id=? FOR UPDATE",[oid,...scope(s)]);
+   if(controlLock.length!==1)fail("order_not_managed",404);
    const [rows]=await db.query<any[]>(`SELECT c.stage,c.revision,o.status_pedido::text AS canonical,o.origem,o.data_pagamento,ROUND(o.valor_total*100)::bigint AS total_cents,m.business_status::text AS business,m.payment_status,m.delivery_status
     FROM native_order_control c JOIN commerce_orders o ON o.id=c.order_id AND o.user_id=c.user_id AND o.brand_id=c.brand_id
     JOIN order_management_meta m ON m.order_id=c.order_id AND m.user_id=c.user_id AND m.brand_id=c.brand_id
     WHERE c.user_id=? AND c.brand_id=? AND c.order_id=? FOR UPDATE OF c,o,m`,[...scope(s),oid]);
    const cur=rows[0];if(!cur)fail("order_not_managed",404);
    if(Number(cur.revision)!==raw.revision)fail("revision_conflict",409);
+   if(reason==="admin"&&cur.origem==="checkout_web"&&["dispatch","deliver"].includes(raw.action)){
+    const [tables]=await db.query<any[]>("SELECT to_regclass('native_mob_projection_pilot_brands') AS pilot,to_regclass('mob_deliveries') AS mob");
+    if(tables[0]?.pilot&&tables[0]?.mob){
+     const [opt]=await db.query<any[]>("SELECT enabled FROM native_mob_projection_pilot_brands WHERE user_id=? AND brand_id=? FOR SHARE",scope(s));
+     if(opt[0]?.enabled===true){
+      const [linked]=await db.query<any[]>("SELECT id,owner_user_id,brand_id,modality FROM mob_deliveries WHERE order_id=?",[oid]);
+      if(linked.length>1||linked.some(d=>d.owner_user_id!==s.userId||d.brand_id!==s.brandId))fail("order_reconciliation_required",409);
+      if(linked.length&&linked[0].modality!=="pickup")fail("mob_managed_delivery",409);
+     }
+    }
+   }
    const addressConfirmation=raw.action==="confirm_address"&&reason==="admin"&&cur.stage==="awaiting_payment";
    const next=addressConfirmation?"awaiting_payment":reason==="gateway_paid"&&cur.stage==="awaiting_payment"&&raw.action==="record_payment"?"paid_gateway_test":transitions[cur.stage]?.[raw.action];if(!next)fail("invalid_transition",409);
    const pending=cur.stage==="awaiting_payment";
@@ -338,3 +364,4 @@ export class NativeOrderOperations {
    return this.remember(db,s,op,fingerprint,{order_id:oid,stage:next,revision,total_cents:Number(cur.total_cents),operation_id:op});
  }
 }
+

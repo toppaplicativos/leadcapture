@@ -367,6 +367,10 @@ export class NativeCheckout extends NativeOrderOperations{
    if(rows.length!==1)reject("tracking_not_found",404);
    const row=rows[0],saved=json(row.result);
    if(!saved||saved.order_id!==row.order_id)reject("tracking_not_found",404);
+   // Keep stage and milestones coherent with a concurrent Mob commit.
+   // Exclusive row lock also covers the existing expiry/recovery path.
+   const [controlLock]=await db.query<any[]>("SELECT order_id FROM native_order_control WHERE order_id=? AND user_id=? AND brand_id=? FOR UPDATE",[row.order_id,s.userId,s.brandId]);
+   if(controlLock.length!==1)reject("tracking_unavailable",503);
    const current=await this.receiptStatus(db,s,saved);
    const [fulfillment]=await db.query<any[]>("SELECT method,shipping_cents FROM native_checkout_fulfillment WHERE order_id=? AND store_id=? AND user_id=? AND brand_id=?",[row.order_id,s.id,s.userId,s.brandId]);
    if(fulfillment.length!==1)reject("tracking_unavailable",503);
@@ -703,3 +707,4 @@ export class NativeCheckout extends NativeOrderOperations{
   });
  }
 }
+

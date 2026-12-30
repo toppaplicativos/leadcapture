@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import '../backend.dart';
 import '../gallery/api.dart';
 import 'composer_api.dart';
+import 'performance.dart';
 import '../design.dart';
 import 'api.dart';
 
@@ -52,6 +53,7 @@ class InstagramStudio extends StatefulWidget {
     this.session,
     this.composerBackend,
     this.galleryBackend,
+    this.performanceBackend,
   });
   final StudioSnapshot data;
   final String brandName;
@@ -62,12 +64,14 @@ class InstagramStudio extends StatefulWidget {
   final Session? session;
   final InstagramComposerBackend? composerBackend;
   final GalleryBackend? galleryBackend;
+  final InstagramPerformanceBackend? performanceBackend;
   @override
   State<InstagramStudio> createState() => _InstagramStudioState();
 }
 
 class _InstagramStudioState extends State<InstagramStudio> {
   int tab = 0, previewIndex = 0;
+  bool performanceVisible = false;
   String type = 'IMAGE', filter = 'all';
   String? editing;
   final caption = TextEditingController();
@@ -103,18 +107,21 @@ class _InstagramStudioState extends State<InstagramStudio> {
   final List<StudioPost> local = [];
   DateTime? scheduled;
   late DateTime week;
+  bool monthMode = false;
+  late DateTime month;
   @override
   void initState() {
     super.initState();
     loadDrafts();
     final now = DateTime.now().toUtc().subtract(const Duration(hours: 3));
     week = widget.qa
-        ? DateTime(2027, 1, 4)
-        : DateTime(
+        ? DateTime.utc(2027, 1, 4)
+        : DateTime.utc(
             now.year,
             now.month,
             now.day,
           ).subtract(Duration(days: now.weekday - 1));
+    month = DateTime.utc(week.year, week.month);
   }
 
   DateTime? day;
@@ -134,7 +141,10 @@ class _InstagramStudioState extends State<InstagramStudio> {
   }
 
   void select(int n) {
-    setState(() => tab = n);
+    setState(() {
+      tab = n;
+      performanceVisible = false;
+    });
   }
 
   Future<void> compose([StudioPost? post, DateTime? date]) async {
@@ -184,7 +194,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
       };
       caption.text = post?.caption ?? '';
       scheduled = date != null
-          ? DateTime(date.year, date.month, date.day, 18)
+          ? DateTime.utc(date.year, date.month, date.day, 18)
           : post?.date;
       tab = 1;
     });
@@ -222,9 +232,17 @@ class _InstagramStudioState extends State<InstagramStudio> {
     }
   }
 
-  void notify(String message) => ScaffoldMessenger.of(
-    context,
-  ).showSnackBar(SnackBar(content: Text(message)));
+  void notify(String message) {
+    final phone = MediaQuery.sizeOf(context).width < 600;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        behavior: SnackBarBehavior.floating,
+        margin: EdgeInsets.fromLTRB(12, 0, 12, phone ? 78 : 12),
+      ),
+    );
+  }
+
   Future<void> loadDrafts() async {
     if (widget.composerBackend == null || widget.session == null) return;
     setState(() => loadingDrafts = true);
@@ -503,6 +521,35 @@ class _InstagramStudioState extends State<InstagramStudio> {
       return;
     }
     setState(() => type = value);
+    markDirty();
+  }
+
+  Future<void> chooseTemplate() async {
+    if (draftBusy) return;
+    final backend = widget.composerBackend;
+    final choice = await showModalBottomSheet<(String, bool)>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (c) => _CaptionTemplates(
+        backend: durable && backend is InstagramTemplateBackend
+            ? backend as InstagramTemplateBackend
+            : null,
+        session: widget.session,
+        brand: widget.data.brandId,
+        name: widget.brandName,
+        current: caption.text,
+      ),
+    );
+    if (choice == null || !mounted) return;
+    final text = choice.$2 && caption.text.trim().isNotEmpty
+        ? '${caption.text.trim()}\n\n${choice.$1}'
+        : choice.$1;
+    if (text.runes.length > 2200) {
+      notify('A legenda excederia 2.200 caracteres.');
+      return;
+    }
+    setState(() => caption.text = text);
     markDirty();
   }
 
@@ -823,6 +870,15 @@ class _InstagramStudioState extends State<InstagramStudio> {
         padding: const EdgeInsets.all(13),
       );
   Widget overview(double width) {
+    if (performanceVisible &&
+        widget.performanceBackend != null &&
+        widget.session != null)
+      return InstagramPerformancePanel(
+        backend: widget.performanceBackend!,
+        session: widget.session!,
+        brand: widget.data.brandId,
+        back: () => setState(() => performanceVisible = false),
+      );
     final data = widget.data;
     final sched = posts
         .where(
@@ -955,6 +1011,15 @@ class _InstagramStudioState extends State<InstagramStudio> {
         ),
         const SizedBox(height: 16),
         title('Visão do perfil', 'Indicadores registrados · sem estimativas'),
+        if (widget.performanceBackend != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => setState(() => performanceVisible = true),
+              icon: const Icon(Icons.insights_outlined, size: 18),
+              label: const Text('Ver performance detalhada'),
+            ),
+          ),
         const SizedBox(height: 10),
         LayoutBuilder(
           builder: (_, b) {
@@ -1346,9 +1411,20 @@ class _InstagramStudioState extends State<InstagramStudio> {
               style: TextStyle(color: muted, fontSize: 11),
             ),
           const SizedBox(height: 14),
-          const Text(
-            'Legenda',
-            style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Legenda',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: draftBusy ? null : chooseTemplate,
+                icon: const Icon(Icons.bookmarks_outlined, size: 16),
+                label: const Text('Modelos de legenda'),
+              ),
+            ],
           ),
           const SizedBox(height: 5),
           TextField(
@@ -1565,7 +1641,270 @@ class _InstagramStudioState extends State<InstagramStudio> {
     );
   }
 
+  Widget calendarMode() => Align(
+    alignment: Alignment.centerLeft,
+    child: Wrap(
+      spacing: 8,
+      children: [
+        ChoiceChip(
+          label: const Text('Semana'),
+          selected: !monthMode,
+          selectedColor: _mint,
+          showCheckmark: false,
+          onSelected: (_) => setState(() {
+            monthMode = false;
+            final selected = day ?? month;
+            week = DateTime.utc(
+              selected.year,
+              selected.month,
+              selected.day,
+            ).subtract(Duration(days: selected.weekday - 1));
+            day = null;
+          }),
+        ),
+        ChoiceChip(
+          label: const Text('Mês'),
+          selected: monthMode,
+          selectedColor: _mint,
+          showCheckmark: false,
+          onSelected: (_) => setState(() {
+            final selected = day ?? week;
+            month = DateTime.utc(selected.year, selected.month);
+            monthMode = true;
+            day = null;
+          }),
+        ),
+      ],
+    ),
+  );
+  Widget calendarMonth(double width) {
+    const names = [
+      'Janeiro',
+      'Fevereiro',
+      'Março',
+      'Abril',
+      'Maio',
+      'Junho',
+      'Julho',
+      'Agosto',
+      'Setembro',
+      'Outubro',
+      'Novembro',
+      'Dezembro',
+    ];
+    final first = DateTime.utc(month.year, month.month, 1),
+        last = DateTime.utc(month.year, month.month + 1, 0);
+    final total = ((first.weekday - 1 + last.day + 6) ~/ 7) * 7;
+    final start = first.subtract(Duration(days: first.weekday - 1));
+    final dated = posts
+        .where(
+          (p) =>
+              p.date != null &&
+              p.date!.year == month.year &&
+              p.date!.month == month.month,
+        )
+        .toList();
+    bool same(DateTime a, DateTime b) =>
+        a.year == b.year && a.month == b.month && a.day == b.day;
+    final selected = day == null
+        ? dated
+        : dated.where((p) => same(p.date!, day!)).toList();
+    final grid = panel(
+      Column(
+        children: [
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Mês anterior',
+                onPressed: () => setState(() {
+                  month = DateTime.utc(month.year, month.month - 1);
+                  day = null;
+                }),
+                icon: const Icon(Icons.chevron_left),
+              ),
+              Expanded(
+                child: Text(
+                  '${names[month.month - 1]} ${month.year}',
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(
+                    fontSize: 18,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              IconButton(
+                tooltip: 'Próximo mês',
+                onPressed: () => setState(() {
+                  month = DateTime.utc(month.year, month.month + 1);
+                  day = null;
+                }),
+                icon: const Icon(Icons.chevron_right),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              for (final d in ['SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB', 'DOM'])
+                Expanded(
+                  child: Text(
+                    d,
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: muted,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          for (var w = 0; w < total ~/ 7; w++)
+            Row(
+              children: [
+                for (var i = 0; i < 7; i++)
+                  Expanded(
+                    child: Builder(
+                      builder: (_) {
+                        final d = start.add(Duration(days: w * 7 + i)),
+                            current = d.month == month.month,
+                            count = dated.where((p) => same(p.date!, d)).length,
+                            active = day != null && same(day!, d);
+                        return Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: InkWell(
+                            key: ValueKey(
+                              'ig-month-${d.year}-${d.month}-${d.day}',
+                            ),
+                            onTap: current
+                                ? () => setState(() => day = d)
+                                : null,
+                            borderRadius: BorderRadius.circular(10),
+                            child: Container(
+                              height: width < 600 ? 45 : 65,
+                              decoration: BoxDecoration(
+                                color: active
+                                    ? _forest
+                                    : current
+                                    ? _paper
+                                    : Colors.white,
+                                borderRadius: BorderRadius.circular(10),
+                              ),
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                children: [
+                                  Text(
+                                    '${d.day}',
+                                    style: TextStyle(
+                                      color: active
+                                          ? Colors.white
+                                          : current
+                                          ? ink
+                                          : const Color(0xffb7c2ba),
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  if (count > 0)
+                                    Text(
+                                      '$count',
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        color: active ? Colors.white : emerald,
+                                        fontWeight: FontWeight.bold,
+                                      ),
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          const SizedBox(height: 8),
+          Row(
+            children: [
+              const Icon(
+                Icons.event_available_outlined,
+                color: emerald,
+                size: 16,
+              ),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  '${dated.length} conteúdos no mês',
+                  style: const TextStyle(fontSize: 11, color: muted),
+                ),
+              ),
+              if (day != null)
+                TextButton(
+                  onPressed: () => setState(() => day = null),
+                  child: const Text('Ver mês'),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+    final agenda = panel(
+      Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          title(
+            day == null ? 'Agenda do mês' : 'Dia ${day!.day}/${day!.month}',
+            'Propostas salvas não publicam automaticamente',
+          ),
+          if (selected.isEmpty)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 20),
+              child: Text('Nenhum conteúdo nesta data.'),
+            )
+          else
+            for (final p in selected) postRow(p),
+          if (day != null)
+            action('Planejar conteúdo', Icons.add, () => compose(null, day)),
+        ],
+      ),
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        title(
+          'Calendário editorial',
+          'Mês de planejamento · Fortaleza',
+          action: action(
+            'Criar',
+            Icons.add,
+            () => compose(null, day),
+            primary: true,
+          ),
+        ),
+        const SizedBox(height: 8),
+        calendarMode(),
+        const SizedBox(height: 12),
+        if (width >= 900)
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(flex: 6, child: grid),
+              const SizedBox(width: 12),
+              Expanded(flex: 4, child: agenda),
+            ],
+          )
+        else ...[
+          grid,
+          const SizedBox(height: 12),
+          agenda,
+        ],
+      ],
+    );
+  }
+
   Widget calendar(double width) {
+    if (monthMode) return calendarMonth(width);
     final days = List.generate(7, (i) => week.add(Duration(days: i)));
     final all = posts.where((p) => p.date != null).toList();
     bool same(DateTime a, DateTime b) =>
@@ -1578,7 +1917,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
       children: [
         title(
           'Calendário editorial',
-          'Semana de planejamento da marca',
+          'Semana de planejamento · Fortaleza',
           action: action(
             'Criar',
             Icons.add,
@@ -1586,6 +1925,8 @@ class _InstagramStudioState extends State<InstagramStudio> {
             primary: true,
           ),
         ),
+        const SizedBox(height: 8),
+        calendarMode(),
         const SizedBox(height: 12),
         panel(
           Column(
@@ -1747,7 +2088,9 @@ class _InstagramStudioState extends State<InstagramStudio> {
         Expanded(
           child: LayoutBuilder(
             builder: (_, b) => ListView(
-              key: ValueKey('ig-body-$tab'),
+              key: ValueKey(
+                'ig-body-$tab${tab == 0 && performanceVisible ? '-performance' : ''}',
+              ),
               padding: EdgeInsets.fromLTRB(
                 b.maxWidth < 600 ? 14 : 24,
                 16,
@@ -2023,6 +2366,250 @@ class _ComposerGalleryState extends State<_ComposerGallery> {
                     ? null
                     : () => Navigator.pop(context, selection),
                 child: const Text('Usar seleção'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+class _CaptionTemplates extends StatefulWidget {
+  const _CaptionTemplates({
+    required this.backend,
+    required this.session,
+    required this.brand,
+    required this.name,
+    required this.current,
+  });
+  final InstagramTemplateBackend? backend;
+  final Session? session;
+  final String brand, name, current;
+  @override
+  State<_CaptionTemplates> createState() => _CaptionTemplatesState();
+}
+
+class _CaptionTemplatesState extends State<_CaptionTemplates> {
+  List<CaptionTemplate> custom = [];
+  final label = TextEditingController();
+  bool busy = false, available = false;
+  String? error;
+  ComposerMap? pending;
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  @override
+  void dispose() {
+    label.dispose();
+    super.dispose();
+  }
+
+  Future<void> load() async {
+    if (widget.backend == null || widget.session == null) return;
+    setState(() => busy = true);
+    try {
+      final result = await widget.backend!.templates(
+        widget.session!,
+        widget.brand,
+      );
+      if (mounted)
+        setState(() {
+          custom = result;
+          available = true;
+          error = null;
+        });
+    } catch (_) {
+      if (mounted)
+        setState(
+          () => error =
+              'Modelos salvos indisponíveis. Os modelos padrão continuam acessíveis.',
+        );
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> save() async {
+    if (busy || !available || widget.current.trim().isEmpty) return;
+    pending ??= {
+      'operation_id': composerOperation(),
+      'label': label.text.trim().isEmpty ? 'Meu modelo' : label.text.trim(),
+      'body': widget.current.trim(),
+    };
+    setState(() => busy = true);
+    try {
+      await widget.backend!.saveTemplate(
+        widget.session!,
+        widget.brand,
+        pending!,
+      );
+      if (!mounted) return;
+      pending = null;
+      label.clear();
+      setState(() => busy = false);
+      await load();
+    } catch (e) {
+      if (!mounted) return;
+      final status = e is ApiFailure ? e.status : null;
+      if (status != null && [400, 403, 409].contains(status)) pending = null;
+      setState(
+        () => error = pending == null
+            ? e.toString()
+            : 'Salvamento não confirmado. Repita para recuperar.',
+      );
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> delete(CaptionTemplate t) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Excluir modelo?'),
+        content: Text(t.label),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Excluir'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted || busy) return;
+    setState(() => busy = true);
+    try {
+      await widget.backend!.deleteTemplate(widget.session!, widget.brand, t);
+      if (!mounted) return;
+      setState(() => busy = false);
+      await load();
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: SizedBox(
+      height: MediaQuery.sizeOf(context).height * .78,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Modelos de legenda',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            ),
+            const Text(
+              'Use um modelo ou guarde uma legenda para reutilizar.',
+              style: TextStyle(color: muted, fontSize: 12),
+            ),
+            if (available && widget.current.trim().isNotEmpty) ...[
+              const SizedBox(height: 10),
+              TextField(
+                controller: label,
+                readOnly: pending != null,
+                decoration: const InputDecoration(labelText: 'Nome do modelo'),
+                maxLength: 120,
+              ),
+              OutlinedButton.icon(
+                onPressed: busy ? null : save,
+                icon: const Icon(Icons.bookmark_add_outlined),
+                label: Text(
+                  pending == null ? 'Salvar legenda atual' : 'Recuperar modelo',
+                ),
+              ),
+            ],
+            if (error != null)
+              Text(
+                error!,
+                style: const TextStyle(color: Colors.deepOrange, fontSize: 11),
+              ),
+            if (busy) const LinearProgressIndicator(),
+            const SizedBox(height: 8),
+            Expanded(
+              child: ListView(
+                children: [
+                  if (custom.isNotEmpty)
+                    const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 5),
+                      child: Text(
+                        'Meus modelos',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  for (final t in [...custom, ...builtInCaptions])
+                    Card(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      child: Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    t.label,
+                                    style: const TextStyle(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                ),
+                                if (t.custom)
+                                  IconButton(
+                                    tooltip: 'Excluir modelo',
+                                    onPressed: busy ? null : () => delete(t),
+                                    icon: const Icon(
+                                      Icons.delete_outline,
+                                      size: 18,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                            Text(
+                              t.forBrand(widget.name),
+                              maxLines: 4,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                color: muted,
+                              ),
+                            ),
+                            Row(
+                              children: [
+                                TextButton(
+                                  onPressed: () => Navigator.pop(context, (
+                                    t.forBrand(widget.name),
+                                    false,
+                                  )),
+                                  child: const Text('Usar'),
+                                ),
+                                TextButton(
+                                  onPressed: () => Navigator.pop(context, (
+                                    t.forBrand(widget.name),
+                                    true,
+                                  )),
+                                  child: const Text('Anexar'),
+                                ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                ],
               ),
             ),
           ],

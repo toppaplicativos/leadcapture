@@ -54,7 +54,8 @@ abstract interface class InstagramComposerBackend {
   );
 }
 
-class HttpInstagramComposerBackend implements InstagramComposerBackend {
+class HttpInstagramComposerBackend
+    implements InstagramComposerBackend, InstagramTemplateBackend {
   HttpInstagramComposerBackend({http.Client? client, String origin = apiOrigin})
     : client = client ?? http.Client(),
       origin = Uri.parse(origin) {
@@ -142,4 +143,100 @@ class HttpInstagramComposerBackend implements InstagramComposerBackend {
       throw const ApiFailure('Revisão não confirmada.');
     return d;
   }
+
+  @override
+  Future<List<CaptionTemplate>> templates(Session s, String b) async {
+    final r = await request(s, b, '/templates');
+    final list = r['templates'];
+    if (list is! List || list.length > 50)
+      throw const ApiFailure('Modelos não confirmados.');
+    return list
+        .map((v) => CaptionTemplate.from(Map<String, dynamic>.from(v as Map)))
+        .toList();
+  }
+
+  @override
+  Future<CaptionTemplate> saveTemplate(
+    Session s,
+    String b,
+    ComposerMap data,
+  ) async {
+    final r = await request(s, b, '/templates/save', data);
+    return CaptionTemplate.from(
+      Map<String, dynamic>.from(r['template'] as Map),
+    );
+  }
+
+  @override
+  Future<void> deleteTemplate(Session s, String b, CaptionTemplate t) async {
+    if (!t.custom)
+      throw const ApiFailure('Modelo padrão não pode ser removido.');
+    final r = await request(s, b, '/templates/delete', {
+      'id': t.id,
+      'label': t.label,
+      'body': t.body,
+      'confirm': true,
+    });
+    if (r['removed'] != true)
+      throw const ApiFailure('O modelo já não está disponível.');
+  }
+}
+
+class CaptionTemplate {
+  const CaptionTemplate(this.id, this.label, this.body, {this.custom = false});
+  factory CaptionTemplate.from(ComposerMap j) {
+    final id = j['id'] as String,
+        label = j['label'] as String,
+        body = j['body'] as String;
+    if (!RegExp(r'^[0-9a-f-]{36}$').hasMatch(id) ||
+        label.isEmpty ||
+        label.length > 255 ||
+        body.isEmpty ||
+        body.length > 2200)
+      throw const ApiFailure('Modelo inválido.');
+    return CaptionTemplate(id, label, body, custom: true);
+  }
+  final String id, label, body;
+  final bool custom;
+  String forBrand(String name) =>
+      body.replaceAll(RegExp(r'\{marca\}', caseSensitive: false), name);
+}
+
+const builtInCaptions = [
+  CaptionTemplate(
+    'promo',
+    'Promoção',
+    'Oferta especial por tempo limitado!\n\nAproveite condições exclusivas e garanta o seu antes que acabe.\n\nChama no direct ou acesse o link na bio.',
+  ),
+  CaptionTemplate(
+    'launch',
+    'Lançamento',
+    'Novidade no ar!\n\nApresentamos algo feito com muito carinho para você.\n\nComenta QUERO que a gente te conta todos os detalhes.',
+  ),
+  CaptionTemplate(
+    'review',
+    'Depoimento',
+    'O que nossos clientes estão dizendo:\n\n[Insira um depoimento autorizado]\n\nObrigado pela confiança!',
+  ),
+  CaptionTemplate(
+    'cta',
+    'CTA WhatsApp',
+    'Fale com a gente agora!\n\nTire dúvidas, peça orçamento ou faça seu pedido em poucos cliques.\n\nToque no link da bio ou manda um OI no direct.',
+  ),
+  CaptionTemplate(
+    'behind',
+    'Bastidores',
+    'Nos bastidores de hoje\n\nUm pouco do processo, do cuidado e do trabalho que vai até você.\n\nSalva esse post para não perder!',
+  ),
+  CaptionTemplate(
+    'learn',
+    'Dica / Educativo',
+    'Dica rápida para você\n\n[Insira sua dica aqui]\n\nCompartilha com quem precisa ver isso.',
+  ),
+];
+
+abstract interface class InstagramTemplateBackend {
+  Future<List<CaptionTemplate>> templates(Session s, String b);
+  Future<CaptionTemplate> saveTemplate(Session s, String b, ComposerMap data);
+  Future<void> deleteTemplate(Session s, String b, CaptionTemplate t);
 }

@@ -9,7 +9,7 @@ const scope={userId:'owner-a',brandId:'brand-a'},asset='a'.repeat(40),asset2='b'
 function data(over={}){return {type:'CAROUSEL',caption:'Legenda',media:['private:'+asset2,'private:'+asset],alt_text:'Descrição acessível',location:'Fortaleza',tags:['aurora'],collaborators:['brisa'],share_to_feed:true,audio_name:'',proposed_wall:'2027-01-02T00:05',...over};}
 function payload(d=data(),over={}){return {operation_id:'1'.repeat(32),id:null,revision:0,draft:d,...over};}
 async function fixture(t){const pg=new PGlite();await pg.waitReady;t.after(()=>pg.close());
- await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE TABLE brand_units(id text primary key,user_id text,status text);INSERT INTO brand_units VALUES('brand-a','owner-a','active'),('brand-b','owner-b','active'),('brand-c','owner-a','active');CREATE TABLE native_gallery_private_assets(user_id text,brand_id text,id text,archived boolean);CREATE TABLE instagram_posts(id text,status text,scheduled_at timestamptz);");
+ await pg.exec("CREATE ROLE anon; CREATE ROLE authenticated; CREATE TABLE brand_units(id text primary key,user_id text,status text);INSERT INTO brand_units VALUES('brand-a','owner-a','active'),('brand-b','owner-b','active'),('brand-c','owner-a','active');CREATE TABLE native_gallery_private_assets(user_id text,brand_id text,id text,archived boolean);CREATE TABLE instagram_posts(id text,status text,scheduled_at timestamptz);CREATE TABLE instagram_caption_templates(id text primary key,brand_id text not null,label text,body text,created_at timestamptz default now());");
  await pg.query("INSERT INTO native_gallery_private_assets VALUES('owner-a','brand-a',$1,false),('owner-a','brand-a',$2,false),('owner-b','brand-b',$3,false)",[asset,asset2,other]);
  await pg.exec(readFileSync(new URL('../docs/migrations/native-instagram-composer.sql',import.meta.url),'utf8'));
  await pg.exec("INSERT INTO native_instagram_composer_brands VALUES('owner-a','brand-a',true),('owner-b','brand-b',true),('owner-a','brand-c',true)");
@@ -42,7 +42,7 @@ test('actual Express routes require exact owner and brand, module gate and no-st
   '../middleware/brandContext':{requireBrandContext:(req,res,next)=>{req.brandId='brand-a';next();}},
   '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({actorUserId:req.headers['x-actor']||'owner-a',ownerUserId:'owner-a',isAffiliate:false})},
   '../services/planEntitlements':{getEntitlements:async()=>({brand:{active:true},maintenance_mode:false,modules:{instagram:true}})},
-  '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':{NativeInstagramStudio:class{}},
+  '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':{NativeInstagramStudio:class{}},'../services/nativeInstagramPerformance':{NativeInstagramPerformance:class{}},
   '../services/nativeInstagramComposer':{...composer,NativeInstagramComposer:class extends composer.NativeInstagramComposer{constructor(){super(pool);}}}
  }).default;
  const app=express();app.use(express.json());app.use('/api/instagram-studio-native',router);const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.on('listening',r));t.after(()=>server.close());
@@ -52,4 +52,25 @@ test('actual Express routes require exact owner and brand, module gate and no-st
  assert.equal((await fetch(url,{headers:{...headers,'X-Actor':'intruder'}})).status,403);
  const saved=await fetch(url+'/save',{method:'POST',headers,body:JSON.stringify(payload())});assert.equal(saved.status,200);assert.equal(saved.headers.get('cache-control'),'no-store');
  const result=await saved.json();assert.equal(result.brand_id,'brand-a');const list=await (await fetch(url,{headers})).json();assert.equal(list.drafts[0].id,result.draft.id);
+});
+
+test('canonical brand caption templates survive retries and cannot delete sibling records',async t=>{
+ const {pg,store}=await fixture(t);process.env.NATIVE_INSTAGRAM_COMPOSER_ENABLED='true';t.after(()=>delete process.env.NATIVE_INSTAGRAM_COMPOSER_ENABLED);
+ const body={operation_id:'9'.repeat(32),label:'Minha legenda',body:'Olá {marca}'};
+ const a=await store.saveTemplate(scope,body),b=await store.saveTemplate(scope,body);assert.equal(a.id,b.id);
+ assert.equal((await store.templates(scope)).length,1);assert.equal((await pg.query('SELECT count(*)::int n FROM instagram_caption_templates')).rows[0].n,1);
+ await assert.rejects(store.saveTemplate(scope,{...body,body:'diferente'}),/operation_conflict/);
+ const other=await store.deleteTemplate({userId:'owner-b',brandId:'brand-b'},{id:a.id,label:a.label,body:a.body,confirm:true});assert.equal(other.removed,false);
+ await assert.rejects(store.deleteTemplate(scope,{id:a.id,label:a.label,body:'corpo alterado',confirm:true}),/revision_conflict/);
+ const removed=await store.deleteTemplate(scope,{id:a.id,label:a.label,body:a.body,confirm:true});assert.equal(removed.removed,true);assert.equal((await store.templates(scope)).length,0);await store.saveTemplate(scope,body);assert.equal((await store.templates(scope)).length,0);
+});
+test('performance reads exact period only, ignores other brands and drafts, preserves missing metrics',async t=>{
+ const {pg,pool}=await fixture(t);
+ await pg.exec(`ALTER TABLE instagram_posts ADD COLUMN brand_id text,ADD COLUMN published_at timestamp,ADD COLUMN caption text,ADD COLUMN media_type text,ADD COLUMN likes_count int,ADD COLUMN comments_count int,ADD COLUMN saved int,ADD COLUMN reach_count int,ADD COLUMN impressions int;
+ CREATE TABLE instagram_metrics(brand_id text,date date,followers_count int,media_count int,impressions int,reach_count int,profile_views int,accounts_engaged int);
+ INSERT INTO instagram_metrics VALUES('brand-a',(now() AT TIME ZONE 'America/Fortaleza')::date-2,100,5,400,300,null,7),('brand-a',(now() AT TIME ZONE 'America/Fortaleza')::date,110,6,500,350,10,null),('brand-a',(now() AT TIME ZONE 'America/Fortaleza')::date-10,80,4,200,100,3,2),('brand-b',current_date,999,999,999,999,999,999);
+ INSERT INTO instagram_posts(id,brand_id,status,published_at,caption,media_type,likes_count,comments_count,saved,reach_count,impressions) VALUES('post-a','brand-a','published',(now() AT TIME ZONE 'UTC')-interval '1 day','A','IMAGE',20,3,2,80,100),('post-old','brand-a','published',(now() AT TIME ZONE 'UTC')-interval '10 day','B','IMAGE',90,4,0,200,250),('post-other','brand-b','published',(now() AT TIME ZONE 'UTC')-interval '1 day','Other','IMAGE',999,999,999,999,999),('draft','brand-a','draft',(now() AT TIME ZONE 'UTC')-interval '1 day','draft','IMAGE',999,999,999,999,999);`);
+ const m=load('../src/services/nativeInstagramPerformance.ts',{'../config/database':{getPool:pool}}),store=new m.NativeInstagramPerformance(pool);
+ const r=await store.read(scope,7);assert.equal(r.metrics.length,2);assert.equal(r.metrics[0].profile_views,null);assert.equal(r.metrics[1].accounts_engaged,null);assert.equal(r.published_count,1);assert.equal(r.ranking[0].id,'post-a');
+ const longer=await store.read(scope,30);assert.equal(longer.metrics.length,3);assert.equal(longer.published_count,2);assert.equal(longer.ranking[0].id,'post-old');await assert.rejects(store.read({userId:'owner-a',brandId:'brand-b'},7),/scope_required/);
 });

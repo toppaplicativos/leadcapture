@@ -9,6 +9,7 @@ import 'package:leadcapture_flutter/src/backend.dart';
 import 'package:leadcapture_flutter/src/design.dart';
 import 'package:leadcapture_flutter/src/instagram/api.dart';
 import 'package:leadcapture_flutter/src/instagram/composer_api.dart';
+import 'package:leadcapture_flutter/src/instagram/performance.dart';
 import 'package:leadcapture_flutter/src/gallery/api.dart';
 import 'package:leadcapture_flutter/src/instagram/page.dart';
 import 'package:leadcapture_flutter/src/workspace/api.dart';
@@ -122,6 +123,7 @@ Widget app(
   StudioFake api, {
   InstagramComposerBackend? composer,
   GalleryBackend? gallery,
+  InstagramPerformanceBackend? performance,
 }) => DesktopMenuHost(
   store: MenuMemory(),
   child: RepaintBoundary(
@@ -137,6 +139,7 @@ Widget app(
         qa: true,
         composerBackend: composer,
         galleryBackend: gallery,
+        performanceBackend: performance,
       ),
     ),
   ),
@@ -177,7 +180,8 @@ final sampleIds = [
   'private:${List.filled(40, 'b').join()}',
 ];
 
-class ComposerFake implements InstagramComposerBackend {
+class ComposerFake
+    implements InstagramComposerBackend, InstagramTemplateBackend {
   final Map<String, InstagramDraft> receipts = {}, saved = {};
   bool lose = true;
   @override
@@ -199,7 +203,9 @@ class ComposerFake implements InstagramComposerBackend {
           'zone': 'America/Fortaleza',
           'proposed_utc': data['proposed_wall'] == null
               ? null
-              : '2027-01-02T03:05:00.000Z',
+              : DateTime.parse(
+                  '${data['proposed_wall']}Z',
+                ).add(const Duration(hours: 3)).toIso8601String(),
         });
     saved[draft.id] = draft;
     receipts[op] = draft;
@@ -208,6 +214,31 @@ class ComposerFake implements InstagramComposerBackend {
       throw Exception('fixture response lost');
     }
     return draft;
+  }
+
+  final List<CaptionTemplate> custom = [];
+  @override
+  Future<List<CaptionTemplate>> templates(Session s, String b) async =>
+      List.of(custom);
+  @override
+  Future<CaptionTemplate> saveTemplate(
+    Session s,
+    String b,
+    ComposerMap data,
+  ) async {
+    final t = CaptionTemplate(
+      '12345678-1234-1234-1234-123456789abc',
+      data['label'] as String,
+      data['body'] as String,
+      custom: true,
+    );
+    custom.add(t);
+    return t;
+  }
+
+  @override
+  Future<void> deleteTemplate(Session s, String b, CaptionTemplate t) async {
+    custom.removeWhere((v) => v.id == t.id);
   }
 }
 
@@ -271,6 +302,58 @@ class ComposerGalleryFake implements GalleryBackend {
   )).buffer.asUint8List();
   @override
   dynamic noSuchMethod(Invocation i) => super.noSuchMethod(i);
+}
+
+class PerformanceFake implements InstagramPerformanceBackend {
+  @override
+  Future<InstagramPerformanceData> load(Session s, String b, int days) async =>
+      InstagramPerformanceData.from(
+        {
+          'success': true,
+          'brand_id': b,
+          'days': days,
+          'source': 'recorded',
+          'metrics_available': true,
+          'posts_available': true,
+          'published_count': days == 7 ? 2 : 5,
+          'metrics': [
+            for (var i = 0; i < (days == 7 ? 5 : 12); i++)
+              {
+                'day': '2027-01-${(i + 1).toString().padLeft(2, '0')}',
+                'followers': 12400 + i * 12,
+                'media': 80 + i,
+                'impressions': 2200 + i * 90,
+                'reach': 1800 + i * 55,
+                'profile_views': 300 + i * 5,
+                'accounts_engaged': i == 11 ? null : 210 + i * 3,
+              },
+          ],
+          'ranking': [
+            {
+              'id': 'pa',
+              'caption': 'Coleção Aurora',
+              'type': 'CAROUSEL',
+              'likes': 248,
+              'comments': 31,
+              'saved': 20,
+              'reach': 4500,
+              'impressions': 5800,
+            },
+            {
+              'id': 'pb',
+              'caption': 'Bastidores do Studio',
+              'type': 'IMAGE',
+              'likes': 132,
+              'comments': 12,
+              'saved': 9,
+              'reach': 2100,
+              'impressions': 3000,
+            },
+          ],
+        },
+        b,
+        days,
+      );
 }
 
 void main() {
@@ -420,6 +503,140 @@ void main() {
       await tap(t, find.text('Coleção Aurora em dois momentos.'));
       expect(find.text('1. Rede Aurora'), findsOneWidget);
       expect(composer.saved.values.single.media, [sampleIds[1], sampleIds[0]]);
+      expect(t.takeException(), isNull);
+    });
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets('Caption models use append save reuse ${size.width}', (
+      t,
+    ) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final composer = ComposerFake();
+      await t.pumpWidget(
+        app(
+          StudioWorkspaceFake(),
+          StudioFake(),
+          composer: composer,
+          gallery: ComposerGalleryFake(),
+        ),
+      );
+      await settle(t);
+      await tap(t, find.byKey(const ValueKey('ig-tab-1')));
+      await tap(t, find.text('Modelos de legenda'));
+      await capture(t, '${size.width.toInt()}-08-modelos');
+      await tap(t, find.text('Usar').first);
+      final field = find.byKey(const Key('ig-caption'));
+      expect(
+        t.widget<TextField>(field).controller!.text,
+        startsWith('Oferta especial'),
+      );
+      await tap(t, find.text('Modelos de legenda'));
+      await t.enterText(
+        find.widgetWithText(TextField, 'Nome do modelo'),
+        'Oferta Aurora',
+      );
+      await tap(t, find.text('Salvar legenda atual'));
+      expect(composer.custom.single.label, 'Oferta Aurora');
+      await capture(t, '${size.width.toInt()}-09-modelo-salvo');
+      await tap(t, find.text('Anexar').first);
+      expect(
+        t.widget<TextField>(field).controller!.text,
+        contains('Oferta especial'),
+      );
+      expect(t.takeException(), isNull);
+    });
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets('Monthly calendar and same Fortaleza proposal ${size.width}', (
+      t,
+    ) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final composer = ComposerFake()..lose = false;
+      await t.pumpWidget(
+        app(
+          StudioWorkspaceFake(),
+          StudioFake(),
+          composer: composer,
+          gallery: ComposerGalleryFake(),
+        ),
+      );
+      await settle(t);
+      await tap(t, find.byKey(const ValueKey('ig-tab-3')));
+      await tap(t, find.text('Mês'));
+      expect(find.text('Janeiro 2027'), findsOneWidget);
+      await capture(t, '${size.width.toInt()}-10-calendario-mensal');
+      await tap(t, find.byKey(const ValueKey('ig-month-2027-1-6')));
+      expect(
+        find.text('Bastidores: rotina criativa no Studio'),
+        findsOneWidget,
+      );
+      await capture(t, '${size.width.toInt()}-11-calendario-dia');
+      await tap(t, find.text('Planejar conteúdo'));
+      await t.ensureVisible(find.byKey(const Key('ig-caption')));
+      await t.enterText(
+        find.byKey(const Key('ig-caption')),
+        'Proposta editorial Janeiro',
+      );
+      await settle(t);
+      await tap(t, find.text('Planejar'));
+      expect(composer.saved.values.single.proposedWall, '2027-01-06T18:00');
+      expect(
+        composer.saved.values.single.proposedUtc,
+        '2027-01-06T21:00:00.000Z',
+      );
+      await tap(t, find.byKey(const ValueKey('ig-tab-3')));
+      expect(find.text('Calendário editorial'), findsOneWidget);
+      expect(find.text('Proposta editorial Janeiro'), findsOneWidget);
+      await capture(t, '${size.width.toInt()}-12-proposta-no-dia');
+      expect(t.takeException(), isNull);
+    });
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets('Recorded performance periods and ranking ${size.width}', (
+      t,
+    ) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      await t.pumpWidget(
+        app(
+          StudioWorkspaceFake(),
+          StudioFake(),
+          performance: PerformanceFake(),
+        ),
+      );
+      await settle(t);
+      await tap(t, find.text('Ver performance detalhada'));
+      expect(find.text('Performance'), findsOneWidget);
+      await capture(t, '${size.width.toInt()}-13-performance');
+      await tap(t, find.text('7 dias'));
+      expect(find.text('2'), findsOneWidget);
+      await t.ensureVisible(find.text('Ranking de publicações'));
+      await settle(t);
+      await capture(t, '${size.width.toInt()}-14-performance-ranking');
+      await tap(t, find.text('Coleção Aurora'));
+      expect(find.text('Curtidas: 248'), findsOneWidget);
+      await capture(t, '${size.width.toInt()}-15-performance-detalhe');
+      await tap(t, find.text('Fechar'));
       expect(t.takeException(), isNull);
     });
   }

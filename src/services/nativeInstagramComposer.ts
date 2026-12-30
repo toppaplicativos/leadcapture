@@ -77,4 +77,39 @@ export class NativeInstagramComposer {
    return result;
   });
  }
+ async templates(s:Scope){
+  return this.tx(s,false,async db=>{
+   const [t]=await rows(db,"SELECT to_regclass('instagram_caption_templates') AS templates");if(!t.templates)fail("templates_unavailable",503);
+   return (await rows(db,"SELECT id,label,body FROM instagram_caption_templates WHERE brand_id=? ORDER BY created_at DESC,id LIMIT 50",[s.brandId])).map(r=>({id:r.id,label:r.label,body:r.body}));
+  });
+ }
+ async saveTemplate(s:Scope,raw:any){
+  fields(raw,["operation_id","label","body"]);if(!op(raw.operation_id))fail("invalid_input");
+  const label=str(raw.label,120).trim(),body=str(raw.body,2200).trim();if(!label||!body)fail("invalid_input");
+  const bytes=digest(["caption-template",...scopeArgs(s),raw.operation_id]).slice(0,32);
+  const id=[bytes.slice(0,8),bytes.slice(8,12),bytes.slice(12,16),bytes.slice(16,20),bytes.slice(20)].join("-"), hash=digest(["caption-template",label,body]);
+  return this.tx(s,true,async db=>{
+   const [t]=await rows(db,"SELECT to_regclass('instagram_caption_templates') AS templates");if(!t.templates)fail("templates_unavailable",503);
+   const receipt=await rows(db,"SELECT payload_hash,result FROM native_instagram_draft_receipts WHERE user_id=? AND brand_id=? AND operation_id=?",[...scopeArgs(s),raw.operation_id]);
+   if(receipt.length){if(receipt[0].payload_hash!==hash)fail("operation_conflict",409);return parse(receipt[0].result);}
+   const old=await rows(db,"SELECT id,brand_id,label,body FROM instagram_caption_templates WHERE id=? FOR UPDATE",[id]);
+   if(old.length)fail("operation_conflict",409);
+   const [n]=await rows(db,"SELECT count(*)::int AS n FROM instagram_caption_templates WHERE brand_id=?",[s.brandId]);if(Number(n.n)>=50)fail("template_limit",409);
+   await db.query("INSERT INTO instagram_caption_templates(id,brand_id,label,body) VALUES(?,?,?,?)",[id,s.brandId,label,body]);
+   const result={id,label,body};
+   await db.query("INSERT INTO native_instagram_draft_receipts(user_id,brand_id,operation_id,payload_hash,result) VALUES(?,?,?,?,?)",[...scopeArgs(s),raw.operation_id,hash,JSON.stringify(result)]);
+   return result;
+  });
+ }
+ async deleteTemplate(s:Scope,raw:any){
+  fields(raw,["id","label","body","confirm"]);if(!draftId(raw.id)||raw.confirm!==true)fail("invalid_input");
+  const label=str(raw.label,255),body=str(raw.body,2200);
+  return this.tx(s,true,async db=>{
+   const existing=await rows(db,"SELECT id,label,body FROM instagram_caption_templates WHERE brand_id=? AND id=? FOR UPDATE",[s.brandId,raw.id]);
+   if(!existing.length)return {removed:false};
+   if(existing[0].label!==label||existing[0].body!==body)fail("revision_conflict",409);
+   await db.query("DELETE FROM instagram_caption_templates WHERE brand_id=? AND id=?",[s.brandId,raw.id]);return {removed:true};
+  });
+ }
+
 }

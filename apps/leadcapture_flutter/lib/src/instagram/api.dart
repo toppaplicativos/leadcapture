@@ -33,7 +33,9 @@ class StudioPost {
     caption: j['caption'] as String,
     type: j['type'] as String,
     status: j['status'] as String,
-    date: DateTime.tryParse(j['date']?.toString() ?? '')?.toLocal(),
+    date: DateTime.tryParse(
+      j['date']?.toString() ?? '',
+    )?.toUtc().subtract(const Duration(hours: 3)),
     likes: j['likes'] is int ? j['likes'] as int : null,
     comments: j['comments'] is int ? j['comments'] as int : null,
   );

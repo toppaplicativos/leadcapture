@@ -1,0 +1,12 @@
+# Instagram Studio — compositor privado e navegação mobile
+
+Ajuste aprovado em chamada: Visão/Criar/Publicações/Calendário ficam fixos no rodapé do celular (<600 px de viewport), fora da rolagem e respeitando SafeArea. Tablet e desktop mantêm a navegação no topo, incluindo menu lateral do app no desktop. Testes geométricos verificam as três larguras e quatro destinos acessíveis.
+
+## Compositor
+- O resultado de criação integra a Galeria privada existente; seleção de foto/carrossel em ordem, prévia de cada imagem, upload no mesmo repositório de mídia (limite e normalização do módulo Galeria), legenda, campo para texto alternativo, referência de localização, marcações e colaboradores, opções de áudio original e feed. Formatos IMAGE, CAROUSEL, REELS, VIDEO, STORY preservados; vídeo privado, capa, marcações com coordenadas, ID Graph de localização, templates e publicação ainda requerem homologação. Campos de localização e marcações são intenção, não uma chamada a Meta.
+- Piloto com tabela de rascunhos/recibos independente, proprietário e marca exatos, flag NATIVE_INSTAGRAM_COMPOSER_ENABLED e inscrição explícita. Desabilitado por padrão. A tabela não é instagram_posts, pois o worker legado consome scheduled e a rota antiga permite publicar diretamente um draft. Não há transição para o publicador nesta etapa.
+- Date proposal stores wall-clock America/Fortaleza plus UTC instant, not device timezone. Rascunho com data é proposta sem publicação. Revisão otimista, hash e recibo único por operação: repetir o mesmo payload recupera o resultado; operação/revisão conflitante, marca indevida e mídia privada arquivada são recusadas.
+- Flutter reabre rascunho e ordem pelo servidor, atualiza fila sem duplicação; falha ambígua mantém payload para recuperar o recibo na mesma sessão. Após reinício, rascunhos confirmados são recuperados da lista; a tentativa pendente de criação não é salva neste aparelho (ainda requer protocolo durável antes de permitir publicação ou edição offline). Não se declara upload real homologado em dispositivo.
+
+## Verificação
+4 testes Node/PGlite (inclui Express real de escopo/recibo). 7 testes Flutter: três layouts menu e fluxo temporário, três fluxos de seleção/reordenação/perda de resposta/reabertura usando API de teste, isolamento de marca atrasada. Capturas reais do Flutter, dados fictícios e ativos do projeto. Não houve conexão Meta, mídia enviada ao Instagram, publicação, deploy, cobrança nem migração em banco de produção. As capturas anteriores servem como comparativo do Flutter, não uma captura do React legado.

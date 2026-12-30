@@ -1,4 +1,9 @@
+import 'dart:convert';
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
+import '../backend.dart';
+import '../gallery/api.dart';
+import 'composer_api.dart';
 import '../design.dart';
 import 'api.dart';
 
@@ -24,10 +29,12 @@ String _status(String s) => switch (s) {
   'published' => 'Publicado',
   'failed' => 'Revisar',
   'planned' => 'Planejado local',
+  'proposal' => 'Planejado · salvo',
   _ => 'Em revisão',
 };
 String _media(String s) => switch (s.toUpperCase()) {
-  'REELS' || 'VIDEO' => 'Reel',
+  'REELS' => 'Reel',
+  'VIDEO' => 'Vídeo',
   'CAROUSEL_ALBUM' || 'CAROUSEL' => 'Carrossel',
   'STORIES' || 'STORY' => 'Story',
   _ => 'Imagem',
@@ -42,6 +49,9 @@ class InstagramStudio extends StatefulWidget {
     required this.onLocalWork,
     this.openOriginal,
     this.qa = false,
+    this.session,
+    this.composerBackend,
+    this.galleryBackend,
   });
   final StudioSnapshot data;
   final String brandName;
@@ -49,22 +59,55 @@ class InstagramStudio extends StatefulWidget {
   final ValueChanged<bool> onLocalWork;
   final VoidCallback? openOriginal;
   final bool qa;
+  final Session? session;
+  final InstagramComposerBackend? composerBackend;
+  final GalleryBackend? galleryBackend;
   @override
   State<InstagramStudio> createState() => _InstagramStudioState();
 }
 
 class _InstagramStudioState extends State<InstagramStudio> {
-  int tab = 0;
+  int tab = 0, previewIndex = 0;
   String type = 'IMAGE', filter = 'all';
   String? editing;
   final caption = TextEditingController();
+  final altText = TextEditingController(),
+      location = TextEditingController(),
+      tags = TextEditingController(),
+      collaborators = TextEditingController(),
+      audio = TextEditingController();
+  final List<String> media = [];
+  final Map<String, GalleryItem> galleryItems = {};
+  final Map<String, Future<Uint8List>> previews = {};
+  List<InstagramDraft> drafts = [];
+  InstagramDraft? editingDraft;
+  bool dirty = false;
+  bool durable = false,
+      loadingDrafts = false,
+      saving = false,
+      shareToFeed = true;
+  ComposerMap? pendingSave;
+  String? composerWarning;
+  bool get imageFormat => ['IMAGE', 'CAROUSEL', 'STORY'].contains(type);
+  int get mediaLimit => type == 'CAROUSEL'
+      ? 10
+      : imageFormat
+      ? 1
+      : 0;
+  bool get draftBusy => saving || pendingSave != null;
+  void markDirty() {
+    dirty = true;
+    widget.onLocalWork(true);
+  }
+
   final List<StudioPost> local = [];
   DateTime? scheduled;
   late DateTime week;
   @override
   void initState() {
     super.initState();
-    final now = DateTime.now();
+    loadDrafts();
+    final now = DateTime.now().toUtc().subtract(const Duration(hours: 3));
     week = widget.qa
         ? DateTime(2027, 1, 4)
         : DateTime(
@@ -76,10 +119,17 @@ class _InstagramStudioState extends State<InstagramStudio> {
 
   DateTime? day;
   int seq = 0;
-  List<StudioPost> get posts => [...local, ...widget.data.posts];
+  List<StudioPost> get posts => [
+    ...drafts.map(StudioPost.draft),
+    ...local,
+    ...widget.data.posts,
+  ];
   @override
   void dispose() {
     caption.dispose();
+    for (final c in [altText, location, tags, collaborators, audio]) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -87,20 +137,216 @@ class _InstagramStudioState extends State<InstagramStudio> {
     setState(() => tab = n);
   }
 
-  void compose([StudioPost? post, DateTime? date]) {
+  Future<void> compose([StudioPost? post, DateTime? date]) async {
+    if (draftBusy) {
+      notify('Confirme primeiro o salvamento anterior.');
+      return;
+    }
+    if (dirty) {
+      final discard = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text('Descartar alterações?'),
+          content: const Text('Esta edição não foi salva.'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('Continuar editando'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('Descartar'),
+            ),
+          ],
+        ),
+      );
+      if (discard != true || !mounted) return;
+    }
     setState(() {
+      dirty = false;
+      previewIndex = 0;
+      editingDraft = post?.proposal;
+      final p = editingDraft;
+      media
+        ..clear()
+        ..addAll(p?.media ?? []);
+      altText.text = p?.altText ?? '';
+      location.text = p?.location ?? '';
+      tags.text = p?.tags.join(', ') ?? '';
+      collaborators.text = p?.collaborators.join(', ') ?? '';
+      audio.text = p?.audioName ?? '';
+      shareToFeed = p?.shareToFeed ?? true;
       editing = post?.local == true ? post!.id : null;
-      type = post?.type ?? 'IMAGE';
+      type = switch (post?.type) {
+        'CAROUSEL_ALBUM' => 'CAROUSEL',
+        'STORIES' => 'STORY',
+        final t => t ?? 'IMAGE',
+      };
       caption.text = post?.caption ?? '';
       scheduled = date != null
           ? DateTime(date.year, date.month, date.day, 18)
           : post?.date;
       tab = 1;
     });
-    widget.onLocalWork(local.isNotEmpty || caption.text.trim().isNotEmpty);
+    widget.onLocalWork(local.isNotEmpty);
+    if (media.isNotEmpty) hydrateMedia(List.of(media));
+  }
+
+  Future<void> hydrateMedia(List<String> ids) async {
+    if (widget.galleryBackend == null || widget.session == null) return;
+    try {
+      for (var offset = 0; offset < 100; offset += 24) {
+        final result = await widget.galleryBackend!.list(
+          widget.session!,
+          widget.data.brandId,
+          {
+            'source': 'private',
+            'kind': 'image',
+            'archived': false,
+            'offset': offset,
+          },
+        );
+        if (!mounted) return;
+        setState(() {
+          for (final item in result.items) {
+            if (ids.contains(item.id) &&
+                item.source == 'private' &&
+                !item.archived)
+              galleryItems[item.id] = item;
+          }
+        });
+        if (!result.more || ids.every(galleryItems.containsKey)) break;
+      }
+    } catch (_) {
+      /* Preview remains scoped and may report missing media independently. */
+    }
+  }
+
+  void notify(String message) => ScaffoldMessenger.of(
+    context,
+  ).showSnackBar(SnackBar(content: Text(message)));
+  Future<void> loadDrafts() async {
+    if (widget.composerBackend == null || widget.session == null) return;
+    setState(() => loadingDrafts = true);
+    try {
+      final result = await widget.composerBackend!.drafts(
+        widget.session!,
+        widget.data.brandId,
+      );
+      if (!mounted) return;
+      setState(() {
+        drafts = result;
+        durable = true;
+        composerWarning = null;
+      });
+    } catch (e) {
+      if (mounted)
+        setState(() {
+          durable = false;
+          composerWarning = e is ApiFailure
+              ? e.message
+              : 'Rascunhos persistentes indisponíveis.';
+        });
+    } finally {
+      if (mounted) setState(() => loadingDrafts = false);
+    }
+  }
+
+  String wall(DateTime d) =>
+      '${d.year.toString().padLeft(4, '0')}-${d.month.toString().padLeft(2, '0')}-${d.day.toString().padLeft(2, '0')}T${d.hour.toString().padLeft(2, '0')}:${d.minute.toString().padLeft(2, '0')}';
+  List<String> usernames(String v) => v
+      .split(RegExp(r'[,\s]+'))
+      .map((x) => x.replaceFirst(RegExp(r'^@'), ''))
+      .where((x) => x.isNotEmpty)
+      .toSet()
+      .toList();
+  Future<void> persist(bool plan) async {
+    if (saving) return;
+    if (pendingSave == null) {
+      if (plan && scheduled == null) {
+        notify('Escolha a data de planejamento.');
+        return;
+      }
+      if (plan && type == 'CAROUSEL' && media.length < 2) {
+        notify('Escolha ao menos duas imagens para o carrossel.');
+        return;
+      }
+      pendingSave = {
+        'operation_id': composerOperation(),
+        'id': editingDraft?.id,
+        'revision': editingDraft?.revision ?? 0,
+        'draft': {
+          'type': type,
+          'caption': caption.text.trim(),
+          'media': List<String>.of(media),
+          'alt_text': altText.text,
+          'location': location.text,
+          'tags': usernames(tags.text),
+          'collaborators': usernames(collaborators.text),
+          'share_to_feed': shareToFeed,
+          'audio_name': audio.text,
+          'proposed_wall': plan ? wall(scheduled!) : null,
+        },
+      };
+    }
+    setState(() => saving = true);
+    markDirty();
+    try {
+      final d = await widget.composerBackend!.saveDraft(
+        widget.session!,
+        widget.data.brandId,
+        pendingSave!,
+      );
+      if (!mounted) return;
+      setState(() {
+        drafts.removeWhere((x) => x.id == d.id);
+        drafts.insert(0, d);
+        editingDraft = d;
+        dirty = false;
+        pendingSave = null;
+        tab = 2;
+        filter = 'all';
+        composerWarning = null;
+      });
+      widget.onLocalWork(local.isNotEmpty);
+      notify('Rascunho salvo com recibo. Nenhuma publicação enviada.');
+    } catch (e) {
+      if (!mounted) return;
+      // Definitive validation errors allow correction; ambiguous failures retain identical payload for explicit retry.
+      final status = e is ApiFailure ? e.status : null;
+      if (status != null && [400, 403, 404, 409].contains(status))
+        pendingSave = null;
+      setState(
+        () => composerWarning = pendingSave != null
+            ? 'Salvamento sem confirmação. Repita para recuperar o mesmo recibo.'
+            : e.toString(),
+      );
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
   }
 
   void save(bool plan) {
+    if (durable) {
+      persist(plan);
+      return;
+    }
+    if (loadingDrafts) {
+      notify('Aguarde a verificação da biblioteca.');
+      return;
+    }
+    if (media.isNotEmpty ||
+        altText.text.isNotEmpty ||
+        location.text.isNotEmpty ||
+        tags.text.isNotEmpty ||
+        collaborators.text.isNotEmpty ||
+        audio.text.isNotEmpty) {
+      notify(
+        'Ative os rascunhos persistentes antes de salvar mídia ou detalhes.',
+      );
+      return;
+    }
+
     if (caption.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Escreva uma legenda primeiro.')),
@@ -109,8 +355,15 @@ class _InstagramStudioState extends State<InstagramStudio> {
     }
     if (plan &&
         (scheduled == null ||
-            scheduled!.isBefore(DateTime.now()) ||
-            scheduled!.isAfter(DateTime.now().add(const Duration(days: 75))))) {
+            scheduled!.isBefore(
+              DateTime.now().toUtc().subtract(const Duration(hours: 3)),
+            ) ||
+            scheduled!.isAfter(
+              DateTime.now()
+                  .toUtc()
+                  .subtract(const Duration(hours: 3))
+                  .add(const Duration(days: 75)),
+            ))) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -135,14 +388,126 @@ class _InstagramStudioState extends State<InstagramStudio> {
         ),
       );
       editing = id;
+      dirty = false;
       tab = 2;
       filter = 'all';
     });
     widget.onLocalWork(true);
   }
 
+  GalleryItem itemFor(String id) =>
+      galleryItems[id] ??
+      GalleryItem({
+        'id': id,
+        'name': 'Imagem privada',
+        'folder': 'posts',
+        'kind': 'image',
+        'source': 'private',
+        'tags': <String>[],
+        'preview': true,
+        'editable': true,
+        'archived': false,
+        'revision': 1,
+        'size': null,
+        'width': null,
+        'height': null,
+        'created_at': null,
+      });
+  Future<Uint8List> imageFor(String id) => previews.putIfAbsent(
+    id,
+    () => widget.galleryBackend!.preview(
+      widget.session!,
+      widget.data.brandId,
+      itemFor(id),
+    ),
+  );
+  Widget privateImage(String id) => FutureBuilder<Uint8List>(
+    future: imageFor(id),
+    builder: (_, snapshot) {
+      if (snapshot.hasData)
+        return Image.memory(
+          snapshot.data!,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined),
+        );
+      return Center(
+        child: snapshot.hasError
+            ? const Icon(Icons.broken_image_outlined, color: muted)
+            : const SizedBox(
+                width: 20,
+                height: 20,
+                child: CircularProgressIndicator(strokeWidth: 2),
+              ),
+      );
+    },
+  );
+  Future<void> chooseMedia() async {
+    if (draftBusy) return;
+    if (!imageFormat) {
+      notify('O vídeo privado ainda precisa de homologação.');
+      return;
+    }
+    if (widget.galleryBackend == null || widget.session == null || !durable) {
+      notify('Biblioteca privada ainda indisponível.');
+      return;
+    }
+    final api = widget.galleryBackend!,
+        session = widget.session!,
+        brand = widget.data.brandId;
+    final result = await showModalBottomSheet<List<String>>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (c) => _ComposerGallery(
+        api: api,
+        session: session,
+        brand: brand,
+        selected: media,
+        limit: mediaLimit,
+        remember: (i) {
+          galleryItems[i.id] = i;
+        },
+        image: privateImage,
+      ),
+    );
+    if (result != null && mounted) {
+      setState(() {
+        previewIndex = 0;
+        media
+          ..clear()
+          ..addAll(result);
+      });
+      markDirty();
+    }
+  }
+
+  void reorderMedia(int index, int to) {
+    if (draftBusy || to < 0 || to >= media.length) return;
+    setState(() {
+      previewIndex = 0;
+      final id = media.removeAt(index);
+      media.insert(to, id);
+    });
+    markDirty();
+  }
+
+  void chooseFormat(String value) {
+    if (draftBusy || value == type) return;
+    final limit = value == 'CAROUSEL'
+        ? 10
+        : ['IMAGE', 'STORY'].contains(value)
+        ? 1
+        : 0;
+    if (media.length > limit) {
+      notify('Remova as mídias extras antes de mudar o formato.');
+      return;
+    }
+    setState(() => type = value);
+    markDirty();
+  }
+
   Future<void> chooseDate() async {
-    final now = DateTime.now();
+    final now = DateTime.now().toUtc().subtract(const Duration(hours: 3));
     final picked = await showDatePicker(
       context: context,
       initialDate:
@@ -159,9 +524,10 @@ class _InstagramStudioState extends State<InstagramStudio> {
       context: context,
       initialTime: const TimeOfDay(hour: 18, minute: 0),
     );
-    if (time != null && mounted)
+    if (time != null && mounted) {
+      markDirty();
       setState(
-        () => scheduled = DateTime(
+        () => scheduled = DateTime.utc(
           picked.year,
           picked.month,
           picked.day,
@@ -169,6 +535,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
           time.minute,
         ),
       );
+    }
   }
 
   Widget title(String heading, String sub, {Widget? action}) => Row(
@@ -360,7 +727,12 @@ class _InstagramStudioState extends State<InstagramStudio> {
           : const Color(0xffe9eee8),
     ),
     clipBehavior: Clip.antiAlias,
-    child: widget.qa
+    child:
+        p.proposal != null &&
+            p.proposal!.media.isNotEmpty &&
+            widget.galleryBackend != null
+        ? privateImage(p.proposal!.media.first)
+        : widget.qa
         ? Image.asset(
             p.type == 'REELS'
                 ? 'assets/hero-city.jpg'
@@ -453,7 +825,12 @@ class _InstagramStudioState extends State<InstagramStudio> {
   Widget overview(double width) {
     final data = widget.data;
     final sched = posts
-        .where((p) => p.status == 'scheduled' || p.status == 'planned')
+        .where(
+          (p) =>
+              p.status == 'scheduled' ||
+              p.status == 'planned' ||
+              p.status == 'proposal',
+        )
         .toList();
     final recent = posts.take(width < 650 ? 2 : 4).toList();
     return Column(
@@ -751,7 +1128,9 @@ class _InstagramStudioState extends State<InstagramStudio> {
             borderRadius: BorderRadius.circular(12),
             color: _mint,
           ),
-          child: widget.qa
+          child: media.isNotEmpty && widget.galleryBackend != null
+              ? privateImage(media[previewIndex.clamp(0, media.length - 1)])
+              : widget.qa
               ? Stack(
                   fit: StackFit.expand,
                   children: [
@@ -798,6 +1177,30 @@ class _InstagramStudioState extends State<InstagramStudio> {
                   ),
                 ),
         ),
+        if (media.length > 1)
+          Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              IconButton(
+                tooltip: 'Imagem anterior',
+                onPressed: previewIndex <= 0
+                    ? null
+                    : () => setState(() => previewIndex--),
+                icon: const Icon(Icons.chevron_left),
+              ),
+              Text(
+                '${previewIndex.clamp(0, media.length - 1) + 1}/${media.length}',
+                style: const TextStyle(fontSize: 11, color: muted),
+              ),
+              IconButton(
+                tooltip: 'Próxima imagem',
+                onPressed: previewIndex >= media.length - 1
+                    ? null
+                    : () => setState(() => previewIndex++),
+                icon: const Icon(Icons.chevron_right),
+              ),
+            ],
+          ),
         const SizedBox(height: 9),
         const Row(
           children: [
@@ -828,7 +1231,9 @@ class _InstagramStudioState extends State<InstagramStudio> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           title(
-            editing == null ? 'Criar publicação' : 'Editar rascunho',
+            editing == null && editingDraft == null
+                ? 'Criar publicação'
+                : 'Editar rascunho',
             'Organize a ideia antes de publicar',
           ),
           const SizedBox(height: 12),
@@ -845,6 +1250,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
                 ('IMAGE', Icons.image_outlined, 'Imagem'),
                 ('CAROUSEL', Icons.collections_outlined, 'Carrossel'),
                 ('REELS', Icons.movie_outlined, 'Reel'),
+                ('VIDEO', Icons.videocam_outlined, 'Vídeo'),
                 ('STORY', Icons.auto_stories_outlined, 'Story'),
               ])
                 ChoiceChip(
@@ -857,10 +1263,88 @@ class _InstagramStudioState extends State<InstagramStudio> {
                   selected: type == m.$1,
                   selectedColor: _mint,
                   showCheckmark: false,
-                  onSelected: (_) => setState(() => type = m.$1),
+                  onSelected: draftBusy ? null : (_) => chooseFormat(m.$1),
                 ),
             ],
           ),
+          const SizedBox(height: 14),
+          Row(
+            children: [
+              const Expanded(
+                child: Text(
+                  'Mídia da publicação',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                ),
+              ),
+              Text(
+                '${media.length}/$mediaLimit',
+                style: const TextStyle(color: muted, fontSize: 11),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          if (imageFormat) ...[
+            action(
+              'Escolher da galeria',
+              Icons.collections_outlined,
+              chooseMedia,
+            ),
+            if (media.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              for (var i = 0; i < media.length; i++)
+                Row(
+                  children: [
+                    SizedBox(
+                      width: 48,
+                      height: 48,
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(8),
+                        child: privateImage(media[i]),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        '${i + 1}. ${itemFor(media[i]).name}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: 'Mover antes',
+                      onPressed: i == 0 || draftBusy
+                          ? null
+                          : () => reorderMedia(i, i - 1),
+                      icon: const Icon(Icons.arrow_upward, size: 18),
+                    ),
+                    IconButton(
+                      tooltip: 'Mover depois',
+                      onPressed: i == media.length - 1 || draftBusy
+                          ? null
+                          : () => reorderMedia(i, i + 1),
+                      icon: const Icon(Icons.arrow_downward, size: 18),
+                    ),
+                    IconButton(
+                      tooltip: 'Remover imagem',
+                      onPressed: draftBusy
+                          ? null
+                          : () {
+                              setState(() {
+                                media.removeAt(i);
+                                previewIndex = 0;
+                              });
+                              markDirty();
+                            },
+                      icon: const Icon(Icons.close, size: 18),
+                    ),
+                  ],
+                ),
+            ],
+          ] else
+            const Text(
+              'Formato preservado. A mídia de vídeo ainda não está habilitada.',
+              style: TextStyle(color: muted, fontSize: 11),
+            ),
           const SizedBox(height: 14),
           const Text(
             'Legenda',
@@ -870,22 +1354,66 @@ class _InstagramStudioState extends State<InstagramStudio> {
           TextField(
             key: const Key('ig-caption'),
             controller: caption,
+            readOnly: draftBusy,
             maxLength: 2200,
             maxLines: width < 650 ? 3 : 6,
             onChanged: (_) {
               setState(() {});
-              widget.onLocalWork(
-                local.isNotEmpty || caption.text.trim().isNotEmpty,
-              );
+              markDirty();
             },
             decoration: const InputDecoration(
               hintText: 'Escreva a legenda da sua publicação…',
               counterStyle: TextStyle(fontSize: 10),
             ),
           ),
+          ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            title: const Text(
+              'Detalhes da publicação',
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+            ),
+            subtitle: const Text(
+              'Acessibilidade, marcações e localização',
+              style: TextStyle(fontSize: 11, color: muted),
+            ),
+            children: [
+              for (final entry in [
+                (altText, 'Texto alternativo', 1000),
+                (location, 'Localização (referência)', 200),
+                (tags, 'Marcações @ (separadas por vírgulas)', 600),
+                (collaborators, 'Colaboradores @ (até 3)', 100),
+                (audio, 'Nome do áudio original (vídeo)', 100),
+              ])
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: TextField(
+                    controller: entry.$1,
+                    readOnly: draftBusy,
+                    maxLength: entry.$3,
+                    onChanged: (_) => markDirty(),
+                    decoration: InputDecoration(
+                      labelText: entry.$2,
+                      counterText: '',
+                    ),
+                  ),
+                ),
+              if (type == 'REELS')
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  value: shareToFeed,
+                  onChanged: draftBusy
+                      ? null
+                      : (v) {
+                          setState(() => shareToFeed = v);
+                          markDirty();
+                        },
+                  title: const Text('Também no feed'),
+                ),
+            ],
+          ),
           const SizedBox(height: 8),
           InkWell(
-            onTap: chooseDate,
+            onTap: draftBusy ? null : chooseDate,
             child: Container(
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
@@ -904,7 +1432,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
                     child: Text(
                       scheduled == null
                           ? 'Escolher data de planejamento'
-                          : _date(scheduled),
+                          : '${_date(scheduled)} · Fortaleza',
                       style: const TextStyle(
                         fontSize: 12,
                         fontWeight: FontWeight.w600,
@@ -922,7 +1450,11 @@ class _InstagramStudioState extends State<InstagramStudio> {
             runSpacing: 8,
             children: [
               action(
-                'Guardar rascunho',
+                saving
+                    ? 'Salvando…'
+                    : pendingSave != null
+                    ? 'Recuperar recibo'
+                    : 'Guardar rascunho',
                 Icons.save_outlined,
                 () => save(false),
                 primary: true,
@@ -935,10 +1467,17 @@ class _InstagramStudioState extends State<InstagramStudio> {
             ],
           ),
           const SizedBox(height: 9),
-          const Text(
-            'Edição local nesta sessão. Upload, IA, agendamento e publicação real serão homologados separadamente.',
-            style: TextStyle(fontSize: 11, color: muted),
+          Text(
+            durable
+                ? 'Rascunho privado salvo na organização. Planejar não agenda publicação na Meta.'
+                : 'Edição local nesta sessão. Persistência não habilitada.',
+            style: const TextStyle(fontSize: 11, color: muted),
           ),
+          if (composerWarning != null)
+            Text(
+              composerWarning!,
+              style: const TextStyle(fontSize: 11, color: Colors.deepOrange),
+            ),
         ],
       ),
     );
@@ -982,6 +1521,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
                     ('draft', 'Rascunhos'),
                     ('scheduled', 'Agendadas'),
                     ('planned', 'Planejadas local'),
+                    ('proposal', 'Planejadas salvas'),
                     ('published', 'Publicadas'),
                     ('failed', 'Revisar'),
                   ])
@@ -1014,7 +1554,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
               SizedBox(width: 9),
               Expanded(
                 child: Text(
-                  'Os rascunhos locais não são publicados nem enviados à Meta.',
+                  'Rascunhos e propostas não agendam publicações nem são enviados à Meta.',
                   style: TextStyle(color: muted, fontSize: 12),
                 ),
               ),
@@ -1203,10 +1743,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
     );
     return Column(
       children: [
-        if (!phone) ...[
-          navigation,
-          const Divider(height: 1),
-        ],
+        if (!phone) ...[navigation, const Divider(height: 1)],
         Expanded(
           child: LayoutBuilder(
             builder: (_, b) => ListView(
@@ -1237,11 +1774,260 @@ class _InstagramStudioState extends State<InstagramStudio> {
             ),
           ),
         ),
-        if (phone) ...[
-          const Divider(height: 1),
-          navigation,
-        ],
+        if (phone) ...[const Divider(height: 1), navigation],
       ],
     );
   }
+}
+
+class _ComposerGallery extends StatefulWidget {
+  const _ComposerGallery({
+    required this.api,
+    required this.session,
+    required this.brand,
+    required this.selected,
+    required this.limit,
+    required this.remember,
+    required this.image,
+  });
+  final GalleryBackend api;
+  final Session session;
+  final String brand;
+  final List<String> selected;
+  final int limit;
+  final ValueChanged<GalleryItem> remember;
+  final Widget Function(String) image;
+  @override
+  State<_ComposerGallery> createState() => _ComposerGalleryState();
+}
+
+class _ComposerGalleryState extends State<_ComposerGallery> {
+  late List<String> selection = List.of(widget.selected);
+  final List<GalleryItem> items = [];
+  bool busy = false, more = false, uploadEnabled = false;
+  String? error;
+  @override
+  void initState() {
+    super.initState();
+    load();
+  }
+
+  Future<void> load({bool reset = false}) async {
+    if (busy) return;
+    setState(() => busy = true);
+    try {
+      final result = await widget.api.list(widget.session, widget.brand, {
+        'source': 'private',
+        'kind': 'image',
+        'archived': false,
+        'offset': reset ? 0 : items.length,
+      });
+      if (!mounted) return;
+      setState(() {
+        if (reset) items.clear();
+        items.addAll(
+          result.items.where(
+            (i) => i.source == 'private' && !i.archived && i.preview,
+          ),
+        );
+        for (final item in items) {
+          widget.remember(item);
+        }
+        more = result.more;
+        uploadEnabled = result.enabled;
+        error = null;
+      });
+    } catch (e) {
+      if (mounted)
+        setState(() => error = 'Não foi possível carregar a biblioteca.');
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> upload() async {
+    if (busy || !uploadEnabled) return;
+    setState(() => busy = true);
+    try {
+      final file = await const PlatformGalleryPicker().choose();
+      if (file == null) return;
+      final operation = galleryOperation();
+      final name = file.name.length > 120
+          ? file.name.substring(0, 120)
+          : file.name;
+      GalleryReceipt receipt;
+      try {
+        receipt = await widget.api
+            .write(widget.session, widget.brand, 'upload', {
+              'operation_id': operation,
+              'confirm': true,
+              'name': name,
+              'folder': 'posts',
+              'tags': <String>[],
+              'base64': base64Encode(file.bytes),
+            });
+      } catch (_) {
+        receipt = await widget.api.receipt(
+          widget.session,
+          widget.brand,
+          operation,
+          retire: false,
+        );
+      }
+      if (receipt.outcome != 'committed')
+        throw const ApiFailure(
+          'Upload não confirmado. Verifique a galeria antes de repetir.',
+        );
+      if (!mounted) return;
+      if (selection.length < widget.limit) selection.add(receipt.id!);
+      setState(() => busy = false);
+      await load(reset: true);
+    } catch (e) {
+      if (mounted) setState(() => error = e.toString());
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    child: SizedBox(
+      height: MediaQuery.sizeOf(context).height * .73,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text(
+              'Biblioteca privada',
+              style: TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+            ),
+            Text(
+              'Selecione até ${widget.limit} imagem(ns) • ${selection.length} escolhidas',
+              style: const TextStyle(color: muted),
+            ),
+            const SizedBox(height: 10),
+            Row(
+              children: [
+                OutlinedButton.icon(
+                  onPressed: busy || !uploadEnabled ? null : upload,
+                  icon: const Icon(Icons.upload_file),
+                  label: const Text('Adicionar imagem'),
+                ),
+                const Spacer(),
+                IconButton(
+                  tooltip: 'Atualizar galeria',
+                  onPressed: busy ? null : () => load(reset: true),
+                  icon: const Icon(Icons.refresh),
+                ),
+              ],
+            ),
+            if (error != null)
+              Text(error!, style: const TextStyle(color: Colors.deepOrange)),
+            Expanded(
+              child: items.isEmpty
+                  ? Center(
+                      child: busy
+                          ? const CircularProgressIndicator()
+                          : const Text('Nenhuma imagem privada encontrada.'),
+                    )
+                  : GridView.builder(
+                      gridDelegate:
+                          const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 160,
+                            mainAxisSpacing: 8,
+                            crossAxisSpacing: 8,
+                            childAspectRatio: .90,
+                          ),
+                      itemCount: items.length,
+                      itemBuilder: (_, i) {
+                        final item = items[i],
+                            selected = selection.contains(item.id);
+                        return InkWell(
+                          key: ValueKey('ig-gallery-${item.id}'),
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => setState(() {
+                            if (selected) {
+                              selection.remove(item.id);
+                            } else if (widget.limit == 1) {
+                              selection
+                                ..clear()
+                                ..add(item.id);
+                            } else if (selection.length < widget.limit) {
+                              selection.add(item.id);
+                            }
+                          }),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              border: Border.all(
+                                color: selected ? emerald : _border,
+                                width: selected ? 2 : 1,
+                              ),
+                              borderRadius: BorderRadius.circular(12),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Column(
+                              children: [
+                                Expanded(
+                                  child: Stack(
+                                    fit: StackFit.expand,
+                                    children: [
+                                      widget.image(item.id),
+                                      if (selected)
+                                        Align(
+                                          alignment: Alignment.topRight,
+                                          child: Container(
+                                            margin: const EdgeInsets.all(5),
+                                            padding: const EdgeInsets.all(6),
+                                            decoration: const BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: emerald,
+                                            ),
+                                            child: Text(
+                                              '${selection.indexOf(item.id) + 1}',
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                    ],
+                                  ),
+                                ),
+                                Padding(
+                                  padding: const EdgeInsets.all(6),
+                                  child: Text(
+                                    item.name,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: const TextStyle(fontSize: 11),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+            ),
+            if (more)
+              TextButton(
+                onPressed: busy ? null : () => load(),
+                child: const Text('Carregar mais'),
+              ),
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: FilledButton(
+                onPressed: busy
+                    ? null
+                    : () => Navigator.pop(context, selection),
+                child: const Text('Usar seleção'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
 }

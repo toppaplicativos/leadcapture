@@ -6,6 +6,8 @@ import '../workspace/api.dart';
 import '../workspace/desktop_navigation.dart';
 import 'api.dart';
 import 'studio.dart';
+import 'composer_api.dart';
+import '../gallery/api.dart';
 
 class InstagramStudioPage extends StatefulWidget {
   const InstagramStudioPage({
@@ -15,12 +17,16 @@ class InstagramStudioPage extends StatefulWidget {
     required this.api,
     required this.onLogout,
     this.qa = false,
+    this.composerBackend,
+    this.galleryBackend,
   });
   final Session session;
   final WorkspaceBackend workspace;
   final InstagramStudioBackend api;
   final Future<void> Function() onLogout;
   final bool qa;
+  final InstagramComposerBackend? composerBackend;
+  final GalleryBackend? galleryBackend;
   @override
   State<InstagramStudioPage> createState() => _InstagramStudioPageState();
 }
@@ -94,7 +100,7 @@ class _InstagramStudioPageState extends State<InstagramStudioPage> {
           builder: (c) => AlertDialog(
             title: const Text("Descartar edição local?"),
             content: const Text(
-              "Os rascunhos desta etapa ainda são temporários. Ao sair, atualizar ou trocar de marca, a sessão de edição será descartada.",
+              "Alterações ainda não confirmadas e rascunhos locais podem ser descartados ao sair, atualizar ou trocar de marca. Os rascunhos já salvos na organização permanecem.",
             ),
             actions: [
               TextButton(
@@ -299,6 +305,13 @@ class _InstagramStudioPageState extends State<InstagramStudioPage> {
                           await openExisting(context, "/instagram");
                       },
                       qa: widget.qa,
+                      session: widget.session,
+                      composerBackend:
+                          widget.composerBackend ??
+                          (widget.qa ? null : HttpInstagramComposerBackend()),
+                      galleryBackend:
+                          widget.galleryBackend ??
+                          (widget.qa ? null : HttpGalleryBackend()),
                     ),
             ),
           ),

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../backend.dart';
+import 'composer_api.dart';
 
 class StudioPost {
   const StudioPost({
@@ -12,11 +13,21 @@ class StudioPost {
     this.likes,
     this.comments,
     this.local = false,
+    this.proposal,
   });
   final String id, caption, type, status;
   final DateTime? date;
   final int? likes, comments;
   final bool local;
+  final InstagramDraft? proposal;
+  factory StudioPost.draft(InstagramDraft d) => StudioPost(
+    id: 'proposal:${d.id}',
+    caption: d.caption,
+    type: d.type,
+    status: d.date == null ? 'draft' : 'proposal',
+    date: d.date,
+    proposal: d,
+  );
   factory StudioPost.from(Map<String, dynamic> j) => StudioPost(
     id: j['id'] as String,
     caption: j['caption'] as String,

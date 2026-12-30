@@ -1,0 +1,123 @@
+# Manual builds only. Personal free quota: Mac mini M2 (no paid instances).
+# No automatic triggers, store publishing, or production database credentials.
+workflows:
+  leadcapture-android-local-qa:
+    name: LeadCapture Android - QA local (R47)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: apps/leadcapture_flutter
+    environment:
+      flutter: "3.35.7"
+      java: 17
+      ndk: "27.0.12077973"
+    scripts:
+      - name: Check toolchain and Flutter dependencies
+        script: |
+          set -eu
+          flutter --version
+          java -version
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Build isolated debug APK
+        script: |
+          set -eu
+          unset LC_ANDROID_APPLICATION_ID LC_ANDROID_KEYSTORE LC_ANDROID_STORE_PASSWORD LC_ANDROID_KEY_ALIAS LC_ANDROID_KEY_PASSWORD LC_STORE_RELEASE
+          flutter build apk --debug --target-platform android-arm64 --no-pub \
+            --build-name=0.1.0 --build-number=47 \
+            --dart-define=LEADCAPTURE_LOCAL_QA=true \
+            --dart-define=LEADCAPTURE_API_ORIGIN=http://127.0.0.1:8797
+          apk=build/app/outputs/flutter-apk/app-debug.apk
+          tools="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" | grep -F "package: name='online.leadcapture.leadcapture_flutter.debug'"
+          python3 "$CM_BUILD_DIR/scripts/check-android-native-alignment.py" "$apk"
+          target="$CM_BUILD_DIR/artifacts/codemagic/qa"
+          mkdir -p "$target"
+          cp "$apk" "$target/LeadCapture-R47-QA-arm64.apk"
+          cd "$target"
+          shasum -a 256 LeadCapture-R47-QA-arm64.apk > SHA256SUMS.txt
+          git -C "$CM_BUILD_DIR" rev-parse HEAD > SOURCE_COMMIT.txt
+    artifacts:
+      - artifacts/codemagic/qa/*.apk
+      - artifacts/codemagic/qa/*.txt
+  leadcapture-android-signed-release:
+    name: LeadCapture Android - APK e AAB assinados (sem publicar)
+    instance_type: mac_mini_m2
+    max_build_duration: 60
+    working_directory: apps/leadcapture_flutter
+    environment:
+      flutter: "3.35.7"
+      java: 17
+      ndk: "27.0.12077973"
+      # Create only after verifying the permanent Play Console package and upload key.
+      android_signing:
+        - leadcapture_upload
+      groups:
+        - leadcapture_release_approved
+    scripts:
+      - name: Require approved release configuration and test
+        script: |
+          set -eu
+          test "${LC_STORE_RELEASE:-}" = YES
+          : "${LC_ANDROID_APPLICATION_ID:?Verified Play Console application ID required}"
+          : "${LC_RELEASE_BUILD_NAME:?Approved build name required}"
+          : "${LC_RELEASE_BUILD_NUMBER:?Approved version code required}"
+          : "${LC_UPLOAD_CERT_SHA256:?Verified upload certificate SHA-256 required}"
+          : "${CM_KEYSTORE_PATH:?Existing upload keystore required}"
+          : "${CM_KEYSTORE_PASSWORD:?Keystore password required}"
+          : "${CM_KEY_ALIAS:?Key alias required}"
+          : "${CM_KEY_PASSWORD:?Key password required}"
+          flutter --version
+          java -version
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+          flutter pub get --enforce-lockfile
+          flutter analyze --no-pub
+          flutter test --no-pub
+      - name: Compile and sign APK plus AAB
+        script: |
+          set -eu
+          export LC_ANDROID_KEYSTORE="$CM_KEYSTORE_PATH"
+          export LC_ANDROID_STORE_PASSWORD="$CM_KEYSTORE_PASSWORD"
+          export LC_ANDROID_KEY_ALIAS="$CM_KEY_ALIAS"
+          export LC_ANDROID_KEY_PASSWORD="$CM_KEY_PASSWORD"
+          flutter build appbundle --release --no-pub \
+            --build-name="$LC_RELEASE_BUILD_NAME" --build-number="$LC_RELEASE_BUILD_NUMBER" \
+            --dart-define=LEADCAPTURE_LOCAL_QA=false \
+            --dart-define=LEADCAPTURE_API_ORIGIN=https://app.leadcapture.online
+          flutter build apk --release --no-pub \
+            --build-name="$LC_RELEASE_BUILD_NAME" --build-number="$LC_RELEASE_BUILD_NUMBER" \
+            --dart-define=LEADCAPTURE_LOCAL_QA=false \
+            --dart-define=LEADCAPTURE_API_ORIGIN=https://app.leadcapture.online
+      - name: Validate artifacts and expected certificate
+        script: |
+          set -eu
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          aab=build/app/outputs/bundle/release/app-release.aab
+          tools="${ANDROID_SDK_ROOT:-$ANDROID_HOME}/build-tools/36.0.0"
+          normalize() { tr -d ':[:space:]' | tr '[:upper:]' '[:lower:]'; }
+          expected="$(printf '%s' "$LC_UPLOAD_CERT_SHA256" | normalize)"
+          printf '%s\n' "$expected" | grep -Eq '^[0-9a-f]{64}$'
+          cert_report="$("$tools/apksigner" verify --print-certs "$apk")"
+          apk_cert="$(printf '%s\n' "$cert_report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | normalize)"
+          test "$apk_cert" = "$expected"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" | grep -F "package: name='$LC_ANDROID_APPLICATION_ID'"
+          jarsigner -verify "$aab"
+          aab_cert="$(keytool -J-Duser.language=en -J-Duser.country=US -printcert -jarfile "$aab" | sed -n 's/^[[:space:]]*SHA256:[[:space:]]*//p' | normalize)"
+          test "$aab_cert" = "$expected"
+          python3 "$CM_BUILD_DIR/scripts/check-android-native-alignment.py" "$apk"
+          python3 "$CM_BUILD_DIR/scripts/check-android-native-alignment.py" "$aab"
+          target="$CM_BUILD_DIR/artifacts/codemagic/release"
+          mkdir -p "$target"
+          cp "$apk" "$target/LeadCapture-release.apk"
+          cp "$aab" "$target/LeadCapture-release.aab"
+          cd "$target"
+          shasum -a 256 LeadCapture-release.apk LeadCapture-release.aab > SHA256SUMS.txt
+          git -C "$CM_BUILD_DIR" rev-parse HEAD > SOURCE_COMMIT.txt
+    artifacts:
+      - artifacts/codemagic/release/*.apk
+      - artifacts/codemagic/release/*.aab
+      - artifacts/codemagic/release/*.txt

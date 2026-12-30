@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import { attachBrandContext, BrandRequest } from "../middleware/brandContext";
 import { facebookService } from "../services/facebook";
 import { settingsService } from "../services/settings";
+import { facebookGraphRoot } from "../services/metaGraphVersion";
 
 const router = Router();
 router.use(attachBrandContext);
@@ -56,7 +57,7 @@ router.post("/connection", async (req: BrandRequest, res: Response) => {
   try {
     // Step 1: Validate token by fetching page profile from Facebook Graph API
     const profileResp = await fetch(
-      `https://graph.facebook.com/v21.0/me?fields=id,name,fan_count,followers_count,category,about,picture,website,link&access_token=${encodeURIComponent(page_access_token)}`
+      `${facebookGraphRoot()}/me?fields=id,name,fan_count,followers_count,category,about,picture,website,link&access_token=${encodeURIComponent(page_access_token)}`
     );
 
     if (!profileResp.ok) {
@@ -239,3 +240,4 @@ router.post("/snapshot", async (req: BrandRequest, res: Response) => {
 });
 
 export default router;
+

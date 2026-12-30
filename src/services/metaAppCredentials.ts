@@ -6,6 +6,7 @@
 
 import { settingsService } from "./settings";
 import { logger } from "../utils/logger";
+import { facebookGraphRoot } from "./metaGraphVersion";
 
 export type MetaAppValidation = {
   ok: boolean;
@@ -48,7 +49,7 @@ export async function validateMetaAppCredentials(force = false): Promise<MetaApp
   try {
     const appToken = `${appId}|${secret}`;
     const resp = await fetch(
-      `https://graph.facebook.com/v21.0/app?access_token=${encodeURIComponent(appToken)}`,
+      `${facebookGraphRoot()}/app?access_token=${encodeURIComponent(appToken)}`,
     );
     const data: any = await resp.json().catch(() => ({}));
     if (!resp.ok) {
@@ -110,3 +111,4 @@ export async function syncAppSecretToConnections(appId: string, secret: string):
 export function invalidateMetaAppCredentialsCache(): void {
   cache = null;
 }
+

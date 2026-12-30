@@ -2,6 +2,7 @@ import { query, queryOne, update, insert } from "../config/database";
 import { logger } from "../utils/logger";
 import { randomUUID } from "crypto";
 import { galleryService } from "./gallery";
+import { facebookGraphRoot } from "./metaGraphVersion";
 
 export type FacebookConnection = {
   id: string;
@@ -42,7 +43,7 @@ export type FacebookPost = {
   updated_at?: string;
 };
 
-const FB_GRAPH_URL = "https://graph.facebook.com/v21.0";
+
 
 async function ensureTables() {
   await query(`
@@ -170,7 +171,7 @@ class FacebookService {
 
     try {
       const resp = await fetch(
-        `${FB_GRAPH_URL}/${conn.page_id}?fields=name,fan_count,followers_count,category,about,picture,website,link&access_token=${conn.page_access_token}`
+        `${facebookGraphRoot()}/${conn.page_id}?fields=name,fan_count,followers_count,category,about,picture,website,link&access_token=${conn.page_access_token}`
       );
       if (!resp.ok) {
         const err: any = await resp.json().catch(() => ({}));
@@ -228,7 +229,7 @@ class FacebookService {
 
     try {
       const resp = await fetch(
-        `${FB_GRAPH_URL}/${conn.page_id}/posts?fields=id,message,created_time,full_picture,permalink_url,shares,likes.summary(true),comments.summary(true)&limit=${limit}&access_token=${conn.page_access_token}`
+        `${facebookGraphRoot()}/${conn.page_id}/posts?fields=id,message,created_time,full_picture,permalink_url,shares,likes.summary(true),comments.summary(true)&limit=${limit}&access_token=${conn.page_access_token}`
       );
       if (!resp.ok) return [];
       const data: any = await resp.json();
@@ -295,16 +296,16 @@ class FacebookService {
       let body: Record<string, string> = { access_token: conn.page_access_token };
 
       if (post.post_type === "photo") {
-        endpoint = `${FB_GRAPH_URL}/${conn.page_id}/photos`;
+        endpoint = `${facebookGraphRoot()}/${conn.page_id}/photos`;
         body.url = post.media_url || "";
         if (post.message) body.message = post.message;
       } else if (post.post_type === "video") {
-        endpoint = `${FB_GRAPH_URL}/${conn.page_id}/videos`;
+        endpoint = `${facebookGraphRoot()}/${conn.page_id}/videos`;
         body.file_url = post.media_url || "";
         if (post.message) body.description = post.message;
       } else {
         // text or link
-        endpoint = `${FB_GRAPH_URL}/${conn.page_id}/feed`;
+        endpoint = `${facebookGraphRoot()}/${conn.page_id}/feed`;
         if (post.message) body.message = post.message;
         if (post.link) body.link = post.link;
       }
@@ -386,7 +387,7 @@ class FacebookService {
     try {
       const metrics = "page_impressions_unique,page_post_engagements,page_fan_adds";
       const resp = await fetch(
-        `${FB_GRAPH_URL}/${conn.page_id}/insights?metric=${metrics}&period=${period}&access_token=${conn.page_access_token}`
+        `${facebookGraphRoot()}/${conn.page_id}/insights?metric=${metrics}&period=${period}&access_token=${conn.page_access_token}`
       );
       if (!resp.ok) return null;
       return await resp.json();
@@ -397,3 +398,4 @@ class FacebookService {
 }
 
 export const facebookService = new FacebookService();
+

@@ -42,7 +42,7 @@ test('actual Express routes require exact owner and brand, module gate and no-st
   '../middleware/brandContext':{requireBrandContext:(req,res,next)=>{req.brandId='brand-a';next();}},
   '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({actorUserId:req.headers['x-actor']||'owner-a',ownerUserId:'owner-a',isAffiliate:false})},
   '../services/planEntitlements':{getEntitlements:async()=>({brand:{active:true},maintenance_mode:false,modules:{instagram:true}})},
-  '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':{NativeInstagramStudio:class{}},'../services/nativeInstagramPerformance':{NativeInstagramPerformance:class{}},'../services/nativeInstagramInbox':{NativeInstagramInbox:class{},InboxError:class extends Error{}},'../services/nativeInstagramAssistant':{NativeInstagramAssistant:class{},AssistantError:class extends Error{}},'../services/nativeInstagramVideo':{NativeInstagramVideo:class{},VideoError:class extends Error{}},
+  '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':{NativeInstagramStudio:class{}},'../services/nativeInstagramPerformance':{NativeInstagramPerformance:class{}},'../services/nativeInstagramInbox':{NativeInstagramInbox:class{},InboxError:class extends Error{}},'../services/nativeInstagramAssistant':{NativeInstagramAssistant:class{},AssistantError:class extends Error{}},'../services/nativeInstagramVideo':{NativeInstagramVideo:class{},VideoError:class extends Error{}},'../services/nativeInstagramPublishLab':{NativeInstagramPublishLab:class{},PublishLabError:class extends Error{}},
   '../services/nativeInstagramComposer':{...composer,NativeInstagramComposer:class extends composer.NativeInstagramComposer{constructor(){super(pool);}}}
  }).default;
  const app=express();app.use(express.json());app.use('/api/instagram-studio-native',router);const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.on('listening',r));t.after(()=>server.close());
@@ -183,4 +183,23 @@ test('Supabase storage adapter exact signed path, scoped key, no redirect or cre
  const key='a'.repeat(64)+'/'+'b'.repeat(40)+'.mp4',u=await adapter.signUpload(key);
  assert.ok(u.startsWith('https://example-project.supabase.co/storage/v1/object/upload/sign/ig-private-qa/'));assert.equal(calls[0].options.redirect,'error');assert.equal(calls[0].options.headers['x-upsert'],'false');
  assert.throws(()=>new x.SupabasePrivateVideoStorage('https://example-project.supabase.co','ig-private-qa','sb_secret_invalid',jwt),/video_storage_unconfigured/);
+});
+test('synthetic publication lab validates exact revision, media and recoverable receipt; unknown never repeats',async t=>{
+ const {pg,pool,store}=await fixture(t);await pg.exec(readFileSync(new URL('../docs/migrations/native-instagram-publish-lab.sql',import.meta.url),'utf8'));await pg.exec("INSERT INTO native_instagram_publish_lab_brands VALUES('owner-a','brand-a',true),('owner-b','brand-b',true)");
+ process.env.NATIVE_INSTAGRAM_PUBLISH_LAB_ENABLED='true';process.env.NATIVE_INSTAGRAM_COMPOSER_ENABLED='true';t.after(()=>{delete process.env.NATIVE_INSTAGRAM_PUBLISH_LAB_ENABLED;delete process.env.NATIVE_INSTAGRAM_COMPOSER_ENABLED;});
+ const x=load('../src/services/nativeInstagramPublishLab.ts',{'../config/database':{getPool:pool}}),lab=new x.NativeInstagramPublishLab(pool);
+ const d=await store.save(scope,payload()),p={draft_id:d.draft.id,revision:1,confirm_synthetic:true};
+ const a=await lab.prepare(scope,p),b=await lab.prepare(scope,p);assert.equal(a.id,b.id);assert.equal(a.status,'queued');
+ const accepted=await lab.run(scope,{id:a.id,scenario:'lost_ack'});assert.equal(accepted.status,'accepted');assert.equal(accepted.receipt,null);
+ const independent=new x.NativeInstagramPublishLab(pool),confirmed=await independent.run(scope,{id:a.id,scenario:'recover'});assert.equal(confirmed.status,'confirmed');assert.equal(confirmed.attempts,1);assert.ok(confirmed.receipt.startsWith('qa-'));
+ assert.equal((await independent.run(scope,{id:a.id,scenario:'normal'})).receipt,confirmed.receipt);
+ const draft2=await store.save(scope,payload(data(),{operation_id:'2'.repeat(32)})),j2=await lab.prepare(scope,{draft_id:draft2.draft.id,revision:1,confirm_synthetic:true});
+ assert.equal((await lab.run(scope,{id:j2.id,scenario:'unknown'})).status,'uncertain');
+ assert.equal((await lab.run(scope,{id:j2.id,scenario:'normal'})).status,'uncertain');
+ const draft3=await store.save(scope,payload(data(),{operation_id:'3'.repeat(32)})),j3=await lab.prepare(scope,{draft_id:draft3.draft.id,revision:1,confirm_synthetic:true});
+ await store.save(scope,payload(data({caption:'nova revisão'}),{id:draft3.draft.id,revision:1,operation_id:'4'.repeat(32)}));
+ assert.equal((await lab.run(scope,{id:j3.id,scenario:'normal'})).status,'stale');
+ await assert.rejects(lab.run({userId:'owner-b',brandId:'brand-b'},{id:j3.id,scenario:'normal'}),/job_unavailable/);
+ assert.equal((await pg.query('SELECT count(*)::int n FROM native_instagram_publish_lab_receipts')).rows[0].n,1);
+ assert.equal((await pg.query('SELECT count(*)::int n FROM instagram_posts')).rows[0].n,0);
 });

@@ -13,6 +13,7 @@ import 'package:leadcapture_flutter/src/instagram/performance.dart';
 import 'package:leadcapture_flutter/src/instagram/inbox.dart';
 import 'package:leadcapture_flutter/src/instagram/assistant_panel.dart';
 import 'package:leadcapture_flutter/src/instagram/video.dart';
+import 'package:leadcapture_flutter/src/instagram/publish_lab.dart';
 import 'package:leadcapture_flutter/src/gallery/api.dart';
 import 'package:leadcapture_flutter/src/instagram/page.dart';
 import 'package:leadcapture_flutter/src/workspace/api.dart';
@@ -131,6 +132,7 @@ Widget app(
   InstagramAssistantBackend? assistant,
   InstagramVideoBackend? videos,
   StudioVideoPicker? videoPicker,
+  InstagramPublishLabBackend? publishLab,
 }) => DesktopMenuHost(
   store: MenuMemory(),
   child: RepaintBoundary(
@@ -151,6 +153,7 @@ Widget app(
         assistantBackend: assistant,
         videoBackend: videos,
         videoPicker: videoPicker,
+        publishLabBackend: publishLab,
       ),
     ),
   ),
@@ -593,6 +596,50 @@ class VideoPickerFake implements StudioVideoPicker {
     'Reel Aurora.mp4',
     File('test/fixtures/instagram_qa.mp4').readAsBytesSync(),
   );
+}
+
+class PublishFake implements InstagramPublishLabBackend {
+  PublishLabJob? job;
+  @override
+  Future<List<PublishLabJob>> list(Session s, String b) async =>
+      job == null ? [] : [job!];
+  @override
+  Future<PublishLabJob> prepare(Session s, String b, InstagramDraft d) async {
+    job ??= PublishLabJob.from({
+      'id': List.filled(40, 'e').join(),
+      'draft_id': d.id,
+      'draft_revision': d.revision,
+      'caption': d.caption,
+      'status': 'queued',
+      'attempts': 0,
+      'receipt': null,
+      'mode': 'synthetic',
+      'external_actions': 0,
+    });
+    return job!;
+  }
+
+  @override
+  Future<PublishLabJob> run(
+    Session s,
+    String b,
+    String id,
+    String scenario,
+  ) async {
+    final j = job!;
+    job = PublishLabJob.from({
+      'id': j.id,
+      'draft_id': j.draftId,
+      'draft_revision': j.revision,
+      'caption': j.caption,
+      'status': scenario == 'lost_ack' ? 'accepted' : 'confirmed',
+      'attempts': 1,
+      'receipt': scenario == 'lost_ack' ? null : 'qa-receipt-fixture',
+      'mode': 'synthetic',
+      'external_actions': 0,
+    });
+    return job!;
+  }
 }
 
 void main() {
@@ -1045,6 +1092,64 @@ void main() {
       await capture(t, '${size.width.toInt()}-27-video-salvo');
       expect(t.takeException(), isNull);
     });
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets(
+      'Publication laboratory recovers single synthetic receipt ${size.width}',
+      (t) async {
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        final composer = ComposerFake()..lose = false, lab = PublishFake();
+        final saved = InstagramDraft.from({
+          'id': '12345678-1234-1234-1234-123456789abc',
+          'revision': 1,
+          'type': 'CAROUSEL',
+          'caption': 'Aurora: coleção editorial',
+          'media': sampleIds,
+          'alt_text': '',
+          'location': '',
+          'tags': <String>[],
+          'collaborators': <String>[],
+          'share_to_feed': true,
+          'audio_name': '',
+          'proposed_wall': '2027-01-02T18:00',
+          'proposed_utc': '2027-01-02T21:00:00.000Z',
+          'zone': 'America/Fortaleza',
+        });
+        composer.saved[saved.id] = saved;
+        await t.pumpWidget(
+          app(
+            StudioWorkspaceFake(),
+            StudioFake(),
+            composer: composer,
+            gallery: ComposerGalleryFake(),
+            publishLab: lab,
+          ),
+        );
+        await settle(t);
+        await tap(t, find.byKey(const ValueKey('ig-tab-2')));
+        await tap(t, find.text('Laboratório de publicação'));
+        await tap(t, find.byType(DropdownButtonFormField<String>));
+        await tap(t, find.text('Aurora: coleção editorial · rev. 1').last);
+        await tap(t, find.text('Preparar fila de teste'));
+        await tap(t, find.text('Preparar teste'));
+        await capture(t, '${size.width.toInt()}-28-fila-teste');
+        await tap(t, find.text('Simular perda de confirmação'));
+        expect(find.text('Recuperar mesmo recibo'), findsOneWidget);
+        await capture(t, '${size.width.toInt()}-29-aceite-incerto');
+        await tap(t, find.text('Recuperar mesmo recibo'));
+        expect(find.text('qa-receipt-fixture'), findsOneWidget);
+        expect(lab.job!.attempts, 1);
+        await capture(t, '${size.width.toInt()}-30-recibo');
+        expect(t.takeException(), isNull);
+      },
+    );
   }
   testWidgets(
     'late brand A cannot leak its handle/posts into disconnected brand B',

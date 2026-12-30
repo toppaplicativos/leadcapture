@@ -8,6 +8,7 @@ import 'performance.dart';
 import 'inbox.dart';
 import 'assistant_panel.dart';
 import 'video.dart';
+import 'publish_lab.dart';
 import '../design.dart';
 import 'api.dart';
 
@@ -61,6 +62,7 @@ class InstagramStudio extends StatefulWidget {
     this.assistantBackend,
     this.videoBackend,
     this.videoPicker,
+    this.publishLabBackend,
   });
   final StudioSnapshot data;
   final String brandName;
@@ -76,12 +78,14 @@ class InstagramStudio extends StatefulWidget {
   final InstagramAssistantBackend? assistantBackend;
   final InstagramVideoBackend? videoBackend;
   final StudioVideoPicker? videoPicker;
+  final InstagramPublishLabBackend? publishLabBackend;
   @override
   State<InstagramStudio> createState() => _InstagramStudioState();
 }
 
 class _InstagramStudioState extends State<InstagramStudio> {
   int tab = 0, previewIndex = 0;
+  bool publishLabVisible = false;
   bool assistantVisible = false, assistantDirty = false;
   bool performanceVisible = false, inboxVisible = false, inboxDirty = false;
   String type = 'IMAGE', filter = 'all';
@@ -181,6 +185,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
       performanceVisible = false;
       inboxVisible = false;
       assistantVisible = false;
+      publishLabVisible = false;
     });
   }
 
@@ -1835,6 +1840,16 @@ class _InstagramStudioState extends State<InstagramStudio> {
   }
 
   Widget queue(double width) {
+    if (publishLabVisible &&
+        widget.publishLabBackend != null &&
+        widget.session != null)
+      return InstagramPublishLabPanel(
+        backend: widget.publishLabBackend!,
+        session: widget.session!,
+        brand: widget.data.brandId,
+        drafts: drafts,
+        back: () => setState(() => publishLabVisible = false),
+      );
     final selected = posts
         .where((p) => filter == 'all' || p.status == filter)
         .toList();
@@ -1846,6 +1861,15 @@ class _InstagramStudioState extends State<InstagramStudio> {
           'Acompanhe rascunhos, fila e conteúdos',
           action: action('Criar', Icons.add, () => compose(), primary: true),
         ),
+        if (widget.publishLabBackend != null)
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: () => setState(() => publishLabVisible = true),
+              icon: const Icon(Icons.science_outlined),
+              label: const Text('Laboratório de publicação'),
+            ),
+          ),
         const SizedBox(height: 12),
         panel(
           Column(
@@ -2358,6 +2382,8 @@ class _InstagramStudioState extends State<InstagramStudio> {
                     ? '-inbox'
                     : tab == 0 && assistantVisible
                     ? '-assistant'
+                    : tab == 2 && publishLabVisible
+                    ? '-publish-lab'
                     : ''}',
               ),
               padding: EdgeInsets.fromLTRB(

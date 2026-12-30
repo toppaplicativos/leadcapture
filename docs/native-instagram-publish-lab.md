@@ -1,0 +1,7 @@
+# Instagram — fila de publicação sintética
+
+O calendário guarda propostas sem criar instagram_posts.status='scheduled'. A fila de laboratório utiliza DB independente e revision+fingerprint do rascunho, exige mídia pronta e escopo exato, limite 100, estado e recibos duráveis. Repetir a preparação retorna uma única fila por revisão. Revisão alterada, mídia arquivada/incompatível e escopo errado bloqueiam.
+- Aceite fictício normal confirma recibo; simulação de perda de confirmação deixa um aceite recuperável e o mesmo recibo é retornado sem segunda tentativa. Resultado incerto permanece bloqueado mesmo se alguém pede nova execução; sem retry cego. Cancelamento só antes de aceite. Nenhum job é consumido pelo scheduler legado e não há adaptador Meta, nem execução automática do horário de proposta.
+- UI Publicações > Laboratório de publicação, confirmação de que o teste é sintético, seletor de revisão, fila/status, recuperação e alerta de incerteza. Mobile/tela larga mantêm padrão de navegação.
+- 28 Flutter widgets aprovados, 13 Node/PGlite/Express (incluindo fingerprint, perda de recibo, incerteza, stale e escopo alheio). Sem novas credenciais, migração, postagem real, consumo pago ou deploy.
+- Para homologação real: backup validado, storage e URL de mídia autorizada, conta/provedor Meta exatos, aceite explícito da mesma revisão, clock e worker durável com estados/receipts reais, tratamento de container/publish perdido e confirmação do provedor. Não converter uma proposta ou fila sintética em post scheduled automaticamente.

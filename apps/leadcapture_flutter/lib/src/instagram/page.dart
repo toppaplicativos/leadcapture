@@ -11,6 +11,7 @@ import 'performance.dart';
 import 'inbox.dart';
 import 'assistant_panel.dart';
 import 'video.dart';
+import 'publish_lab.dart';
 import '../gallery/api.dart';
 
 class InstagramStudioPage extends StatefulWidget {
@@ -28,6 +29,7 @@ class InstagramStudioPage extends StatefulWidget {
     this.assistantBackend,
     this.videoBackend,
     this.videoPicker,
+    this.publishLabBackend,
   });
   final Session session;
   final WorkspaceBackend workspace;
@@ -41,6 +43,7 @@ class InstagramStudioPage extends StatefulWidget {
   final InstagramAssistantBackend? assistantBackend;
   final InstagramVideoBackend? videoBackend;
   final StudioVideoPicker? videoPicker;
+  final InstagramPublishLabBackend? publishLabBackend;
   @override
   State<InstagramStudioPage> createState() => _InstagramStudioPageState();
 }
@@ -319,6 +322,9 @@ class _InstagramStudioPageState extends State<InstagramStudioPage> {
                           await openExisting(context, "/instagram");
                       },
                       qa: widget.qa,
+                      publishLabBackend:
+                          widget.publishLabBackend ??
+                          (widget.qa ? null : HttpInstagramPublishLabBackend()),
                       videoBackend:
                           widget.videoBackend ??
                           (widget.qa ? null : HttpInstagramVideoBackend()),

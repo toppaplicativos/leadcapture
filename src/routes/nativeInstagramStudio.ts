@@ -10,7 +10,8 @@ import {NativeInstagramPerformance} from "../services/nativeInstagramPerformance
 import {NativeInstagramInbox,InboxError} from "../services/nativeInstagramInbox";
 import {NativeInstagramAssistant,AssistantError} from "../services/nativeInstagramAssistant";
 import {NativeInstagramVideo,VideoError} from "../services/nativeInstagramVideo";
-const router=Router(),store=new NativeInstagramStudio(),composer=new NativeInstagramComposer(),performance=new NativeInstagramPerformance(),inbox=new NativeInstagramInbox(),assistant=new NativeInstagramAssistant(),videos=new NativeInstagramVideo();
+import {NativeInstagramPublishLab,PublishLabError} from "../services/nativeInstagramPublishLab";
+const router=Router(),store=new NativeInstagramStudio(),composer=new NativeInstagramComposer(),performance=new NativeInstagramPerformance(),inbox=new NativeInstagramInbox(),assistant=new NativeInstagramAssistant(),videos=new NativeInstagramVideo(),publishLab=new NativeInstagramPublishLab();
 router.use(authMiddleware,requireBrandContext);
 router.get("/summary",async(req:BrandRequest,res:Response)=>{
  res.setHeader("Cache-Control","no-store");
@@ -93,6 +94,20 @@ async function videoRequest(req:BrandRequest,res:Response,action:"list"|"prepare
   const scope={userId:actor.ownerUserId,brandId:brand};
   return res.json({success:true,brand_id:brand,...(action==="list"?{videos:await videos.list(scope)}:action==="prepare"?await videos.prepare(scope,req.body):action==="finalize"?{video:await videos.finalize(scope,req.body?.id)}:action==="poster"?await videos.poster(scope,req.body?.id):await videos.preview(scope,req.body?.id))});
  }catch(e){return e instanceof VideoError?res.status(e.status).json({error:e.code}):res.status(503).json({error:"video_unavailable"});}
+}
+router.get("/publish-lab",async(req:BrandRequest,res:Response)=>{await publishLabRequest(req,res,"list");});
+router.post("/publish-lab/prepare",async(req:BrandRequest,res:Response)=>{await publishLabRequest(req,res,"prepare");});
+router.post("/publish-lab/run",async(req:BrandRequest,res:Response)=>{await publishLabRequest(req,res,"run");});
+async function publishLabRequest(req:BrandRequest,res:Response,action:"list"|"prepare"|"run"){
+ res.setHeader("Cache-Control","no-store");
+ try{
+  const actor=resolveInstanceAuthScope(req),brand=String(req.brandId||"");
+  if(!actor||actor.isAffiliate||actor.actorUserId!==actor.ownerUserId||!brand||req.headers["x-brand-id"]!==brand||isPlatformPrincipal(req.user||{}))return res.status(403).json({error:"brand_scope_required"});
+  const access=await getEntitlements(actor.ownerUserId,brand);
+  if(!access.brand.active||access.maintenance_mode||access.modules.instagram!==true)return res.status(403).json({error:"module_unavailable"});
+  const scope={userId:actor.ownerUserId,brandId:brand};
+  return res.json({success:true,brand_id:brand,...(action==="list"?{jobs:await publishLab.list(scope)}:action==="prepare"?{job:await publishLab.prepare(scope,req.body)}:{job:await publishLab.run(scope,req.body)})});
+ }catch(e){return e instanceof PublishLabError?res.status(e.status).json({error:e.code}):res.status(503).json({error:"publish_lab_unavailable"});}
 }
 export default router;
 

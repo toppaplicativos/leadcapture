@@ -53,6 +53,7 @@ class CheckoutPage extends StatefulWidget {
     required this.legacy,
     this.storage = const SecureCheckoutStorage(),
     this.hasReferral = false,
+    this.referralInvalid = false,
     this.openGateway,
     this.trackingStorage = const SecureTrackingStorage(),
   });
@@ -62,6 +63,7 @@ class CheckoutPage extends StatefulWidget {
   final VoidCallback legacy;
   final CheckoutStorage storage;
   final bool hasReferral;
+  final bool referralInvalid;
   final Future<bool> Function(Uri)? openGateway;
   final TrackingStorage trackingStorage;
   @override
@@ -198,8 +200,10 @@ class _CheckoutPageState extends State<CheckoutPage> {
       refresh();
       return;
     }
-    if (widget.hasReferral) {
-      error = 'Compras com indicação são concluídas na loja original.';
+    if (widget.hasReferral || widget.referralInvalid) {
+      error = widget.referralInvalid
+          ? 'Indicação inválida. Abra novamente o link original.'
+          : 'Compras com indicação são concluídas na loja original.';
       working = false;
       refresh();
       return;

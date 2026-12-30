@@ -2,15 +2,19 @@ import express,{Router,Request,Response} from "express";
 import {existsSync,readFileSync,statSync} from "fs";
 import path from "path";
 import {validSlug} from "../services/nativeStorefront";
+import {publicReferralQuery} from "../services/publicReferralQuery";
 import {readStorePage,readBrandAsset,StorePageReader,PublicAssetReader,manifestFor,renderPwaIcon,renderStoreHtml,parseStorePath,canonicalStorePath} from "../services/nativePwa";
 
 const shellRoutes=new Set(["/","/inicio","/login","/planos","/assistente","/leads","/busca","/mensagens","/whatsapp","/clientes","/dashboard","/pedidos","/produtos","/estoque","/tirar-pedido","/loja","/pagamentos","/frete","/cupons","/notificacoes","/index.html"]);
 const files=new Set(["/main.dart.js","/flutter_bootstrap.js","/flutter.js","/manifest.json","/favicon.png","/version.json","/lc-shell-worker.js","/lc-install.js","/lc-entry.css"]);
-const validQuery=["ref","cupom","utm_source","utm_medium","utm_campaign","utm_content","utm_term"];
+const validMarketingQuery=["utm_source","utm_medium","utm_campaign","utm_content","utm_term"];
+function originalQuery(req:Request){return new URL(req.originalUrl,"https://preview.invalid").searchParams;}
 function redirectQuery(req:Request,tracking:boolean){
  if(tracking)return "";
- const params=new URLSearchParams();
- for(const key of validQuery){const v=req.query[key];if(typeof v==="string"&&/^[a-zA-Z0-9_.-]{1,100}$/.test(v))params.set(key,v);}
+ const input=originalQuery(req),params=publicReferralQuery(input);
+ for(const key of validMarketingQuery){
+  const values=input.getAll(key);if(values.length===1&&/^[a-zA-Z0-9_.-]{1,100}$/.test(values[0]))params.set(key,values[0]);
+ }
  return params.size?"?"+params.toString():"";
 }
 export type NativeWebConfig={root:string;origin:string;storeReader?:StorePageReader;assetReader?:PublicAssetReader;allowLocal?:boolean};
@@ -66,7 +70,7 @@ export function createNativeFlutterWebRouter(config:NativeWebConfig){
    // Existing public URLs without trailing slash and saved slug aliases work.
    // Tracking codes are fragments and never get into server redirects or HTML.
    if(req.path!==target)return res.redirect(302,target+redirectQuery(req,route.kind==="tracking"));
-   return res.type("html").send(renderStoreHtml(template,origin.origin,page,route.kind));
+   return res.type("html").send(renderStoreHtml(template,origin.origin,page,route.kind,originalQuery(req)));
   }catch{return res.status(503).type("html").send("<!doctype html><html lang=pt-BR><meta charset=utf-8><title>Vitrine temporariamente indisponível</title><h1>Não foi possível carregar a loja</h1><p>Tente novamente em instantes.</p></html>");}
  });
  router.get("*",(req,res,next)=>{
@@ -85,3 +89,4 @@ export function nativeFlutterWebFromEnv(){
  if(["leadcapture.online","www.leadcapture.online","app.leadcapture.online","mob.leadcapture.online","admin.leadcapture.online","parceiros.leadcapture.online","afiliados.leadcapture.online"].includes(u.hostname))throw Error("native_preview_cannot_replace_existing_host");
  return createNativeFlutterWebRouter({origin,root});
 }
+

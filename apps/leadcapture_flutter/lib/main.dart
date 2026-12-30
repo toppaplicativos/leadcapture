@@ -29,6 +29,7 @@ import 'src/privacy/api.dart';
 import 'src/privacy/page.dart';
 import 'src/notifications/bell.dart';
 import 'src/storefront/page.dart';
+import 'src/storefront/referral.dart';
 import 'src/storefront/tracking.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
 import 'src/storefront/controller.dart';
@@ -161,13 +162,7 @@ class LeadCaptureApp extends StatelessWidget {
         ),
       );
     }
-    final referral = {
-      for (final key in ['ref', 'cupom'])
-        if (RegExp(
-          r'^[a-zA-Z0-9_-]{1,80}$',
-        ).hasMatch(uri.queryParameters[key] ?? ''))
-          key: uri.queryParameters[key]!,
-    };
+    final referral = StorefrontReferral.fromUri(uri);
     return MaterialPageRoute(
       settings: settings,
       builder: (_) => StorefrontPage(
@@ -178,9 +173,7 @@ class LeadCaptureApp extends StatelessWidget {
         shared: args is StorefrontLaunch && args.shop.slug == parts[1]
             ? args.shop
             : null,
-        referral: args is StorefrontLaunch && args.shop.slug == parts[1]
-            ? args.referral
-            : referral,
+        referral: referral,
       ),
     );
   }

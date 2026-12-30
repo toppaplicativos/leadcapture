@@ -231,6 +231,8 @@ Future<void> mount(
   Size size = const Size(390, 844),
   Future<bool> Function(Uri)? openGateway,
   TrackingStorage trackingStorage = const SecureTrackingStorage(),
+  bool hasReferral = false,
+  bool referralInvalid = false,
 }) async {
   t.view.physicalSize = size;
   t.view.devicePixelRatio = 1;
@@ -243,6 +245,8 @@ Future<void> mount(
         backend: api,
         accent: const Color(0xff315443),
         legacy: () {},
+        hasReferral: hasReferral,
+        referralInvalid: referralInvalid,
         storage: api.receipt,
         openGateway: openGateway,
         trackingStorage: trackingStorage,
@@ -635,6 +639,32 @@ void main() {
       await expectLater(
         api.checkout('../b', 'quote', {}),
         throwsA(isA<ApiFailure>()),
+      );
+    },
+  );
+  testWidgets(
+    'referred and ambiguous links never open new native checkout options',
+    (tester) async {
+      final shop = await setup(), api = CheckoutFake();
+      addTearDown(shop.dispose);
+      await mount(tester, shop, api, hasReferral: true);
+      expect(api.calls, isEmpty);
+      expect(
+        find.text('Compras com indicação são concluídas na loja original.'),
+        findsOneWidget,
+      );
+    },
+  );
+  testWidgets(
+    'invalid referral requires original link and never calls checkout',
+    (tester) async {
+      final shop = await setup(), api = CheckoutFake();
+      addTearDown(shop.dispose);
+      await mount(tester, shop, api, hasReferral: true, referralInvalid: true);
+      expect(api.calls, isEmpty);
+      expect(
+        find.text('Indicação inválida. Abra novamente o link original.'),
+        findsOneWidget,
       );
     },
   );

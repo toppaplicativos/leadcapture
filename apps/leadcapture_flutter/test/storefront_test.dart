@@ -310,4 +310,43 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+  testWidgets('referred product route survives a cold app reopen', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(
+      tester.binding.platformDispatcher.clearDefaultRouteNameTestValue,
+    );
+    final api = ShopFake();
+    Widget app() => LeadCaptureApp(
+      backend: FakeBackend(),
+      store: MemoryStore(),
+      workspace: Ws(),
+      storefront: api,
+      shoppingStore: CartMemory(),
+    );
+    tester.binding.platformDispatcher.defaultRouteNameTestValue =
+        '/vitrine/aurora/?ref=QA_42&cupom=QA10';
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Kit essencial'));
+    await tester.tap(find.text('Kit essencial'));
+    await tester.pumpAndSettle();
+    final detail = find.byType(StorefrontPage).last;
+    final name = ModalRoute.of(tester.element(detail))!.settings.name!;
+    expect(name, '/vitrine/aurora/produto/kit?ref=QA_42&cupom=QA10');
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    tester.binding.platformDispatcher.defaultRouteNameTestValue = name;
+    await tester.pumpWidget(app());
+    await tester.pumpAndSettle();
+    final restored = tester.widget<StorefrontPage>(find.byType(StorefrontPage));
+    expect(restored.shared, isNull);
+    expect(restored.referral.parameters, {'ref': 'QA_42', 'cupom': 'QA10'});
+    expect(restored.referral.hasContext, true);
+    expect(tester.takeException(), isNull);
+  });
 }

@@ -2,6 +2,7 @@ import {createHash} from "crypto";
 import sharp from "sharp";
 import {NativeStorefront,PublicStoreIdentity,PublicProductIdentity,validSlug,publicImage} from "./nativeStorefront";
 import {NativeStoreSettings} from "./nativeStoreSettings";
+import {publicReferralSuffix} from "./publicReferralQuery";
 
 export type StorePageIdentity={store:PublicStoreIdentity;product:PublicProductIdentity|null};
 export type StorePageReader=(slug:string,productSlug?:string)=>Promise<StorePageIdentity|null>;
@@ -65,7 +66,7 @@ function replaceBlock(html:string,start:string,end:string,value:string){
  if(a<0||b<=a||html.indexOf(start,a+start.length)>=0||html.indexOf(end,b+end.length)>=0)throw Error("invalid_shell");
  return html.slice(0,a+start.length)+value+html.slice(b);
 }
-export function renderStoreHtml(template:string,origin:string,page:StorePageIdentity,kind:"store"|"product"|"tracking"){
+export function renderStoreHtml(template:string,origin:string,page:StorePageIdentity,kind:"store"|"product"|"tracking",query=new URLSearchParams()){
  const {store,product}=page;
  if(!validSlug(store.slug)||!store.name||kind==="product"&&(!product||!validSlug(product.slug)))throw Error("invalid_page");
  const tracking=kind==="tracking",p=kind==="product"?product:null;
@@ -96,7 +97,7 @@ export function renderStoreHtml(template:string,origin:string,page:StorePageIden
   '<p class="lc-entry-eyebrow">'+(tracking?"PEDIDOS":"LOJA OFICIAL")+'</p>'+
   '<h1>'+esc(tracking?"Acompanhar pedido":p?plain(p.name,150):plain(store.name,150))+'</h1>'+
   '<p>'+esc(description)+'</p>'+
-  (tracking?'':'<a href="'+home(store.slug)+'">Ver vitrine</a>')+
+  (tracking?'':'<a href="'+esc(home(store.slug)+publicReferralSuffix(query))+'">Ver vitrine</a>')+
   '<p class="lc-entry-loading" role="status">Carregando experiência da loja…</p></section></main>';
  return replaceBlock(replaceBlock(template,"<!-- LC_PUBLIC_HEAD_BEGIN -->","<!-- LC_PUBLIC_HEAD_END -->","\n  "+head+"\n  "),"<!-- LC_PUBLIC_BODY_BEGIN -->","<!-- LC_PUBLIC_BODY_END -->","\n  "+content+"\n  ");
 }
@@ -109,3 +110,4 @@ export function parseStorePath(path:string){
 export function canonicalStorePath(page:StorePageIdentity,kind:"store"|"product"|"tracking"){
  return kind==="tracking"?orderPath(page.store.slug):kind==="product"?productPath(page.store.slug,page.product!.slug):home(page.store.slug);
 }
+

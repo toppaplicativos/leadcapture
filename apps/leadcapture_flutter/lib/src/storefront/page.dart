@@ -5,6 +5,7 @@ import 'controller.dart';
 import 'checkout.dart';
 import 'tracking.dart';
 import 'install_platform.dart';
+import 'referral.dart';
 
 const _paper = Color(0xfffaf9f6),
     _text = Color(0xff202720),
@@ -19,14 +20,14 @@ class StorefrontPage extends StatefulWidget {
     required this.backend,
     this.storage = const SecureShoppingStore(),
     this.shared,
-    this.referral = const {},
+    this.referral = const StorefrontReferral(),
   });
   final String slug;
   final String? productSlug;
   final StorefrontBackend backend;
   final ShoppingStore storage;
   final ShopController? shared;
-  final Map<String, String> referral;
+  final StorefrontReferral referral;
   @override
   State<StorefrontPage> createState() => _StorefrontPageState();
 }
@@ -61,18 +62,29 @@ class _StorefrontPageState extends State<StorefrontPage> {
   }
 
   String get base => '/vitrine/${widget.slug}';
-  String legacy([String suffix = '']) {
+  String? legacy([String suffix = '']) {
+    // Handoff uses the canonical identity returned by the exact store API.
     final slug = shop.data?.store.slug ?? widget.slug;
-    return Uri(
-      path: '/catalogo/$slug$suffix',
-      queryParameters: widget.referral.isEmpty ? null : widget.referral,
-    ).toString();
+    return widget.referral.legacyPath('/catalogo/$slug$suffix');
+  }
+
+  Future<void> _openLegacy(BuildContext ctx, [String suffix = '']) async {
+    final path = legacy(suffix);
+    if (path == null) {
+      ScaffoldMessenger.of(ctx).showSnackBar(
+        const SnackBar(
+          content: Text('Indicação inválida. Abra novamente o link original.'),
+        ),
+      );
+      return;
+    }
+    await openExisting(ctx, path);
   }
 
   void detail(StoreProduct p) => Navigator.pushNamed(
     context,
-    '$base/produto/${p.slug}',
-    arguments: StorefrontLaunch(shop, widget.referral),
+    widget.referral.publicPath('$base/produto/${p.slug}'),
+    arguments: StorefrontLaunch(shop),
   );
   void goHome() {
     if (widget.productSlug != null) {
@@ -81,7 +93,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
       } else {
         Navigator.pushReplacementNamed(
           context,
-          '$base/${widget.referral.isEmpty ? '' : '?${Uri(queryParameters: widget.referral).query}'}',
+          widget.referral.publicPath('$base/'),
         );
       }
     }
@@ -756,7 +768,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
                     ),
                   if (data.truncated || !data.collectionsAvailable)
                     TextButton(
-                      onPressed: () => openExisting(context, legacy()),
+                      onPressed: () => _openLegacy(context),
                       child: const Text('Ver a loja completa'),
                     ),
                   const SizedBox(height: 14),
@@ -775,7 +787,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
                     style: TextStyle(fontSize: 12, color: _sub),
                   ),
                   TextButton(
-                    onPressed: () => openExisting(context, legacy()),
+                    onPressed: () => _openLegacy(context),
                     child: const Text('Acessar a loja original'),
                   ),
                 ],
@@ -1267,7 +1279,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
             await shop.change(p, (shop.cart[p.id] ?? 0) + 1);
             if (mounted) _cart();
           }
-        : () => openExisting(context, legacy('/produto/${p.slug}')),
+        : () => _openLegacy(context, '/produto/${p.slug}'),
     icon: Icon(
       p.canCart ? Icons.shopping_bag_outlined : Icons.arrow_outward_rounded,
     ),
@@ -1354,7 +1366,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
         ),
       );
     } else {
-      openExisting(context, legacy('/historico'));
+      _openLegacy(context, '/historico');
     }
   }
 
@@ -1585,8 +1597,9 @@ class _StorefrontPageState extends State<StorefrontPage> {
           shop: shop,
           backend: backend,
           accent: accent,
-          hasReferral: widget.referral.isNotEmpty,
-          legacy: () => openExisting(ctx, legacy()),
+          hasReferral: widget.referral.hasContext,
+          referralInvalid: widget.referral.invalid,
+          legacy: () => _openLegacy(ctx),
         ),
       ),
     );
@@ -1719,7 +1732,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
                 SizedBox(
                   width: double.infinity,
                   child: FilledButton.icon(
-                    onPressed: () => openExisting(ctx, legacy()),
+                    onPressed: () => _openLegacy(ctx),
                     icon: const Icon(Icons.arrow_outward_rounded),
                     label: const Text('Abrir loja original'),
                   ),
@@ -1772,7 +1785,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
             child: const Text('Tentar novamente'),
           ),
           TextButton(
-            onPressed: () => openExisting(context, legacy()),
+            onPressed: () => _openLegacy(context),
             child: const Text('Abrir loja original'),
           ),
         ],
@@ -1788,7 +1801,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
         FilledButton(onPressed: goHome, child: const Text('Voltar à vitrine')),
         TextButton(
           onPressed: () =>
-              openExisting(context, legacy('/produto/${widget.productSlug}')),
+              _openLegacy(context, '/produto/${widget.productSlug}'),
           child: const Text('Ver na loja original'),
         ),
       ],
@@ -1838,7 +1851,6 @@ class _StorefrontPageState extends State<StorefrontPage> {
 }
 
 class StorefrontLaunch {
-  const StorefrontLaunch(this.shop, this.referral);
+  const StorefrontLaunch(this.shop);
   final ShopController shop;
-  final Map<String, String> referral;
 }

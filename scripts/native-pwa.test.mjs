@@ -13,8 +13,9 @@ export function load(file,modules={}){
  vm.runInNewContext(code,{exports,URL,URLSearchParams,Buffer,process,require:p=>Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;
 }
 const storefront=load('../src/services/nativeStorefront.ts',{'../config/database':{},'./offerCatalog':{}});
-const pwa=load('../src/services/nativePwa.ts',{'./nativeStorefront':storefront,'./nativeStoreSettings':{NativeStoreSettings:class{async publicAsset(){throw Error('fixture only');}}}});
-const route=load('../src/routes/nativeFlutterWeb.ts',{'../services/nativeStorefront':storefront,'../services/nativePwa':pwa});
+const referral=load('../src/services/publicReferralQuery.ts');
+const pwa=load('../src/services/nativePwa.ts',{'./nativeStorefront':storefront,'./publicReferralQuery':referral,'./nativeStoreSettings':{NativeStoreSettings:class{async publicAsset(){throw Error('fixture only');}}}});
+const route=load('../src/routes/nativeFlutterWeb.ts',{'../services/nativeStorefront':storefront,'../services/nativePwa':pwa,'../services/publicReferralQuery':referral});
 const template=readFileSync(new URL('../apps/leadcapture_flutter/web/index.html',import.meta.url),'utf8').replace('$FLUTTER_BASE_HREF','/');
 const aurora={id:'qa-a',slug:'aurora',name:'Aurora Studio',description:'Cuidados e produtos',logo:null,cover:'/uploads/cover.jpg',primary:'#315443',open:true,pwa_enabled:true,pwa_title:'Instale a Aurora',pwa_subtitle:'Sua loja sempre à mão'};
 const brisa={...aurora,id:'qa-b',slug:'aurora-brisa',name:'Brisa Studio',primary:'#65558C',cover:null};
@@ -73,6 +74,15 @@ test('preview Express host guard, canonical public pages, private routes, manife
  app.get('/legacy',(_req,res)=>res.send('legacy unaffected'));
   const get=(url,options={})=>fetch(origin+url,{redirect:'manual',...options});
   const canonical=await get('/vitrine/aurora-antiga?ref=QA&secret=private');assert.equal(canonical.status,302);assert.equal(canonical.headers.get('location'),'/vitrine/aurora/?ref=QA');
+  // Same exact store/product through alias, reload and no-JS shell.
+  const referred=await get('/vitrine/aurora-antiga/produto/kit?ref=QA_42&cupom=QA10&secret=private');
+  assert.equal(referred.status,302);const location=referred.headers.get('location');assert.equal(location,'/vitrine/aurora/produto/kit?ref=QA_42&cupom=QA10');
+  const reload=await get(location);assert.equal(reload.status,200);const html=await reload.text();assert.ok(html.includes('href="/vitrine/aurora/?ref=QA_42&amp;cupom=QA10">Ver vitrine'));
+  assert.ok(html.includes('rel="canonical" href="'+origin+'/vitrine/aurora/produto/kit"'));assert.ok(!html.includes('secret=private'));
+  const bad=await get('/vitrine/aurora-antiga/produto/kit?ref=QA&ref=OTHER&cupom=QA10');assert.equal(bad.headers.get('location'),'/vitrine/aurora/produto/kit?ref_invalid=1');
+  assert.ok((await (await get(bad.headers.get('location'))).text()).includes('href="/vitrine/aurora/?ref_invalid=1"'));
+  const sibling=await get('/vitrine/aurora-brisa/');assert.ok(!(await sibling.text()).includes('QA_42'));
+  const trackingReferral=await get('/vitrine/aurora-antiga/pedido?ref=QA_42');assert.equal(trackingReferral.headers.get('location'),'/vitrine/aurora/pedido');
   const rootPage=await get('/vitrine/aurora/');assert.equal(rootPage.status,200);assert.equal(rootPage.headers.get('cache-control'),'no-store');assert.equal(rootPage.headers.get('x-robots-tag'),'noindex, nofollow');
   assert.ok((await rootPage.text()).includes('Aurora Studio · Loja oficial'));
   const a=await get('/pwa-native/store/aurora/manifest.webmanifest');const b=await get('/pwa-native/store/aurora-brisa/manifest.webmanifest');
@@ -88,3 +98,4 @@ test('preview Express host guard, canonical public pages, private routes, manife
   const legacy=await new Promise((resolve,reject)=>{const req=http.get(origin+'/legacy',{headers:{Host:'other.example.invalid'}},res=>{let s='';res.on('data',x=>s+=x);res.on('end',()=>resolve(s));});req.on('error',reject);});assert.equal(legacy,'legacy unaffected');
  }finally{await new Promise(r=>server.close(r));rmSync(root,{recursive:true,force:true});}
 });
+

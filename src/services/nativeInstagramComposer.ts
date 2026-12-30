@@ -7,6 +7,7 @@ const fail=(code:string,status=400):never=>{throw new ComposerError(code,status)
 const op=(v:any)=>typeof v==="string"&&/^[a-f0-9]{32}$/.test(v);
 const draftId=(v:any)=>typeof v==="string"&&/^[0-9a-f-]{36}$/.test(v);
 const privateId=(v:any)=>typeof v==="string"&&/^private:[a-f0-9]{40}$/.test(v);
+const videoId=(v:any)=>typeof v==='string'&&/^video:[a-f0-9]{40}$/.test(v);
 const scopeArgs=(s:Scope)=>[s.userId,s.brandId];
 const digest=(v:any)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const parse=(v:any)=>typeof v==="string"?JSON.parse(v):v;
@@ -22,7 +23,7 @@ export function proposedUtc(wall:any){
 function validate(raw:any){
  fields(raw,["type","caption","media","alt_text","location","tags","collaborators","share_to_feed","audio_name","proposed_wall"]);
  const type=raw.type;if(!["IMAGE","CAROUSEL","REELS","VIDEO","STORY"].includes(type))fail("invalid_format");
- if(!Array.isArray(raw.media)||raw.media.length>(type==="CAROUSEL"?10:type==="REELS"||type==="VIDEO"?0:1)||raw.media.some((m:any)=>!privateId(m))||new Set(raw.media).size!==raw.media.length)fail("invalid_media");
+ if(!Array.isArray(raw.media)||raw.media.length>(type==="CAROUSEL"?10:1)||raw.media.some((m:any)=>!(privateId(m)&&!["REELS","VIDEO"].includes(type)||videoId(m)&&type!=="IMAGE"))||new Set(raw.media).size!==raw.media.length)fail("invalid_media");
  function usernames(v:any,max:number){if(!Array.isArray(v)||v.length>max||v.some((x:any)=>typeof x!=="string"||!/^[\w.]{1,30}$/.test(x))||new Set(v).size!==v.length)fail("invalid_tags");return v;}
  if(typeof raw.share_to_feed!=="boolean")fail("invalid_input");
  const wall=raw.proposed_wall??null;
@@ -57,10 +58,17 @@ export class NativeInstagramComposer {
    const old=await rows(db,"SELECT payload_hash,result FROM native_instagram_draft_receipts WHERE user_id=? AND brand_id=? AND operation_id=?",[...scopeArgs(s),raw.operation_id]);
    if(old.length){if(old[0].payload_hash!==hash)fail("operation_conflict",409);return parse(old[0].result);}
    if(data.media.length){
-    const [t]=await rows(db,"SELECT to_regclass('native_gallery_private_assets') AS gallery");if(!t.gallery)fail("media_unavailable",409);
+    const [t]=await rows(db,"SELECT to_regclass('native_gallery_private_assets') AS gallery,to_regclass('native_instagram_video_assets') AS videos");
     for(const m of data.media){
-     const a=await rows(db,"SELECT id FROM native_gallery_private_assets WHERE user_id=? AND brand_id=? AND id=? AND archived=false FOR SHARE",[...scopeArgs(s),m.slice(8)]);
-     if(a.length!==1)fail("media_unavailable",409);
+     if(videoId(m)){
+      if(!t.videos)fail("media_unavailable",409);
+      const v=await rows(db,"SELECT kind FROM native_instagram_video_assets WHERE user_id=? AND brand_id=? AND id=? AND status='ready' FOR SHARE",[...scopeArgs(s),m.slice(6)]);
+      if(v.length!==1||v[0].kind!==(data.type==="CAROUSEL"?"VIDEO":data.type))fail("media_unavailable",409);
+     }else{
+      if(!t.gallery)fail("media_unavailable",409);
+      const a=await rows(db,"SELECT id FROM native_gallery_private_assets WHERE user_id=? AND brand_id=? AND id=? AND archived=false FOR SHARE",[...scopeArgs(s),m.slice(8)]);
+      if(a.length!==1)fail("media_unavailable",409);
+     }
     }
    }
    let id=raw.id??randomUUID(),rev=raw.revision+1;

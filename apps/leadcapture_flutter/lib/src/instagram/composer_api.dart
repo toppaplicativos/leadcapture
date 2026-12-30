@@ -26,7 +26,9 @@ class InstagramDraft {
         !['IMAGE', 'CAROUSEL', 'REELS', 'VIDEO', 'STORY'].contains(type) ||
         media.length > 10 ||
         media.toSet().length != media.length ||
-        media.any((m) => !RegExp(r'^private:[a-f0-9]{40}$').hasMatch(m)) ||
+        media.any(
+          (m) => !RegExp(r'^(private|video):[a-f0-9]{40}$').hasMatch(m),
+        ) ||
         j['zone'] != 'America/Fortaleza' ||
         (proposedWall == null) != (proposedUtc == null) ||
         proposedWall != null &&

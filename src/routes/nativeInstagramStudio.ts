@@ -9,7 +9,8 @@ import {NativeInstagramComposer,ComposerError} from "../services/nativeInstagram
 import {NativeInstagramPerformance} from "../services/nativeInstagramPerformance";
 import {NativeInstagramInbox,InboxError} from "../services/nativeInstagramInbox";
 import {NativeInstagramAssistant,AssistantError} from "../services/nativeInstagramAssistant";
-const router=Router(),store=new NativeInstagramStudio(),composer=new NativeInstagramComposer(),performance=new NativeInstagramPerformance(),inbox=new NativeInstagramInbox(),assistant=new NativeInstagramAssistant();
+import {NativeInstagramVideo,VideoError} from "../services/nativeInstagramVideo";
+const router=Router(),store=new NativeInstagramStudio(),composer=new NativeInstagramComposer(),performance=new NativeInstagramPerformance(),inbox=new NativeInstagramInbox(),assistant=new NativeInstagramAssistant(),videos=new NativeInstagramVideo();
 router.use(authMiddleware,requireBrandContext);
 router.get("/summary",async(req:BrandRequest,res:Response)=>{
  res.setHeader("Cache-Control","no-store");
@@ -76,6 +77,22 @@ async function assistantRequest(req:BrandRequest,res:Response,action:"read"|"sav
   const scope={userId:actor.ownerUserId,brandId:brand};
   return res.json({success:true,brand_id:brand,...(action==="read"?await assistant.read(scope):action==="save"?await assistant.save(scope,req.body):await assistant.simulate(scope,req.body))});
  }catch(e){return e instanceof AssistantError?res.status(e.status).json({error:e.code}):res.status(503).json({error:"assistant_unavailable"});}
+}
+router.get("/videos",async(req:BrandRequest,res:Response)=>{await videoRequest(req,res,"list");});
+router.post("/videos/prepare",async(req:BrandRequest,res:Response)=>{await videoRequest(req,res,"prepare");});
+router.post("/videos/finalize",async(req:BrandRequest,res:Response)=>{await videoRequest(req,res,"finalize");});
+router.post("/videos/poster",async(req:BrandRequest,res:Response)=>{await videoRequest(req,res,"poster");});
+router.post("/videos/preview",async(req:BrandRequest,res:Response)=>{await videoRequest(req,res,"preview");});
+async function videoRequest(req:BrandRequest,res:Response,action:"list"|"prepare"|"finalize"|"poster"|"preview"){
+ res.setHeader("Cache-Control","no-store");
+ try{
+  const actor=resolveInstanceAuthScope(req),brand=String(req.brandId||"");
+  if(!actor||actor.isAffiliate||actor.actorUserId!==actor.ownerUserId||!brand||req.headers["x-brand-id"]!==brand||isPlatformPrincipal(req.user||{}))return res.status(403).json({error:"brand_scope_required"});
+  const access=await getEntitlements(actor.ownerUserId,brand);
+  if(!access.brand.active||access.maintenance_mode||access.modules.instagram!==true)return res.status(403).json({error:"module_unavailable"});
+  const scope={userId:actor.ownerUserId,brandId:brand};
+  return res.json({success:true,brand_id:brand,...(action==="list"?{videos:await videos.list(scope)}:action==="prepare"?await videos.prepare(scope,req.body):action==="finalize"?{video:await videos.finalize(scope,req.body?.id)}:action==="poster"?await videos.poster(scope,req.body?.id):await videos.preview(scope,req.body?.id))});
+ }catch(e){return e instanceof VideoError?res.status(e.status).json({error:e.code}):res.status(503).json({error:"video_unavailable"});}
 }
 export default router;
 

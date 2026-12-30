@@ -7,6 +7,7 @@ import 'composer_api.dart';
 import 'performance.dart';
 import 'inbox.dart';
 import 'assistant_panel.dart';
+import 'video.dart';
 import '../design.dart';
 import 'api.dart';
 
@@ -58,6 +59,8 @@ class InstagramStudio extends StatefulWidget {
     this.performanceBackend,
     this.inboxBackend,
     this.assistantBackend,
+    this.videoBackend,
+    this.videoPicker,
   });
   final StudioSnapshot data;
   final String brandName;
@@ -71,6 +74,8 @@ class InstagramStudio extends StatefulWidget {
   final InstagramPerformanceBackend? performanceBackend;
   final InstagramInboxBackend? inboxBackend;
   final InstagramAssistantBackend? assistantBackend;
+  final InstagramVideoBackend? videoBackend;
+  final StudioVideoPicker? videoPicker;
   @override
   State<InstagramStudio> createState() => _InstagramStudioState();
 }
@@ -89,6 +94,11 @@ class _InstagramStudioState extends State<InstagramStudio> {
       audio = TextEditingController();
   final List<String> media = [];
   final Map<String, GalleryItem> galleryItems = {};
+  final Map<String, StudioVideo> videoItems = {};
+  bool isVideo(String id) => id.startsWith("video:");
+  String mediaName(String id) =>
+      isVideo(id) ? videoItems[id]?.name ?? "Vídeo privado" : itemFor(id).name;
+  bool get videoFormat => type != "IMAGE";
   final Map<String, Future<Uint8List>> previews = {};
   List<InstagramDraft> drafts = [];
   InstagramDraft? editingDraft;
@@ -100,11 +110,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
   ComposerMap? pendingSave;
   String? composerWarning;
   bool get imageFormat => ['IMAGE', 'CAROUSEL', 'STORY'].contains(type);
-  int get mediaLimit => type == 'CAROUSEL'
-      ? 10
-      : imageFormat
-      ? 1
-      : 0;
+  int get mediaLimit => type == 'CAROUSEL' ? 10 : 1;
   bool get draftBusy => saving || pendingSave != null;
   void markDirty() {
     dirty = true;
@@ -234,7 +240,22 @@ class _InstagramStudioState extends State<InstagramStudio> {
   }
 
   Future<void> hydrateMedia(List<String> ids) async {
-    if (widget.galleryBackend == null || widget.session == null) return;
+    if (widget.session == null) return;
+    if (widget.videoBackend != null && ids.any(isVideo)) {
+      try {
+        final list = await widget.videoBackend!.list(
+          widget.session!,
+          widget.data.brandId,
+        );
+        if (mounted)
+          setState(() {
+            for (final v in list) {
+              videoItems[v.id] = v;
+            }
+          });
+      } catch (_) {}
+    }
+    if (widget.galleryBackend == null) return;
     try {
       for (var offset = 0; offset < 100; offset += 24) {
         final result = await widget.galleryBackend!.list(
@@ -314,6 +335,10 @@ class _InstagramStudioState extends State<InstagramStudio> {
     if (pendingSave == null) {
       if (plan && scheduled == null) {
         notify('Escolha a data de planejamento.');
+        return;
+      }
+      if (plan && ['REELS', 'VIDEO'].contains(type) && media.isEmpty) {
+        notify('Escolha um vídeo confirmado antes de planejar.');
         return;
       }
       if (plan && type == 'CAROUSEL' && media.length < 2) {
@@ -464,34 +489,95 @@ class _InstagramStudioState extends State<InstagramStudio> {
       });
   Future<Uint8List> imageFor(String id) => previews.putIfAbsent(
     id,
-    () => widget.galleryBackend!.preview(
-      widget.session!,
-      widget.data.brandId,
-      itemFor(id),
-    ),
+    () => isVideo(id)
+        ? widget.videoBackend!.poster(widget.session!, widget.data.brandId, id)
+        : widget.galleryBackend!.preview(
+            widget.session!,
+            widget.data.brandId,
+            itemFor(id),
+          ),
   );
-  Widget privateImage(String id) => FutureBuilder<Uint8List>(
-    future: imageFor(id),
-    builder: (_, snapshot) {
-      if (snapshot.hasData)
-        return Image.memory(
-          snapshot.data!,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => const Icon(Icons.broken_image_outlined),
-        );
-      return Center(
-        child: snapshot.hasError
-            ? const Icon(Icons.broken_image_outlined, color: muted)
-            : const SizedBox(
-                width: 20,
-                height: 20,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              ),
+  Future<void> chooseVideo() async {
+    if (draftBusy || !videoFormat) return;
+    if (!durable || widget.videoBackend == null || widget.session == null) {
+      notify('Biblioteca privada de vídeo ainda indisponível.');
+      return;
+    }
+    if (type == 'CAROUSEL' && media.length >= mediaLimit) {
+      notify('O carrossel já atingiu o limite.');
+      return;
+    }
+    final v = await showModalBottomSheet<StudioVideo>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (_) => StudioVideoLibrary(
+        backend: widget.videoBackend!,
+        session: widget.session!,
+        brand: widget.data.brandId,
+        kind: type == 'CAROUSEL' ? 'VIDEO' : type,
+        picker: widget.videoPicker ?? const PlatformStudioVideoPicker(),
+      ),
+    );
+    if (v == null || !mounted) return;
+    setState(() {
+      videoItems[v.id] = v;
+      if (type != 'CAROUSEL') media.clear();
+      if (!media.contains(v.id)) media.add(v.id);
+      previewIndex = 0;
+    });
+    markDirty();
+  }
+
+  Future<void> playVideo(String id) async {
+    try {
+      final url = await widget.videoBackend!.preview(
+        widget.session!,
+        widget.data.brandId,
+        id,
       );
-    },
-  );
+      if (mounted)
+        await showDialog(
+          context: context,
+          builder: (_) => StudioVideoPlayback(url: url),
+        );
+    } catch (e) {
+      if (mounted) notify(e.toString());
+    }
+  }
+
+  bool canPreviewMedia(String id) =>
+      isVideo(id) ? widget.videoBackend != null : widget.galleryBackend != null;
+  Widget privateImage(String id, {BoxFit fit = BoxFit.cover}) =>
+      !canPreviewMedia(id)
+      ? const Center(child: Icon(Icons.broken_image_outlined, color: muted))
+      : FutureBuilder<Uint8List>(
+          future: imageFor(id),
+          builder: (_, snapshot) {
+            if (snapshot.hasData)
+              return Image.memory(
+                snapshot.data!,
+                fit: fit,
+                errorBuilder: (_, __, ___) =>
+                    const Icon(Icons.broken_image_outlined),
+              );
+            return Center(
+              child: snapshot.hasError
+                  ? const Icon(Icons.broken_image_outlined, color: muted)
+                  : const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    ),
+            );
+          },
+        );
   Future<void> chooseMedia() async {
     if (draftBusy) return;
+    if (type == 'CAROUSEL' && media.where(isVideo).length >= mediaLimit) {
+      notify('O carrossel já atingiu o limite.');
+      return;
+    }
     if (!imageFormat) {
       notify('O vídeo privado ainda precisa de homologação.');
       return;
@@ -511,8 +597,10 @@ class _InstagramStudioState extends State<InstagramStudio> {
         api: api,
         session: session,
         brand: brand,
-        selected: media,
-        limit: mediaLimit,
+        selected: media.where((x) => !isVideo(x)).toList(),
+        limit: type == "CAROUSEL"
+            ? mediaLimit - media.where(isVideo).length
+            : mediaLimit,
         remember: (i) {
           galleryItems[i.id] = i;
         },
@@ -522,9 +610,13 @@ class _InstagramStudioState extends State<InstagramStudio> {
     if (result != null && mounted) {
       setState(() {
         previewIndex = 0;
+        final retained = type == "CAROUSEL"
+            ? media.where((m) => isVideo(m) || result.contains(m)).toList()
+            : <String>[];
         media
           ..clear()
-          ..addAll(result);
+          ..addAll(retained)
+          ..addAll(result.where((m) => !retained.contains(m)));
       });
       markDirty();
     }
@@ -542,13 +634,16 @@ class _InstagramStudioState extends State<InstagramStudio> {
 
   void chooseFormat(String value) {
     if (draftBusy || value == type) return;
-    final limit = value == 'CAROUSEL'
-        ? 10
-        : ['IMAGE', 'STORY'].contains(value)
-        ? 1
-        : 0;
-    if (media.length > limit) {
-      notify('Remova as mídias extras antes de mudar o formato.');
+    final limit = value == 'CAROUSEL' ? 10 : 1;
+    if (media.length > limit ||
+        value == 'IMAGE' && media.any(isVideo) ||
+        ['VIDEO', 'REELS'].contains(value) && media.any((m) => !isVideo(m)) ||
+        media.any(
+          (m) =>
+              isVideo(m) &&
+              videoItems[m]?.kind != (value == 'CAROUSEL' ? 'VIDEO' : value),
+        )) {
+      notify('Remova as mídias incompatíveis antes de mudar o formato.');
       return;
     }
     setState(() => type = value);
@@ -808,7 +903,7 @@ class _InstagramStudioState extends State<InstagramStudio> {
     child:
         p.proposal != null &&
             p.proposal!.media.isNotEmpty &&
-            widget.galleryBackend != null
+            canPreviewMedia(p.proposal!.media.first)
         ? privateImage(p.proposal!.media.first)
         : widget.qa
         ? Image.asset(
@@ -1245,17 +1340,17 @@ class _InstagramStudioState extends State<InstagramStudio> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Próximas ferramentas',
+                'Homologação das integrações',
                 style: TextStyle(fontWeight: FontWeight.w700),
               ),
               SizedBox(height: 8),
               Text(
-                'Performance detalhada · Mensagens · Automações · Assistente IA',
+                'Conta Meta · Publicação · Respostas · Geração de IA',
                 style: TextStyle(color: muted, fontSize: 12),
               ),
               SizedBox(height: 4),
               Text(
-                'Em evolução. Nenhuma função externa foi ativada.',
+                'Os módulos privados estão em homologação. Nenhuma função externa foi ativada.',
                 style: TextStyle(color: muted, fontSize: 11),
               ),
             ],
@@ -1299,15 +1394,53 @@ class _InstagramStudioState extends State<InstagramStudio> {
         ),
         const SizedBox(height: 9),
         Container(
-          height: width < 600 ? 126 : 220,
+          height:
+              (media.isNotEmpty &&
+                  isVideo(media[previewIndex.clamp(0, media.length - 1)]) &&
+                  ['REELS', 'STORY'].contains(type))
+              ? (width < 600 ? 220 : 320)
+              : (width < 600 ? 126 : 220),
           width: double.infinity,
           clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
             color: _mint,
           ),
-          child: media.isNotEmpty && widget.galleryBackend != null
-              ? privateImage(media[previewIndex.clamp(0, media.length - 1)])
+          child:
+              media.isNotEmpty &&
+                  (widget.galleryBackend != null || widget.videoBackend != null)
+              ? Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    if (isVideo(media[previewIndex.clamp(0, media.length - 1)]))
+                      ColoredBox(
+                        color: const Color(0xff153d30),
+                        child: privateImage(
+                          media[previewIndex.clamp(0, media.length - 1)],
+                          fit: BoxFit.contain,
+                        ),
+                      )
+                    else
+                      privateImage(
+                        media[previewIndex.clamp(0, media.length - 1)],
+                      ),
+                    if (isVideo(media[previewIndex.clamp(0, media.length - 1)]))
+                      Center(
+                        child: IconButton(
+                          tooltip: 'Reproduzir prévia privada',
+                          style: IconButton.styleFrom(
+                            backgroundColor: Colors.black54,
+                            foregroundColor: Colors.white,
+                          ),
+                          iconSize: 40,
+                          onPressed: () => playVideo(
+                            media[previewIndex.clamp(0, media.length - 1)],
+                          ),
+                          icon: const Icon(Icons.play_arrow_rounded),
+                        ),
+                      ),
+                  ],
+                )
               : widget.qa
               ? Stack(
                   fit: StackFit.expand,
@@ -1461,68 +1594,85 @@ class _InstagramStudioState extends State<InstagramStudio> {
             ],
           ),
           const SizedBox(height: 6),
-          if (imageFormat) ...[
-            action(
-              'Escolher da galeria',
-              Icons.collections_outlined,
-              chooseMedia,
-            ),
-            if (media.isNotEmpty) ...[
-              const SizedBox(height: 8),
-              for (var i = 0; i < media.length; i++)
-                Row(
-                  children: [
-                    SizedBox(
-                      width: 48,
-                      height: 48,
-                      child: ClipRRect(
-                        borderRadius: BorderRadius.circular(8),
-                        child: privateImage(media[i]),
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        '${i + 1}. ${itemFor(media[i]).name}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
-                    IconButton(
-                      tooltip: 'Mover antes',
-                      onPressed: i == 0 || draftBusy
-                          ? null
-                          : () => reorderMedia(i, i - 1),
-                      icon: const Icon(Icons.arrow_upward, size: 18),
-                    ),
-                    IconButton(
-                      tooltip: 'Mover depois',
-                      onPressed: i == media.length - 1 || draftBusy
-                          ? null
-                          : () => reorderMedia(i, i + 1),
-                      icon: const Icon(Icons.arrow_downward, size: 18),
-                    ),
-                    IconButton(
-                      tooltip: 'Remover imagem',
-                      onPressed: draftBusy
-                          ? null
-                          : () {
-                              setState(() {
-                                media.removeAt(i);
-                                previewIndex = 0;
-                              });
-                              markDirty();
-                            },
-                      icon: const Icon(Icons.close, size: 18),
-                    ),
-                  ],
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              if (imageFormat)
+                action(
+                  'Escolher da galeria',
+                  Icons.collections_outlined,
+                  chooseMedia,
+                ),
+              if (videoFormat)
+                action(
+                  'Escolher vídeo',
+                  Icons.video_library_outlined,
+                  chooseVideo,
                 ),
             ],
-          ] else
-            const Text(
-              'Formato preservado. A mídia de vídeo ainda não está habilitada.',
-              style: TextStyle(color: muted, fontSize: 11),
-            ),
+          ),
+          if (media.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            for (var i = 0; i < media.length; i++)
+              Row(
+                children: [
+                  SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: privateImage(media[i]),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${i + 1}. ${mediaName(media[i])}',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        if (isVideo(media[i]))
+                          Text(
+                            videoItems[media[i]]?.detail ?? 'MP4 privado',
+                            style: const TextStyle(fontSize: 10, color: muted),
+                          ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Mover antes',
+                    onPressed: i == 0 || draftBusy
+                        ? null
+                        : () => reorderMedia(i, i - 1),
+                    icon: const Icon(Icons.arrow_upward, size: 18),
+                  ),
+                  IconButton(
+                    tooltip: 'Mover depois',
+                    onPressed: i == media.length - 1 || draftBusy
+                        ? null
+                        : () => reorderMedia(i, i + 1),
+                    icon: const Icon(Icons.arrow_downward, size: 18),
+                  ),
+                  IconButton(
+                    tooltip: 'Remover imagem',
+                    onPressed: draftBusy
+                        ? null
+                        : () {
+                            setState(() {
+                              media.removeAt(i);
+                              previewIndex = 0;
+                            });
+                            markDirty();
+                          },
+                    icon: const Icon(Icons.close, size: 18),
+                  ),
+                ],
+              ),
+          ],
           const SizedBox(height: 14),
           Row(
             children: [

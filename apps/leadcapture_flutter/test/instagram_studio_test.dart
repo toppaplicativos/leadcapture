@@ -12,6 +12,7 @@ import 'package:leadcapture_flutter/src/instagram/composer_api.dart';
 import 'package:leadcapture_flutter/src/instagram/performance.dart';
 import 'package:leadcapture_flutter/src/instagram/inbox.dart';
 import 'package:leadcapture_flutter/src/instagram/assistant_panel.dart';
+import 'package:leadcapture_flutter/src/instagram/video.dart';
 import 'package:leadcapture_flutter/src/gallery/api.dart';
 import 'package:leadcapture_flutter/src/instagram/page.dart';
 import 'package:leadcapture_flutter/src/workspace/api.dart';
@@ -128,6 +129,8 @@ Widget app(
   InstagramPerformanceBackend? performance,
   InstagramInboxBackend? inbox,
   InstagramAssistantBackend? assistant,
+  InstagramVideoBackend? videos,
+  StudioVideoPicker? videoPicker,
 }) => DesktopMenuHost(
   store: MenuMemory(),
   child: RepaintBoundary(
@@ -146,6 +149,8 @@ Widget app(
         performanceBackend: performance,
         inboxBackend: inbox,
         assistantBackend: assistant,
+        videoBackend: videos,
+        videoPicker: videoPicker,
       ),
     ),
   ),
@@ -542,6 +547,54 @@ class AssistantFake implements InstagramAssistantBackend {
   }
 }
 
+class VideoFake implements InstagramVideoBackend {
+  final id = 'video:${List.filled(40, 'd').join()}';
+  StudioVideo? asset;
+  String? operation;
+  @override
+  Future<List<StudioVideo>> list(Session s, String b) async =>
+      asset == null ? [] : [asset!];
+  @override
+  Future<StudioVideo> upload(
+    Session s,
+    String b,
+    String kind,
+    StudioVideoPick f,
+    String op,
+  ) async {
+    if (asset != null && operation == op) return asset!;
+    operation = op;
+    asset = StudioVideo.from({
+      'id': id,
+      'name': f.name,
+      'kind': kind,
+      'status': 'ready',
+      'size': f.bytes.length,
+      'width': 320,
+      'height': 568,
+      'duration_ms': 4000,
+    });
+    return asset!;
+  }
+
+  @override
+  Future<StudioVideo> finalize(Session s, String b, String id) async => asset!;
+  @override
+  Future<Uint8List> poster(Session s, String b, String id) async =>
+      File('test/fixtures/instagram_qa.webp').readAsBytesSync();
+  @override
+  Future<Uri> preview(Session s, String b, String id) async =>
+      Uri.parse('https://example.invalid/private-qa.mp4');
+}
+
+class VideoPickerFake implements StudioVideoPicker {
+  @override
+  Future<StudioVideoPick?> pick() async => StudioVideoPick(
+    'Reel Aurora.mp4',
+    File('test/fixtures/instagram_qa.mp4').readAsBytesSync(),
+  );
+}
+
 void main() {
   setUpAll(() async {
     await (FontLoader(
@@ -932,6 +985,66 @@ void main() {
         expect(t.takeException(), isNull);
       },
     );
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets('Private MP4 Reel import and confirmed draft ${size.width}', (
+      t,
+    ) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final composer = ComposerFake()..lose = false, videos = VideoFake();
+      await t.pumpWidget(
+        app(
+          StudioWorkspaceFake(),
+          StudioFake(),
+          composer: composer,
+          gallery: ComposerGalleryFake(),
+          videos: videos,
+          videoPicker: VideoPickerFake(),
+        ),
+      );
+      await settle(t);
+      await tap(t, find.byKey(const ValueKey('ig-tab-1')));
+      await tap(t, find.widgetWithText(ChoiceChip, 'Reel'));
+      await tap(t, find.text('Escolher vídeo'));
+      await capture(t, '${size.width.toInt()}-24-video-biblioteca');
+      await tap(t, find.text('Importar vídeo'));
+      expect(find.text('1. Reel Aurora.mp4'), findsOneWidget);
+      expect(find.text('4.0 s · 320×568 · MP4'), findsOneWidget);
+      await t.ensureVisible(find.byKey(const Key('ig-caption')));
+      await t.enterText(
+        find.byKey(const Key('ig-caption')),
+        'Reel Aurora em homologação.',
+      );
+      await settle(t);
+      await Scrollable.ensureVisible(
+        t.element(find.text('Criar publicação')),
+        alignment: .5,
+      );
+      await settle(t);
+      await capture(t, '${size.width.toInt()}-25-video-compositor');
+      if (size.width == 390) {
+        await t.scrollUntilVisible(
+          find.text('Prévia do post'),
+          240,
+          scrollable: find.byType(Scrollable).last,
+        );
+        await settle(t);
+      }
+      expect(find.byTooltip('Reproduzir prévia privada'), findsOneWidget);
+      await capture(t, '${size.width.toInt()}-26-video-previa');
+      await tap(t, find.text('Guardar rascunho'));
+      expect(composer.saved.values.single.media, [videos.id]);
+      expect(composer.saved.values.single.type, 'REELS');
+      await capture(t, '${size.width.toInt()}-27-video-salvo');
+      expect(t.takeException(), isNull);
+    });
   }
   testWidgets(
     'late brand A cannot leak its handle/posts into disconnected brand B',

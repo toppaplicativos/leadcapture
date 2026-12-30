@@ -1,8 +1,8 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createRequire} from 'node:module';import vm from 'node:vm';import crypto from 'node:crypto';import {PGlite} from '@electric-sql/pglite';
 const require=createRequire(import.meta.url),ts=require('typescript');
-function load(file,modules={}){
+function load(file,modules={},extra={}){
  const exports={},r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true},reportDiagnostics:true});assert.equal(r.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
- vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,JSON,URL,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;
+ vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,JSON,URL,fetch,AbortSignal,...extra,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;
 }
 const composer=load('../src/services/nativeInstagramComposer.ts',{'../config/database':{getPool(){throw Error('test pool expected')}}});
 const scope={userId:'owner-a',brandId:'brand-a'},asset='a'.repeat(40),asset2='b'.repeat(40),other='c'.repeat(40);
@@ -42,7 +42,7 @@ test('actual Express routes require exact owner and brand, module gate and no-st
   '../middleware/brandContext':{requireBrandContext:(req,res,next)=>{req.brandId='brand-a';next();}},
   '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({actorUserId:req.headers['x-actor']||'owner-a',ownerUserId:'owner-a',isAffiliate:false})},
   '../services/planEntitlements':{getEntitlements:async()=>({brand:{active:true},maintenance_mode:false,modules:{instagram:true}})},
-  '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':{NativeInstagramStudio:class{}},'../services/nativeInstagramPerformance':{NativeInstagramPerformance:class{}},'../services/nativeInstagramInbox':{NativeInstagramInbox:class{},InboxError:class extends Error{}},'../services/nativeInstagramAssistant':{NativeInstagramAssistant:class{},AssistantError:class extends Error{}},
+  '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':{NativeInstagramStudio:class{}},'../services/nativeInstagramPerformance':{NativeInstagramPerformance:class{}},'../services/nativeInstagramInbox':{NativeInstagramInbox:class{},InboxError:class extends Error{}},'../services/nativeInstagramAssistant':{NativeInstagramAssistant:class{},AssistantError:class extends Error{}},'../services/nativeInstagramVideo':{NativeInstagramVideo:class{},VideoError:class extends Error{}},
   '../services/nativeInstagramComposer':{...composer,NativeInstagramComposer:class extends composer.NativeInstagramComposer{constructor(){super(pool);}}}
  }).default;
  const app=express();app.use(express.json());app.use('/api/instagram-studio-native',router);const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.on('listening',r));t.after(()=>server.close());
@@ -150,4 +150,37 @@ test('legacy inbound SQL exact provider identity and immutable duplicate message
  await pg.query(insert,['m1','a-id','a','sender','provider-mid','Original','incoming','2027-01-01T00:00Z']);
  await pg.query(insert,['m2','b-id','b','sender','provider-mid','Incorrect','outgoing','2027-01-01T00:01Z']);
  assert.deepEqual((await pg.query('SELECT brand_id,message_text,direction FROM instagram_messages')).rows,[{brand_id:'a',message_text:'Original',direction:'incoming'}]);
+});
+
+test('video private upload confirmation actual MP4 probe and poster, scoped reference and digest',async t=>{
+ const {pg,pool,store}=await fixture(t);await pg.exec(readFileSync(new URL('../docs/migrations/native-instagram-video.sql',import.meta.url),'utf8'));await pg.exec("INSERT INTO native_instagram_video_brands VALUES('owner-a','brand-a',true),('owner-b','brand-b',true)");
+ const fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path'),cp=require('node:child_process');
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'lc-video-test-'));t.after(()=>fs.rm(dir,{recursive:true,force:true}));
+ const file=path.join(dir,'sample.mp4');
+ cp.execFileSync('ffmpeg',['-v','error','-y','-f','lavfi','-i','color=c=0x153d30:s=320x568:r=25:d=4','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart','-an',file]);
+ const bytes=await fs.readFile(file),objects=new Map(),storage={signUpload:async key=>'https://qa.invalid/upload/'+key,signPreview:async key=>'https://qa.invalid/preview/'+key,get:async key=>{const f=objects.get(key);if(!f)throw Error('not uploaded');return fs.readFile(f);}};
+ const x=load('../src/services/nativeInstagramVideo.ts',{'../config/database':{getPool:pool}}),video=new x.NativeInstagramVideo(pool,()=>storage);
+ process.env.NATIVE_INSTAGRAM_VIDEO_ENABLED='true';process.env.NATIVE_INSTAGRAM_COMPOSER_ENABLED='true';t.after(()=>{delete process.env.NATIVE_INSTAGRAM_VIDEO_ENABLED;delete process.env.NATIVE_INSTAGRAM_COMPOSER_ENABLED;});
+ const dat={operation_id:'d'.repeat(32),name:'Reel QA.mp4',kind:'REELS',size:bytes.length,sha256:crypto.createHash('sha256').update(bytes).digest('hex')};
+ const first=await video.prepare(scope,dat),retry=await video.prepare(scope,dat);assert.equal(first.id,retry.id);assert.equal(first.status,'pending');
+ const id=first.id.slice(6),key=first.upload_url.replace('https://qa.invalid/upload/','');
+ await assert.rejects(video.finalize(scope,id),/not uploaded/);
+ const wrong=path.join(dir,'wrong.mp4');await fs.writeFile(wrong,Buffer.from('incorrect'));objects.set(key,wrong);
+ await assert.rejects(video.finalize(scope,id),/video_digest_mismatch/);objects.set(key,file);
+ const independent=new x.NativeInstagramVideo(pool,()=>storage),ready=await independent.finalize(scope,id);assert.equal(ready.status,'ready');assert.equal(ready.width,320);assert.equal(ready.height,568);assert.equal(ready.duration_ms,4000);
+ assert.equal((await independent.finalize(scope,id)).id,ready.id);assert.equal((await independent.list(scope)).length,1);
+ const poster=await independent.poster(scope,id);assert.equal(Buffer.from(poster.poster_base64,'base64').subarray(8,12).toString(),'WEBP');
+ await assert.rejects(independent.preview({userId:'owner-b',brandId:'brand-b'},id),/video_unavailable/);
+ const d=await store.save(scope,payload(data({type:'REELS',media:[ready.id]}),{operation_id:'8'.repeat(32)}));assert.equal(d.draft.media[0],ready.id);
+ await assert.rejects(store.save(scope,payload(data({type:'VIDEO',media:[ready.id]}),{operation_id:'7'.repeat(32)})),/media_unavailable/);
+ assert.equal((await pg.query('SELECT count(*)::int n FROM instagram_posts')).rows[0].n,0);
+});
+test('Supabase storage adapter exact signed path, scoped key, no redirect or credential to external origin',async()=>{
+ const calls=[],mock=async(url,options)=>{calls.push({url:String(url),options});return {ok:true,json:async()=>({url:'/object/upload/sign/ig-private-qa/'+ 'a'.repeat(64)+'/'+'b'.repeat(40)+'.mp4?token=fixture'})};};
+ const x=load('../src/services/nativeInstagramVideo.ts',{'../config/database':{getPool(){}}},{fetch:mock});
+ const jwt='x.'+Buffer.from(JSON.stringify({role:'authenticated',sub:'dedicated-user'})).toString('base64url')+'.fixture';
+ const adapter=new x.SupabasePrivateVideoStorage('https://example-project.supabase.co','ig-private-qa','sb_publishable_fixture',jwt);
+ const key='a'.repeat(64)+'/'+'b'.repeat(40)+'.mp4',u=await adapter.signUpload(key);
+ assert.ok(u.startsWith('https://example-project.supabase.co/storage/v1/object/upload/sign/ig-private-qa/'));assert.equal(calls[0].options.redirect,'error');assert.equal(calls[0].options.headers['x-upsert'],'false');
+ assert.throws(()=>new x.SupabasePrivateVideoStorage('https://example-project.supabase.co','ig-private-qa','sb_secret_invalid',jwt),/video_storage_unconfigured/);
 });

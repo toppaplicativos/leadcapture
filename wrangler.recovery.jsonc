@@ -1,0 +1,21 @@
+// Preview candidate only. No deploy command, custom domain or production route.
+// Build assets from Flutter with a separately approved HTTPS origin first.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "leadcapture-recovery-candidate",
+  "main": "serverless/cloudflare-recovery-worker.mjs",
+  "compatibility_date": "2026-12-30",
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {"enabled": false},
+  "assets": {
+    "directory": "./apps/leadcapture_flutter/build/recovery-web",
+    "binding": "ASSETS",
+    "not_found_handling": "none",
+    "html_handling": "none",
+    "run_worker_first": ["/", "/api", "/api/*", "/vitrine", "/vitrine/*", "/catalogo", "/catalogo/*", "/uploads", "/uploads/*", "/functions", "/functions/*", "/rest", "/rest/*", "/auth", "/auth/*", "/serverless", "/serverless/*", "/health", "/health/*", "/index.html", "/main.dart.js", "/flutter_bootstrap.js", "/flutter.js", "/manifest.json", "/lc-shell-worker.js", "/lc-install.js", "/lc-entry.css", "/version.json"]
+  },
+  "vars": {
+    "LC_RECOVERY_ENABLED": "false"
+  }
+}

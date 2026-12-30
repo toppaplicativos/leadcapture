@@ -1,0 +1,75 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import { PGlite } from '@electric-sql/pglite';
+import bcrypt from 'bcryptjs';
+import {createRecoveryGateway} from '../serverless/recovery-gateway.mjs';
+import {readFile} from 'node:fs/promises';
+import {createWorkspaceRecovery} from '../supabase/functions/leadcapture-recovery/core.mjs';
+
+test('real isolated PostgreSQL: login, owner and brand, CRM and privilege boundary',async()=>{
+ const pg=new PGlite();
+ try{
+ await pg.exec(`
+ CREATE ROLE anon; CREATE ROLE authenticated;
+ CREATE TABLE users(id text PRIMARY KEY,email text,password_hash text,name text,role text,account_kind text,is_active bool,is_super_admin bool);
+ CREATE TABLE brand_units(id text PRIMARY KEY,user_id text,name text,logo_url text,secondary_color text,status text);
+ CREATE TABLE user_brand_context(user_id text PRIMARY KEY,active_brand_id text);
+ CREATE TABLE plans(id text PRIMARY KEY,slug text,name text,tagline text,price_cents int,interval text,billing_type text,features jsonb,limits jsonb,is_featured bool,is_active bool,sort_order int);
+ CREATE TABLE subscriptions(id text, user_id text,account_id text,brand_id text,plan_id text,status text,current_period_end timestamptz,updated_at timestamptz);
+ CREATE TABLE master_settings(key text PRIMARY KEY,value jsonb);
+ CREATE TABLE customers(id text PRIMARY KEY,owner_user_id text,brand_id text,name text,trade_name text,phone text,email text,website text,address text,city text,state text,category text,subcategory text,google_rating numeric,google_reviews_count int,tags text,notes text,source text,status text,has_whatsapp bool,whatsapp_validated_at timestamp,created_at timestamp,updated_at timestamp,google_place_id text);
+ `);
+ const hash=await bcrypt.hash('QA passphrase only',12);
+ for(const [id,mail] of [['owner-a','a@example.invalid'],['owner-b','b@example.invalid']])
+ await pg.query("INSERT INTO users VALUES($1,$2,$3,$1,'org','org',true,false)",[id,mail,hash]);
+ await pg.exec(`
+ INSERT INTO brand_units VALUES ('a1','owner-a','A 1',null,null,'active'),('a2','owner-a','A 2',null,null,'active'),('b1','owner-b','B 1',null,null,'active');
+ INSERT INTO user_brand_context VALUES ('owner-a','a1'),('owner-b','b1');
+ INSERT INTO plans VALUES ('starter','starter','Starter','',0,'monthly','recurring','[]','{"features":{"radar":true,"crm":true}}',false,true,1);
+ INSERT INTO subscriptions VALUES ('s1','owner-a',null,'a1','starter','active','2030-01-01',now());
+ INSERT INTO master_settings VALUES ('platform_tools','{"maintenance_mode":false,"modules":{"prospect_radar":true}}');
+ INSERT INTO customers(id,owner_user_id,brand_id,name,city,category,tags,status,google_rating,has_whatsapp,whatsapp_validated_at,google_place_id,created_at) VALUES
+ ('00000000-0000-0000-0000-000000000001','owner-a','a1','Padaria A','Fortaleza','food','["pão"]','new',4.5,true,now(),'duplicate',now()),
+ ('00000000-0000-0000-0000-000000000002','owner-a','a1','Padaria B','Fortaleza','food','["pão"]','converted',4.5,false,now(),'duplicate',now()),
+ ('00000000-0000-0000-0000-000000000003','owner-a','a2','Other brand','Fortaleza','food','[]','new',5,true,now(),'duplicate',now()),
+ ('00000000-0000-0000-0000-000000000004','owner-b','b1','Other owner','Fortaleza','food','[]','new',5,true,now(),'duplicate',now());
+ `);
+ await pg.exec(await readFile(new URL('../docs/migrations/workspace-recovery-preflight.sql',import.meta.url),'utf8'));
+ await pg.exec("INSERT INTO workspace_recovery_private.enrollment VALUES ('owner-a','a1',true)");
+ const run=(fn,read)=>pg.transaction(async tx=>{if(read)await tx.exec('SET TRANSACTION READ ONLY');await tx.exec('SET LOCAL ROLE leadcapture_recovery_runtime');return fn(tx);});
+ const db={read:fn=>run(fn,true),tx:fn=>run(fn,false)};
+ let h=createWorkspaceRecovery({db,bcrypt,enabled:true,now:()=>new Date('2026-12-30T13:00:00Z')});
+ const call=(p,{token,brand,body,method}={})=>h(new Request('https://qa.invalid/functions/v1/leadcapture-recovery'+p,{method:method??(body?'POST':'GET'),headers:{...(token?{authorization:'Bearer '+token}:{}),...(brand?{'x-brand-id':brand}:{}),'content-type':'application/json'},body:body?JSON.stringify(body):undefined}));
+ const gateway=createRecoveryGateway({enabled:true,edgeOrigin:'https://abcdefghijklmnopqrst.supabase.co',publishableKey:'sb_publishable_SYNTHETIC_TEST_ONLY',fetchImpl:(dest,init)=>h(new Request(dest,init))});
+ const via=(p,options={})=>gateway(new Request('https://qa.invalid'+p,options));
+ const gwLogin=await via('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'a@example.invalid',password:'QA passphrase only'})});
+ assert.equal(gwLogin.status,200);const gwToken=(await gwLogin.json()).token;
+ const gwList=await via('/api/customers?page=1&limit=50',{headers:{authorization:'Bearer '+gwToken,'x-brand-id':'a1'}});assert.equal(gwList.status,200);assert.equal((await gwList.json()).total,2);
+ const plans=await call('/api/public/plans');assert.equal(plans.status,200);assert.equal((await plans.json()).plans.length,1);
+ assert.equal((await call('/api/auth/login',{body:{email:'b@example.invalid',password:'QA passphrase only'}})).status,401);
+ assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,401);
+ const auth=await call('/api/auth/login',{body:{email:'a@example.invalid',password:'QA passphrase only'}});assert.equal(auth.status,200);const logged=await auth.json();assert.equal(logged.user.id,'owner-a');assert.equal('password_hash' in logged.user,false);const token=logged.token;
+ assert.equal((await call('/api/auth/me',{token})).status,200);
+ const brand=await (await call('/api/brands',{token})).json();assert.equal(brand.active_brand_id,'a1');assert.equal(brand.brands.length,1);
+ const ent=await (await call('/api/entitlements',{token,brand:'a1'})).json();assert.equal(ent.entitlements.modules.prospect_radar,true);assert.equal(ent.entitlements.modules.whatsapp,false);
+ const page=await (await call('/api/customers?page=1&limit=50&search=Padaria&tags=p%C3%A3o',{token,brand:'a1'})).json();assert.equal(page.total,2);assert.equal(page.customers.length,2);assert.ok(page.customers.every(x=>x.brand_id==='a1'));
+ const all=await (await call('/api/customers?page=1&limit=50',{token,brand:'a1'})).json();assert.equal(all.total,2);
+ const facets=await (await call('/api/customers/filter-options',{token,brand:'a1'})).json();assert.equal(facets.total,2);assert.deepEqual(facets.tags,['pão']);
+ const stats=await (await call('/api/leads/stats',{token,brand:'a1'})).json();assert.equal(stats.stats.converted,1);assert.equal(stats.stats.total,2);
+ assert.equal((await call('/api/customers/00000000-0000-0000-0000-000000000003',{token,brand:'a1'})).status,404);
+ assert.equal((await call('/api/customers?page=1&limit=50',{token,brand:'a2'})).status,403);
+ assert.equal((await call('/api/customers?page=1&limit=50',{token,brand:'b1'})).status,403);
+ assert.equal((await call('/api/customers?page=1&limit=50',{token})).status,403);
+ assert.equal((await call('/api/customers/00000000-0000-0000-0000-000000000001',{token,brand:'a1',method:'DELETE'})).status,405);
+ assert.equal((await pg.query('SELECT count(*)::int n FROM customers')).rows[0].n,4);
+ assert.equal((await pg.query("SELECT active_brand_id FROM user_brand_context WHERE user_id='owner-a'")).rows[0].active_brand_id,'a1');
+ for(const sql of ['SELECT * FROM public.users','DELETE FROM public.customers','UPDATE workspace_recovery_private.enrollment SET enabled=true','CREATE TABLE workspace_recovery_private.invalid(x int)'])
+ await assert.rejects(db.tx(q=>q.query(sql)));
+ await pg.exec("UPDATE master_settings SET value='{\"maintenance_mode\":true,\"modules\":{}}'");
+ assert.equal((await call('/api/customers?page=1&limit=50',{token,brand:'a1'})).status,403);
+ await pg.exec("UPDATE users SET password_hash='changed' WHERE id='owner-a'");
+ assert.equal((await call('/api/auth/me',{token})).status,401);
+ for(let i=0;i<2;i++)assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,401);
+ assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,429);
+ }finally{await pg.close();}
+});

@@ -8,6 +8,8 @@ import 'api.dart';
 import 'studio.dart';
 import 'composer_api.dart';
 import 'performance.dart';
+import 'inbox.dart';
+import 'assistant_panel.dart';
 import '../gallery/api.dart';
 
 class InstagramStudioPage extends StatefulWidget {
@@ -21,6 +23,8 @@ class InstagramStudioPage extends StatefulWidget {
     this.composerBackend,
     this.galleryBackend,
     this.performanceBackend,
+    this.inboxBackend,
+    this.assistantBackend,
   });
   final Session session;
   final WorkspaceBackend workspace;
@@ -30,6 +34,8 @@ class InstagramStudioPage extends StatefulWidget {
   final InstagramComposerBackend? composerBackend;
   final GalleryBackend? galleryBackend;
   final InstagramPerformanceBackend? performanceBackend;
+  final InstagramInboxBackend? inboxBackend;
+  final InstagramAssistantBackend? assistantBackend;
   @override
   State<InstagramStudioPage> createState() => _InstagramStudioPageState();
 }
@@ -308,6 +314,12 @@ class _InstagramStudioPageState extends State<InstagramStudioPage> {
                           await openExisting(context, "/instagram");
                       },
                       qa: widget.qa,
+                      assistantBackend:
+                          widget.assistantBackend ??
+                          (widget.qa ? null : HttpInstagramAssistantBackend()),
+                      inboxBackend:
+                          widget.inboxBackend ??
+                          (widget.qa ? null : HttpInstagramInboxBackend()),
                       performanceBackend:
                           widget.performanceBackend ??
                           (widget.qa

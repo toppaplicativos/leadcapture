@@ -10,6 +10,8 @@ import 'package:leadcapture_flutter/src/design.dart';
 import 'package:leadcapture_flutter/src/instagram/api.dart';
 import 'package:leadcapture_flutter/src/instagram/composer_api.dart';
 import 'package:leadcapture_flutter/src/instagram/performance.dart';
+import 'package:leadcapture_flutter/src/instagram/inbox.dart';
+import 'package:leadcapture_flutter/src/instagram/assistant_panel.dart';
 import 'package:leadcapture_flutter/src/gallery/api.dart';
 import 'package:leadcapture_flutter/src/instagram/page.dart';
 import 'package:leadcapture_flutter/src/workspace/api.dart';
@@ -124,6 +126,8 @@ Widget app(
   InstagramComposerBackend? composer,
   GalleryBackend? gallery,
   InstagramPerformanceBackend? performance,
+  InstagramInboxBackend? inbox,
+  InstagramAssistantBackend? assistant,
 }) => DesktopMenuHost(
   store: MenuMemory(),
   child: RepaintBoundary(
@@ -140,6 +144,8 @@ Widget app(
         composerBackend: composer,
         galleryBackend: gallery,
         performanceBackend: performance,
+        inboxBackend: inbox,
+        assistantBackend: assistant,
       ),
     ),
   ),
@@ -151,7 +157,8 @@ Future<void> settle(WidgetTester t) async {
 }
 
 Future<void> tap(WidgetTester t, Finder f) async {
-  await t.ensureVisible(f);
+  await Scrollable.ensureVisible(t.element(f), alignment: .5);
+  await t.pumpAndSettle();
   await t.tap(f);
   await settle(t);
 }
@@ -354,6 +361,185 @@ class PerformanceFake implements InstagramPerformanceBackend {
         b,
         days,
       );
+}
+
+class InboxFake implements InstagramInboxBackend {
+  final a = List.filled(64, 'a').join(), b = List.filled(64, 'b').join();
+  String body = '';
+  int revision = 0;
+  bool lose = true;
+  final receipts = <String, ComposerMap>{};
+  @override
+  Future<InboxListing> list(Session s, String brand) async =>
+      InboxListing.from({
+        'source': 'recorded',
+        'limited': false,
+        'threads': [
+          {
+            'id': a,
+            'label': 'Contato 1234',
+            'last': 'Gostaria de saber mais sobre a coleção.',
+            'date': '2027-01-02T18:00:00Z',
+            'count': 4,
+            'has_draft': body.isNotEmpty,
+          },
+          {
+            'id': b,
+            'label': 'Contato 4321',
+            'last': 'Obrigada pelo atendimento!',
+            'date': '2027-01-02T16:00:00Z',
+            'count': 1,
+            'has_draft': false,
+          },
+        ],
+      });
+  @override
+  Future<InboxConversation> thread(Session s, String brand, String id) async =>
+      InboxConversation.from({
+        'id': id,
+        'label': id == a ? 'Contato 1234' : 'Contato 4321',
+        'limited': false,
+        'messages': [
+          if (id == a) ...[
+            {
+              'id': 'm1',
+              'direction': 'incoming',
+              'text': 'Oi! Vi a nova coleção da Aurora.',
+              'date': '2027-01-02T15:30:00Z',
+            },
+            {
+              'id': 'm2',
+              'direction': 'outgoing',
+              'text': 'Olá! Que bom ter você aqui.',
+              'date': '2027-01-02T15:40:00Z',
+            },
+            {
+              'id': 'm3',
+              'direction': 'incoming',
+              'text': 'Gostaria de saber mais sobre a coleção.',
+              'date': '2027-01-02T18:00:00Z',
+            },
+            {
+              'id': 'm-share',
+              'direction': 'incoming',
+              'text': 'Publicação compartilhada',
+              'date': '2027-01-02T18:01:00Z',
+            },
+          ] else
+            {
+              'id': 'm4',
+              'direction': 'incoming',
+              'text': 'Obrigada pelo atendimento!',
+              'date': '2027-01-02T16:00:00Z',
+            },
+        ],
+        'reply': {
+          'revision': id == a ? revision : 0,
+          'body': id == a ? body : '',
+        },
+      }, id);
+  @override
+  Future<ComposerMap> save(Session s, String brand, ComposerMap p) async {
+    final op = p['operation_id'] as String;
+    if (receipts.containsKey(op)) return receipts[op]!;
+    body = p['body'] as String;
+    revision++;
+    final r = {'revision': revision, 'body': body};
+    receipts[op] = r;
+    if (lose) {
+      lose = false;
+      throw Exception('mock lost response');
+    }
+    return r;
+  }
+}
+
+class AssistantFake implements InstagramAssistantBackend {
+  int revision = 0;
+  ComposerMap? saved;
+  final receipts = <String, ComposerMap>{};
+  final proposal = <String, dynamic>{
+    'persona': 'Atendimento e vendas consultivas da Aurora',
+    'tone': 'Acolhedor e direto',
+    'guidelines': 'Não inventar preços. Respeitar os limites de atendimento.',
+    'max_chars': 500,
+    'faq': [
+      {'q': 'Qual o horário?', 'a': 'Atendemos das 9 às 18.'},
+    ],
+    'rules': ['Consultar disponibilidade antes de confirmar.'],
+    'automations': [
+      for (final slug in [
+        'weekly-performance-report',
+        'profile-health-23h',
+        'auto-reply-comments-4h',
+        'mention-monitor-3h',
+        'ig-webhook-dm-reply',
+        'ig-webhook-comment-keyword',
+        'ig-webhook-mention-thanks',
+      ])
+        {
+          'slug': slug,
+          'planned': slug == 'ig-webhook-comment-keyword',
+          'keyword': slug == 'ig-webhook-comment-keyword' ? 'quero' : '',
+          'response': slug == 'ig-webhook-comment-keyword'
+              ? 'Posso ajudar!'
+              : '',
+          'limit': 10,
+        },
+    ],
+  };
+  @override
+  Future<ComposerMap> load(Session s, String b) async => {
+    'revision': revision,
+    'proposal': saved ?? proposal,
+    'legacy': {
+      'settings_recorded': true,
+      'dm': false,
+      'comments': false,
+      'notify_whatsapp': false,
+      'states': [
+        {
+          'slug': 'ig-webhook-dm-reply',
+          'status': 'paused',
+          'frequency': 'event',
+          'runs': 2,
+          'successes': 1,
+        },
+      ],
+    },
+    'live_enabled': false,
+  };
+  @override
+  Future<ComposerMap> save(Session s, String b, ComposerMap data) async {
+    final op = data['operation_id'] as String;
+    if (receipts.containsKey(op)) return receipts[op]!;
+    revision++;
+    saved = Map<String, dynamic>.from(data['proposal'] as Map);
+    return receipts[op] = {
+      'revision': revision,
+      'proposal': saved,
+      'operation_id': op,
+      'live_enabled': false,
+    };
+  }
+
+  @override
+  Future<ComposerMap> simulate(Session s, String b, ComposerMap data) async {
+    final e = data['event'] as Map;
+    if (e['kind'] == 'faq')
+      return {
+        'reason': 'approved_faq_exact',
+        'response': 'Atendemos das 9 às 18.',
+        'external_actions': 0,
+        'mode': 'synthetic',
+      };
+    return {
+      'reason': e['consent'] == true ? 'matched_proposal' : 'consent_missing',
+      'response': e['consent'] == true ? 'Posso ajudar!' : null,
+      'external_actions': 0,
+      'mode': 'synthetic',
+    };
+  }
 }
 
 void main() {
@@ -639,6 +825,113 @@ void main() {
       await tap(t, find.text('Fechar'));
       expect(t.takeException(), isNull);
     });
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets('Inbox private reply recovery and no send ${size.width}', (
+      t,
+    ) async {
+      t.view.physicalSize = size;
+      t.view.devicePixelRatio = 1;
+      addTearDown(t.view.resetPhysicalSize);
+      addTearDown(t.view.resetDevicePixelRatio);
+      final inbox = InboxFake();
+      await t.pumpWidget(
+        app(StudioWorkspaceFake(), StudioFake(), inbox: inbox),
+      );
+      await settle(t);
+      await tap(t, find.text('Abrir'));
+      expect(find.text('Mensagens'), findsOneWidget);
+      await capture(t, '${size.width.toInt()}-16-inbox');
+      await tap(t, find.byKey(ValueKey('ig-thread-${inbox.a}')));
+      expect(find.text('Oi! Vi a nova coleção da Aurora.'), findsOneWidget);
+      await t.ensureVisible(find.byKey(const Key('ig-reply')));
+      await t.enterText(
+        find.byKey(const Key('ig-reply')),
+        'Posso te mostrar as opções da coleção.',
+      );
+      await settle(t);
+      await capture(t, '${size.width.toInt()}-17-resposta');
+      await tap(t, find.text('Salvar resposta'));
+      expect(inbox.receipts.length, 1);
+      await tap(t, find.text('Recuperar recibo'));
+      expect(inbox.receipts.length, 1);
+      expect(
+        find.text('Resposta salva como rascunho. Nenhuma mensagem enviada.'),
+        findsOneWidget,
+      );
+      expect(
+        t
+            .widget<OutlinedButton>(
+              find.widgetWithText(OutlinedButton, 'Enviar (não habilitado)'),
+            )
+            .onPressed,
+        isNull,
+      );
+      await capture(t, '${size.width.toInt()}-18-resposta-salva');
+      expect(t.takeException(), isNull);
+    });
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets(
+      'Instagram assistant proposal and synthetic consent guard ${size.width}',
+      (t) async {
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        final assistant = AssistantFake();
+        await t.pumpWidget(
+          app(StudioWorkspaceFake(), StudioFake(), assistant: assistant),
+        );
+        await settle(t);
+        await tap(t, find.text('Configurar'));
+        expect(find.text('Automações e IA'), findsOneWidget);
+        await capture(t, '${size.width.toInt()}-19-automacoes');
+        await tap(t, find.text('Comentário com palavra-chave'));
+        expect(find.text('Incluir na proposta'), findsOneWidget);
+        await capture(t, '${size.width.toInt()}-20-regra');
+        await tap(t, find.text('Aplicar proposta'));
+        await t.ensureVisible(find.byKey(const Key('ig-assistant-sample')));
+        await t.enterText(
+          find.byKey(const Key('ig-assistant-sample')),
+          'quero',
+        );
+        await settle(t);
+        await tap(t, find.text('Simular'));
+        expect(
+          find.text('Sem consentimento no cenário de teste.'),
+          findsOneWidget,
+        );
+        await tap(t, find.text('Consentimento no teste'));
+        await tap(t, find.text('Simular'));
+        expect(find.text('Posso ajudar!'), findsOneWidget);
+        expect(find.text('0 ações externas'), findsOneWidget);
+        await capture(t, '${size.width.toInt()}-21-simulacao');
+        await tap(t, find.text('Salvar proposta'));
+        expect(assistant.revision, 1);
+        await t.ensureVisible(find.text('Assistente IA'));
+        await tap(t, find.text('Assistente IA'));
+        await capture(t, '${size.width.toInt()}-22-assistente');
+        await t.ensureVisible(find.byKey(const Key('ig-assistant-sample')));
+        await t.enterText(
+          find.byKey(const Key('ig-assistant-sample')),
+          'Qual o horário?',
+        );
+        await settle(t);
+        await tap(t, find.text('Simular'));
+        expect(find.text('Resposta aprovada encontrada.'), findsOneWidget);
+        await capture(t, '${size.width.toInt()}-23-faq-teste');
+        expect(t.takeException(), isNull);
+      },
+    );
   }
   testWidgets(
     'late brand A cannot leak its handle/posts into disconnected brand B',

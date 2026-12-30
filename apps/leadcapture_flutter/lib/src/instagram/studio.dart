@@ -5,6 +5,8 @@ import '../backend.dart';
 import '../gallery/api.dart';
 import 'composer_api.dart';
 import 'performance.dart';
+import 'inbox.dart';
+import 'assistant_panel.dart';
 import '../design.dart';
 import 'api.dart';
 
@@ -54,6 +56,8 @@ class InstagramStudio extends StatefulWidget {
     this.composerBackend,
     this.galleryBackend,
     this.performanceBackend,
+    this.inboxBackend,
+    this.assistantBackend,
   });
   final StudioSnapshot data;
   final String brandName;
@@ -65,13 +69,16 @@ class InstagramStudio extends StatefulWidget {
   final InstagramComposerBackend? composerBackend;
   final GalleryBackend? galleryBackend;
   final InstagramPerformanceBackend? performanceBackend;
+  final InstagramInboxBackend? inboxBackend;
+  final InstagramAssistantBackend? assistantBackend;
   @override
   State<InstagramStudio> createState() => _InstagramStudioState();
 }
 
 class _InstagramStudioState extends State<InstagramStudio> {
   int tab = 0, previewIndex = 0;
-  bool performanceVisible = false;
+  bool assistantVisible = false, assistantDirty = false;
+  bool performanceVisible = false, inboxVisible = false, inboxDirty = false;
   String type = 'IMAGE', filter = 'all';
   String? editing;
   final caption = TextEditingController();
@@ -140,10 +147,34 @@ class _InstagramStudioState extends State<InstagramStudio> {
     super.dispose();
   }
 
-  void select(int n) {
+  Future<void> select(int n) async {
+    if (inboxDirty || assistantDirty) {
+      final leave = await showDialog<bool>(
+        context: context,
+        builder: (c) => AlertDialog(
+          title: const Text("Descartar resposta não confirmada?"),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text("Continuar"),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text("Descartar"),
+            ),
+          ],
+        ),
+      );
+      if (leave != true || !mounted) return;
+      inboxDirty = false;
+      assistantDirty = false;
+      widget.onLocalWork(local.isNotEmpty || dirty);
+    }
     setState(() {
       tab = n;
       performanceVisible = false;
+      inboxVisible = false;
+      assistantVisible = false;
     });
   }
 
@@ -870,6 +901,30 @@ class _InstagramStudioState extends State<InstagramStudio> {
         padding: const EdgeInsets.all(13),
       );
   Widget overview(double width) {
+    if (assistantVisible &&
+        widget.assistantBackend != null &&
+        widget.session != null)
+      return InstagramAssistantPanel(
+        backend: widget.assistantBackend!,
+        session: widget.session!,
+        brand: widget.data.brandId,
+        back: () => setState(() => assistantVisible = false),
+        onWork: (v) {
+          assistantDirty = v;
+          widget.onLocalWork(v || dirty || local.isNotEmpty || inboxDirty);
+        },
+      );
+    if (inboxVisible && widget.inboxBackend != null && widget.session != null)
+      return InstagramInboxPanel(
+        backend: widget.inboxBackend!,
+        session: widget.session!,
+        brand: widget.data.brandId,
+        back: () => setState(() => inboxVisible = false),
+        onWork: (v) {
+          inboxDirty = v;
+          widget.onLocalWork(v || dirty || local.isNotEmpty);
+        },
+      );
     if (performanceVisible &&
         widget.performanceBackend != null &&
         widget.session != null)
@@ -1010,6 +1065,64 @@ class _InstagramStudioState extends State<InstagramStudio> {
           ),
         ),
         const SizedBox(height: 16),
+        if (widget.inboxBackend != null)
+          panel(
+            Row(
+              children: [
+                const Icon(Icons.chat_bubble_outline, color: emerald),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Mensagens',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        'Histórico e respostas privadas',
+                        style: TextStyle(color: muted, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => inboxVisible = true),
+                  child: const Text('Abrir'),
+                ),
+              ],
+            ),
+          ),
+        if (widget.inboxBackend != null) const SizedBox(height: 12),
+        if (widget.assistantBackend != null)
+          panel(
+            Row(
+              children: [
+                const Icon(Icons.auto_awesome_outlined, color: emerald),
+                const SizedBox(width: 10),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Automações e IA',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        'Propostas e laboratório de respostas',
+                        style: TextStyle(color: muted, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => setState(() => assistantVisible = true),
+                  child: const Text('Configurar'),
+                ),
+              ],
+            ),
+          ),
+        if (widget.assistantBackend != null) const SizedBox(height: 12),
         title('Visão do perfil', 'Indicadores registrados · sem estimativas'),
         if (widget.performanceBackend != null)
           Align(
@@ -2089,7 +2202,13 @@ class _InstagramStudioState extends State<InstagramStudio> {
           child: LayoutBuilder(
             builder: (_, b) => ListView(
               key: ValueKey(
-                'ig-body-$tab${tab == 0 && performanceVisible ? '-performance' : ''}',
+                'ig-body-$tab${tab == 0 && performanceVisible
+                    ? '-performance'
+                    : tab == 0 && inboxVisible
+                    ? '-inbox'
+                    : tab == 0 && assistantVisible
+                    ? '-assistant'
+                    : ''}',
               ),
               padding: EdgeInsets.fromLTRB(
                 b.maxWidth < 600 ? 14 : 24,

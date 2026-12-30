@@ -2870,15 +2870,15 @@ class InstagramService {
     await init();
     const id = String(igUserId || "").trim();
     if (!id) return null;
-    // Meta may send entry.id as IG user_id OR app-scoped graph id (/me.id)
-    return queryOne<InstagramConnection>(
-      `SELECT * FROM instagram_connections
-       WHERE ig_user_id = ? OR account_id = ?
-          OR app_id = ?
-          OR CAST(id AS TEXT) = ?
-       LIMIT 1`,
-      [id, id, id, id],
+    // Require unique provider account identity and the exact active organization.
+    // app_id is shared by accounts and our own connection ID is not a provider ID.
+    const matches=await query<InstagramConnection[]>(
+      `SELECT c.* FROM instagram_connections c JOIN brand_units b
+       ON b.id=c.brand_id AND b.user_id=c.user_id AND b.status='active'
+       WHERE c.is_active=TRUE AND (c.ig_user_id=? OR c.account_id=?) LIMIT 2`,
+      [id,id],
     );
+    return matches?.length===1?matches[0]:null;
   }
 
   /**
@@ -2967,9 +2967,7 @@ class InstagramService {
       await insert(
         `INSERT INTO instagram_messages (id, connection_id, brand_id, sender_id, message_id, message_text, direction, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (message_id) DO UPDATE SET
-           message_text = EXCLUDED.message_text,
-           direction = EXCLUDED.direction`,
+         ON CONFLICT (message_id) DO NOTHING`,
         [
           id,
           input.connectionId,

@@ -1,7 +1,7 @@
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';import {createRequire} from 'node:module';import vm from 'node:vm';import crypto from 'node:crypto';import {PGlite} from '@electric-sql/pglite';
 const require=createRequire(import.meta.url),ts=require('typescript');
 function load(file,modules={}){
- const exports={},r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022},reportDiagnostics:true});assert.equal(r.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
+ const exports={},r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true},reportDiagnostics:true});assert.equal(r.diagnostics.filter(d=>d.category===ts.DiagnosticCategory.Error).length,0);
  vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,JSON,URL,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;
 }
 const composer=load('../src/services/nativeInstagramComposer.ts',{'../config/database':{getPool(){throw Error('test pool expected')}}});
@@ -42,7 +42,7 @@ test('actual Express routes require exact owner and brand, module gate and no-st
   '../middleware/brandContext':{requireBrandContext:(req,res,next)=>{req.brandId='brand-a';next();}},
   '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({actorUserId:req.headers['x-actor']||'owner-a',ownerUserId:'owner-a',isAffiliate:false})},
   '../services/planEntitlements':{getEntitlements:async()=>({brand:{active:true},maintenance_mode:false,modules:{instagram:true}})},
-  '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':{NativeInstagramStudio:class{}},'../services/nativeInstagramPerformance':{NativeInstagramPerformance:class{}},
+  '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':{NativeInstagramStudio:class{}},'../services/nativeInstagramPerformance':{NativeInstagramPerformance:class{}},'../services/nativeInstagramInbox':{NativeInstagramInbox:class{},InboxError:class extends Error{}},'../services/nativeInstagramAssistant':{NativeInstagramAssistant:class{},AssistantError:class extends Error{}},
   '../services/nativeInstagramComposer':{...composer,NativeInstagramComposer:class extends composer.NativeInstagramComposer{constructor(){super(pool);}}}
  }).default;
  const app=express();app.use(express.json());app.use('/api/instagram-studio-native',router);const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.on('listening',r));t.after(()=>server.close());
@@ -73,4 +73,81 @@ test('performance reads exact period only, ignores other brands and drafts, pres
  const m=load('../src/services/nativeInstagramPerformance.ts',{'../config/database':{getPool:pool}}),store=new m.NativeInstagramPerformance(pool);
  const r=await store.read(scope,7);assert.equal(r.metrics.length,2);assert.equal(r.metrics[0].profile_views,null);assert.equal(r.metrics[1].accounts_engaged,null);assert.equal(r.published_count,1);assert.equal(r.ranking[0].id,'post-a');
  const longer=await store.read(scope,30);assert.equal(longer.metrics.length,3);assert.equal(longer.published_count,2);assert.equal(longer.ranking[0].id,'post-old');await assert.rejects(store.read({userId:'owner-a',brandId:'brand-b'},7),/scope_required/);
+});
+test('inbox exact active connection, private response receipt, stale revision and connection replacement',async t=>{
+ const {pg,pool}=await fixture(t);
+ await pg.exec(`CREATE TABLE instagram_connections(id text primary key,brand_id text,user_id text,is_active boolean,ig_user_id text,account_id text);
+ CREATE TABLE instagram_messages(id text primary key,connection_id text,brand_id text,sender_id text,direction text,message_text text,created_at timestamp);
+ INSERT INTO instagram_connections VALUES('current-a','brand-a','owner-a',true,'ig-a','acc-a'),('current-b','brand-b','owner-b',true,'ig-b','acc-b');
+ INSERT INTO instagram_messages VALUES('m1','current-a','brand-a','sender-1234','incoming','Pedido de orçamento',now()-interval '1 hour'),('m2','current-a','brand-a','sender-1234','outgoing','Olá, como podemos ajudar?',now()),('old','old-a','brand-a','sender-1234','incoming','wrong old identity',now()),('sibling','current-b','brand-b','sender-1234','incoming','other organization',now());
+ `);
+ await pg.exec(readFileSync(new URL('../docs/migrations/native-instagram-inbox.sql',import.meta.url),'utf8'));
+ await pg.exec("INSERT INTO native_instagram_inbox_brands VALUES('owner-a','brand-a',true),('owner-b','brand-b',true)");
+ const x=load('../src/services/nativeInstagramInbox.ts',{'../config/database':{getPool:pool}}),store=new x.NativeInstagramInbox(pool);
+ delete process.env.NATIVE_INSTAGRAM_INBOX_ENABLED;await assert.rejects(store.list(scope),/inbox_disabled/);
+ process.env.NATIVE_INSTAGRAM_INBOX_ENABLED='true';t.after(()=>delete process.env.NATIVE_INSTAGRAM_INBOX_ENABLED);
+ const a=await store.list(scope);assert.equal(a.threads.length,1);const id=a.threads[0].id;assert.equal(a.threads[0].count,2);
+ const thread=await store.thread(scope,id);assert.equal(thread.messages.length,2);assert.ok(!JSON.stringify(thread).includes('wrong old identity')&&!JSON.stringify(thread).includes('other organization'));
+ await assert.rejects(store.thread({userId:'owner-b',brandId:'brand-b'},id),/thread_unavailable/);
+ const raw={thread_id:id,operation_id:'f'.repeat(32),revision:0,body:'Resposta privada'};
+ const r=await store.save(scope,raw),retry=await store.save(scope,raw);assert.deepEqual(JSON.parse(JSON.stringify(r)),JSON.parse(JSON.stringify(retry)));
+ assert.equal((await store.thread(scope,id)).reply.body,'Resposta privada');await assert.rejects(store.save(scope,{...raw,operation_id:'e'.repeat(32),body:'versão antiga'}),/revision_conflict/);
+ assert.equal((await pg.query("SELECT count(*)::int n FROM instagram_messages")).rows[0].n,4);
+ await pg.exec("DELETE FROM instagram_connections WHERE brand_id='brand-a';INSERT INTO instagram_connections VALUES('next-a','brand-a','owner-a',true,'ig-next','acc-next')");
+ assert.equal((await store.list(scope)).threads.length,0);await assert.rejects(store.save(scope,raw),/thread_unavailable/);
+});
+test('assistant proposals and synthetic gate never activate legacy rules; matching FAQ and consent',async t=>{
+ const {pg,pool}=await fixture(t);
+ await pg.exec(`CREATE TABLE instagram_ai_settings(brand_id text,persona text,tone text,guidelines text,max_chars int,faq_json jsonb,rules_json jsonb,auto_reply_dm bool,auto_reply_comments bool,notify_whatsapp bool);
+ CREATE TABLE brand_automations(user_id text,brand_id text,catalog_slug text,status text,frequency text,run_count int,success_count int);
+ INSERT INTO instagram_ai_settings VALUES('brand-a','Atendimento Aurora','Direto','Não inventar preços',500,'[{"q":"Qual o horário?","a":"Atendemos das 9 às 18."}]','["Verifique disponibilidade"]',false,false,false);
+ INSERT INTO brand_automations VALUES('owner-a','brand-a','ig-webhook-dm-reply','paused','event',2,1),('owner-b','brand-b','ig-webhook-comment-keyword','active','event',999,999);
+ `);
+ await pg.exec(readFileSync(new URL('../docs/migrations/native-instagram-assistant.sql',import.meta.url),'utf8'));
+ await pg.exec("INSERT INTO native_instagram_assistant_brands VALUES('owner-a','brand-a',true),('owner-b','brand-b',true)");
+ const x=load('../src/services/nativeInstagramAssistant.ts',{'../config/database':{getPool:pool}}),store=new x.NativeInstagramAssistant(pool);
+ process.env.NATIVE_INSTAGRAM_ASSISTANT_ENABLED='true';t.after(()=>delete process.env.NATIVE_INSTAGRAM_ASSISTANT_ENABLED);
+ const r=await store.read(scope);assert.equal(r.legacy.states.length,1);assert.equal(r.legacy.dm,false);assert.equal(r.live_enabled,false);
+ const p=JSON.parse(JSON.stringify(r.proposal));p.automations.find(v=>v.slug==='ig-webhook-comment-keyword').planned=true;p.automations.find(v=>v.slug==='ig-webhook-comment-keyword').keyword='quero';p.automations.find(v=>v.slug==='ig-webhook-comment-keyword').response='Posso ajudar!';
+ const payload={operation_id:'a'.repeat(32),revision:0,proposal:p},first=await store.save(scope,payload),retry=await store.save(scope,payload);
+ assert.equal(first.revision,1);assert.equal(retry.revision,1);await assert.rejects(store.save(scope,{...payload,operation_id:'b'.repeat(32)}),/revision_conflict/);
+ const sim=(kind,text,consent=true,within_window=true,remaining=2)=>store.simulate(scope,{proposal:p,event:{kind,text,consent,within_window,remaining}});
+ assert.equal((await sim('faq','Qual o horário?')).response,'Atendemos das 9 às 18.');
+ assert.equal((await sim('faq','Pergunta desconhecida')).outcome,'manual_review');
+ assert.equal((await sim('comment','quero',false)).reason,'consent_missing');assert.equal((await sim('comment','quero',true,false)).reason,'window_closed');assert.equal((await sim('comment','quero',true,true,0)).reason,'quota_exhausted');
+ assert.equal((await sim('comment','não')).reason,'keyword_no_match');assert.equal((await sim('comment','QUERO!')).response,'Posso ajudar!');
+ assert.equal((await sim('comment','quero')).external_actions,0);
+ assert.equal((await pg.query("SELECT status FROM brand_automations WHERE brand_id='brand-a'")).rows[0].status,'paused');assert.equal((await pg.query("SELECT auto_reply_dm FROM instagram_ai_settings WHERE brand_id='brand-a'")).rows[0].auto_reply_dm,false);
+});
+test('signed webhook post-share types are recorded once, never story automation; unknown account/mismatched signing key excluded',async t=>{
+ const express=require('express'),classifier=load('../src/services/instagramInboundMedia.ts');
+ const rows=new Map(),dedup=new Set(),dispatch=[],replies=[];
+ const conn={id:'connection-a',brand_id:'brand-a',user_id:'owner-a',ig_user_id:'ig-a',account_id:'acc-a',app_id:'app-a',app_secret:'secret-a'};
+ const svc={getConnectionByIgUserId:async id=>id==='ig-a'?conn:null,storeIncomingMessage:async m=>{if(!rows.has(m.messageId))rows.set(m.messageId,m);},recordWebhookEvent:async e=>{if(dedup.has(e.dedupKey))return false;dedup.add(e.dedupKey);return true;}};
+ const route=load('../src/routes/metaWebhook.ts',{'../utils/logger':{logger:{info(){},warn(){},error(){}}},'../services/settings':{settingsService:{getSetting:async key=>key==='meta_app_secret'?'secret-a':key==='meta_app_id'?'app-a':''}},'../services/instagram':{instagramService:svc},'../services/instagramInboundMedia':classifier,'../services/instagramEventDispatcher':{dispatchInstagramEvent:async x=>{dispatch.push(x);return {matched:0};}},'../services/instagramDmOrchestrator':{handleIncomingInstagramDm:async x=>{replies.push(x);return {path:'none',results:[]};}},'../config/database':{query:async sql=>sql.includes('SELECT DISTINCT')?[{app_secret:'secret-a'},{app_secret:'secret-b'}]:[],insert:async()=>1}}).default;
+ const app=express();app.use('/hook',express.raw({type:'application/json'}),route);const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.on('listening',r));t.after(()=>server.close());const url='http://127.0.0.1:'+server.address().port+'/hook';
+ const event=(type,id='m1',entry='ig-a',recipient='ig-a')=>({object:'instagram',entry:[{id:entry,messaging:[{sender:{id:'customer'},recipient:{id:recipient},timestamp:1700000000000,message:{mid:id,attachments:[{type,payload:{url:'https://example.invalid/not-fetched'}}]}}]}]});
+ const send=async (event,secret)=>{const body=JSON.stringify(event),signature='sha256='+crypto.createHmac('sha256',secret).update(body).digest('hex');const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json','X-Hub-Signature-256':signature},body});await new Promise(r=>setTimeout(r,30));return r.status;};
+ assert.equal(await send(event('ig_post'),'bad-secret'),401);assert.equal(rows.size,0);
+ assert.equal(await send(event('ig_post'),'secret-b'),200);assert.equal(rows.size,0);
+ await send(event('ig_post','m2','unknown','unknown'),'secret-a');assert.equal(rows.size,0);
+ await send(event('ig_post','m3','ig-a','wrong-recipient'),'secret-a');assert.equal(rows.size,0);
+ await send(event('ig_post'),'secret-a');await send(event('ig_post'),'secret-a');assert.equal(rows.size,1);assert.equal(rows.get('m1').messageText,'Publicação compartilhada');assert.equal(dispatch.length,0);assert.equal(replies.length,0);
+ await send(event('share','m4'),'secret-a');await send(event('image','m5'),'secret-a');assert.equal(rows.get('m4').messageText,'Publicação compartilhada');assert.equal(rows.get('m5').messageText,'Imagem recebida');assert.equal(dispatch.length,0);
+ await send(event('story_mention','m6'),'secret-a');assert.equal(rows.get('m6').messageText,'Menção no Story');assert.equal(dispatch.length,1);assert.equal(dispatch[0].evento,'mencao_story');
+});
+test('legacy inbound SQL exact provider identity and immutable duplicate message',async t=>{
+ const pg=new PGlite();await pg.waitReady;t.after(()=>pg.close());
+ await pg.exec(`CREATE TABLE brand_units(id text,user_id text,status text);CREATE TABLE instagram_connections(id text,brand_id text,user_id text,is_active bool,ig_user_id text,account_id text,app_id text);
+ INSERT INTO brand_units VALUES('a','owner-a','active'),('b','owner-b','active'),('c','owner-c','archived');
+ INSERT INTO instagram_connections VALUES('a-id','a','owner-a',true,'ig-a','acc-a','shared-app'),('b-id','b','owner-b',true,'ig-b','acc-b','shared-app'),('c-id','c','owner-c',true,'ig-c','acc-c','shared-app');
+ CREATE TABLE instagram_messages(id text primary key,connection_id text,brand_id text,sender_id text,message_id text unique,message_text text,direction text,created_at timestamptz);`);
+ const src=readFileSync(new URL('../src/services/instagram.ts',import.meta.url),'utf8');
+ const lookup=src.match(/SELECT c\.\* FROM instagram_connections c JOIN brand_units b[\s\S]*?LIMIT 2/)[0].replace(/\?/g,(()=>{let n=0;return()=>'$'+(++n)})());
+ assert.equal((await pg.query(lookup,['ig-a','ig-a'])).rows[0].id,'a-id');assert.equal((await pg.query(lookup,['shared-app','shared-app'])).rows.length,0);assert.equal((await pg.query(lookup,['ig-c','ig-c'])).rows.length,0);
+ await pg.exec("UPDATE instagram_connections SET account_id='ig-a' WHERE id='b-id'");assert.equal((await pg.query(lookup,['ig-a','ig-a'])).rows.length,2);
+ const insert=src.match(/INSERT INTO instagram_messages \(id, connection_id, brand_id, sender_id, message_id, message_text, direction, created_at\)[\s\S]*?ON CONFLICT \(message_id\) DO NOTHING/)[0].replace(/\?/g,(()=>{let n=0;return()=>'$'+(++n)})());
+ await pg.query(insert,['m1','a-id','a','sender','provider-mid','Original','incoming','2027-01-01T00:00Z']);
+ await pg.query(insert,['m2','b-id','b','sender','provider-mid','Incorrect','outgoing','2027-01-01T00:01Z']);
+ assert.deepEqual((await pg.query('SELECT brand_id,message_text,direction FROM instagram_messages')).rows,[{brand_id:'a',message_text:'Original',direction:'incoming'}]);
 });

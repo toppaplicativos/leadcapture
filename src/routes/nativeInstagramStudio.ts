@@ -7,7 +7,9 @@ import {isPlatformPrincipal} from "../config/identity";
 import {NativeInstagramStudio} from "../services/nativeInstagramStudio";
 import {NativeInstagramComposer,ComposerError} from "../services/nativeInstagramComposer";
 import {NativeInstagramPerformance} from "../services/nativeInstagramPerformance";
-const router=Router(),store=new NativeInstagramStudio(),composer=new NativeInstagramComposer(),performance=new NativeInstagramPerformance();
+import {NativeInstagramInbox,InboxError} from "../services/nativeInstagramInbox";
+import {NativeInstagramAssistant,AssistantError} from "../services/nativeInstagramAssistant";
+const router=Router(),store=new NativeInstagramStudio(),composer=new NativeInstagramComposer(),performance=new NativeInstagramPerformance(),inbox=new NativeInstagramInbox(),assistant=new NativeInstagramAssistant();
 router.use(authMiddleware,requireBrandContext);
 router.get("/summary",async(req:BrandRequest,res:Response)=>{
  res.setHeader("Cache-Control","no-store");
@@ -47,5 +49,33 @@ router.get("/performance",async(req:BrandRequest,res:Response)=>{
   return res.json({success:true,brand_id:brand,...await performance.read({userId:actor.ownerUserId,brandId:brand},days)});
  }catch{return res.status(503).json({error:"performance_unavailable"});}
 });
+router.get("/inbox",async(req:BrandRequest,res:Response)=>{await inboxRequest(req,res,"list");});
+router.post("/inbox/thread",async(req:BrandRequest,res:Response)=>{await inboxRequest(req,res,"thread");});
+router.post("/inbox/reply-draft",async(req:BrandRequest,res:Response)=>{await inboxRequest(req,res,"save");});
+async function inboxRequest(req:BrandRequest,res:Response,action:"list"|"thread"|"save"){
+ res.setHeader("Cache-Control","no-store");
+ try{
+  const actor=resolveInstanceAuthScope(req),brand=String(req.brandId||"");
+  if(!actor||actor.isAffiliate||actor.actorUserId!==actor.ownerUserId||!brand||req.headers["x-brand-id"]!==brand||isPlatformPrincipal(req.user||{}))return res.status(403).json({error:"brand_scope_required"});
+  const access=await getEntitlements(actor.ownerUserId,brand);
+  if(!access.brand.active||access.maintenance_mode||access.modules.instagram!==true)return res.status(403).json({error:"module_unavailable"});
+  const scope={userId:actor.ownerUserId,brandId:brand};
+  return res.json({success:true,brand_id:brand,...(action==="list"?await inbox.list(scope):action==="thread"?{thread:await inbox.thread(scope,req.body?.id)}:await inbox.save(scope,req.body))});
+ }catch(e){return e instanceof InboxError?res.status(e.status).json({error:e.code}):res.status(503).json({error:"inbox_unavailable"});}
+}
+router.get("/assistant",async(req:BrandRequest,res:Response)=>{await assistantRequest(req,res,"read");});
+router.post("/assistant/save",async(req:BrandRequest,res:Response)=>{await assistantRequest(req,res,"save");});
+router.post("/assistant/simulate",async(req:BrandRequest,res:Response)=>{await assistantRequest(req,res,"simulate");});
+async function assistantRequest(req:BrandRequest,res:Response,action:"read"|"save"|"simulate"){
+ res.setHeader("Cache-Control","no-store");
+ try{
+  const actor=resolveInstanceAuthScope(req),brand=String(req.brandId||"");
+  if(!actor||actor.isAffiliate||actor.actorUserId!==actor.ownerUserId||!brand||req.headers["x-brand-id"]!==brand||isPlatformPrincipal(req.user||{}))return res.status(403).json({error:"brand_scope_required"});
+  const access=await getEntitlements(actor.ownerUserId,brand);
+  if(!access.brand.active||access.maintenance_mode||access.modules.instagram!==true)return res.status(403).json({error:"module_unavailable"});
+  const scope={userId:actor.ownerUserId,brandId:brand};
+  return res.json({success:true,brand_id:brand,...(action==="read"?await assistant.read(scope):action==="save"?await assistant.save(scope,req.body):await assistant.simulate(scope,req.body))});
+ }catch(e){return e instanceof AssistantError?res.status(e.status).json({error:e.code}):res.status(503).json({error:"assistant_unavailable"});}
+}
 export default router;
 

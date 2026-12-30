@@ -17,7 +17,7 @@ async function fixture(t){
  INSERT INTO users VALUES('owner-a',true),('owner-b',true);
  INSERT INTO brand_units VALUES('brand-a','owner-a','active'),('brand-b','owner-b','active'),('brand-c','owner-a','active');
  CREATE TABLE instagram_connections(id text primary key,brand_id text unique,user_id text,access_token text,account_id text,app_id text,app_secret text,ig_user_id text,username text,name text,profile_picture_url text,followers_count int,follows_count int,media_count int,biography text,website text,token_expires_at timestamp,is_active boolean,updated_at timestamp);
- `);await pg.exec(readFileSync(new URL('../docs/migrations/instagram-oauth-durable.sql',import.meta.url),'utf8'));
+ `);await pg.exec(readFileSync(new URL('../docs/migrations/instagram-oauth-durable.sql',import.meta.url),'utf8'));await pg.exec(readFileSync(new URL('../docs/migrations/instagram-oauth-launch.sql',import.meta.url),'utf8'));
  const db={query:async(sql,args=[])=>{let k=0;const r=await pg.query(sql.replace(/\?/g,()=>'$'+(++k)),args);return [/^\s*SELECT/i.test(sql)?r.rows:{affectedRows:r.affectedRows}, {affectedRows:r.affectedRows}];},release(){}};
  const pool={getConnection:async()=>({...db})},store=new intent.InstagramOAuthIntentStore(pool),scoped=()=>pg.exec("INSERT INTO instagram_oauth_pilot_brands VALUES('owner-a','brand-a',true),('owner-b','brand-b',true),('owner-a','brand-c',true)");
  const q=async(sql,args=[])=> (await pg.query(sql,args)).rows;
@@ -111,4 +111,27 @@ test('database failure after writing connection rolls back token and profile as 
  assert.deepEqual(await q('SELECT status FROM instagram_oauth_intents'),[{status:'claimed'}]);
  await assert.rejects(store.claim(a.state,a.browser,s.appId,s.redirectUri),/oauth_session_invalid/);
  await store.fail(c);assert.deepEqual(await q('SELECT status FROM instagram_oauth_intents'),[{status:'failed'}]);
+});
+
+test('browser ticket stored hashed, bound to owner/app/callback, one-use across instances',async t=>{
+ const {store,pool,scoped,q,pg}=await fixture(t);await scoped();
+ const ticket=await store.issueLaunch(s),second=new intent.InstagramOAuthIntentStore(pool);assert.match(ticket,/^[a-f0-9]{64}$/);
+ const raw=JSON.stringify(await q('SELECT * FROM instagram_oauth_browser_launches'));assert.ok(!raw.includes(ticket));
+ await assert.rejects(second.consumeLaunch(ticket,'999999',s.redirectUri),/oauth_session_invalid/);
+ const first=await second.consumeLaunch(ticket,s.appId,s.redirectUri);assert.match(first.state,/^[a-f0-9]{64}$/);await assert.rejects(store.consumeLaunch(ticket,s.appId,s.redirectUri),/oauth_session_invalid/);
+ const claimed=await store.claim(first.state,first.browser,s.appId,s.redirectUri);assert.equal(claimed.userId,s.userId);assert.equal(claimed.brandId,s.brandId);
+ const old=await store.issueLaunch(s),newer=await store.issueLaunch(s);await assert.rejects(store.consumeLaunch(old,s.appId,s.redirectUri),/oauth_session_invalid/);
+ await pg.exec("UPDATE instagram_oauth_browser_launches SET expires_at=now()-interval '1 second' WHERE status='pending'");await assert.rejects(store.consumeLaunch(newer,s.appId,s.redirectUri),/oauth_session_invalid/);
+});
+test('actual native browser launch route with fragment, CSP, secure browser cookie and one-use callback',async t=>{
+ const {pool,scoped,q}=await fixture(t);await scoped();const express=require('express'),cfg={meta_app_id:s.appId,meta_app_secret:'fixture-secret'};
+ process.env.LEADCAPTURE_INSTAGRAM_OAUTH_ENABLED='true';process.env.META_OAUTH_REDIRECT_URI=s.redirectUri;t.after(()=>{delete process.env.LEADCAPTURE_INSTAGRAM_OAUTH_ENABLED;delete process.env.META_OAUTH_REDIRECT_URI;});
+ const {calls,mock}=provider(),route=load('../src/routes/metaOAuth.ts',{'../utils/logger':{logger:{warn(){}}},'../middleware/auth':{authMiddleware:(req,res,next)=>{if(req.headers.authorization!=='Bearer owner-fixture')return res.sendStatus(401);req.user={userId:s.userId};next();}},'../middleware/brandContext':{attachBrandContext:(req,res,next)=>{req.brandId=req.headers['x-brand-id'];next();}},'../services/settings':{settingsService:{getSetting:async k=>cfg[k]}},'../config/database':{getPool:()=>pool},'../services/instagramOAuthIntent':intent,'../services/instagramOAuthExchange':{exchangeInstagramOAuth:i=>exchange.exchangeInstagramOAuth(i,mock)}});
+ const app=express();app.use(express.json());app.use('/api/meta/oauth',route.default);const srv=app.listen(0,'127.0.0.1');await new Promise(r=>srv.on('listening',r));t.after(()=>srv.close());const url='http://127.0.0.1:'+srv.address().port+'/api/meta/oauth';
+ const prep=await fetch(url+'/launch/prepare',{method:'POST',headers:{authorization:'Bearer owner-fixture','x-brand-id':s.brandId}});assert.equal(prep.status,200);const j=await prep.json(),launch=new URL(j.launch_url);assert.equal(launch.origin,new URL(s.redirectUri).origin);assert.equal(launch.search,'');assert.ok(!j.launch_url.includes('owner-fixture'));
+ const page=await fetch(url+'/launch');assert.equal(page.status,200);assert.ok(page.headers.get('content-security-policy').includes('frame-ancestors'));assert.ok((await page.text()).includes('history.replaceState'));
+ const ticket=launch.hash.slice(1),consume=await fetch(url+'/launch/consume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket})});assert.equal(consume.status,200);
+ const c=consume.headers.get('set-cookie');assert.ok(c.includes('HttpOnly')&&c.includes('Secure'));const state=new URL((await consume.json()).url).searchParams.get('state');
+ const dup=await fetch(url+'/launch/consume',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket})});assert.equal(dup.status,403);
+ const callback=await fetch(url+'/callback?state='+state+'&code=fixture-code',{headers:{cookie:c.split(';')[0]},redirect:'manual'});assert.ok(callback.headers.get('location').includes('oauth_success=true'));assert.equal(calls.length,3);assert.equal((await q('SELECT count(*)::int n FROM instagram_connections'))[0].n,1);
 });

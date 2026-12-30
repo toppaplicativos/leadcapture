@@ -63,6 +63,7 @@ class InstagramStudio extends StatefulWidget {
     this.videoBackend,
     this.videoPicker,
     this.publishLabBackend,
+    this.connectInstagram,
   });
   final StudioSnapshot data;
   final String brandName;
@@ -79,6 +80,7 @@ class InstagramStudio extends StatefulWidget {
   final InstagramVideoBackend? videoBackend;
   final StudioVideoPicker? videoPicker;
   final InstagramPublishLabBackend? publishLabBackend;
+  final VoidCallback? connectInstagram;
   @override
   State<InstagramStudio> createState() => _InstagramStudioState();
 }
@@ -1223,6 +1225,42 @@ class _InstagramStudioState extends State<InstagramStudio> {
             ),
           ),
         if (widget.assistantBackend != null) const SizedBox(height: 12),
+        if (widget.connectInstagram != null) ...[
+          panel(
+            Row(
+              children: [
+                const Icon(Icons.link_outlined, color: emerald),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Conexão Instagram',
+                        style: TextStyle(fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        widget.data.connection == 'registered'
+                            ? 'Vínculo registrado • revisar autorização'
+                            : 'Conecte no navegador oficial',
+                        style: const TextStyle(color: muted, fontSize: 11),
+                      ),
+                    ],
+                  ),
+                ),
+                TextButton(
+                  onPressed: widget.connectInstagram,
+                  child: Text(
+                    widget.data.connection == 'registered'
+                        ? 'Revisar'
+                        : 'Conectar',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
         title('Visão do perfil', 'Indicadores registrados · sem estimativas'),
         if (widget.performanceBackend != null)
           Align(

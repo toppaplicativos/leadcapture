@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
@@ -14,6 +17,7 @@ import 'package:leadcapture_flutter/src/instagram/inbox.dart';
 import 'package:leadcapture_flutter/src/instagram/assistant_panel.dart';
 import 'package:leadcapture_flutter/src/instagram/video.dart';
 import 'package:leadcapture_flutter/src/instagram/publish_lab.dart';
+import 'package:leadcapture_flutter/src/instagram/connection.dart';
 import 'package:leadcapture_flutter/src/gallery/api.dart';
 import 'package:leadcapture_flutter/src/instagram/page.dart';
 import 'package:leadcapture_flutter/src/workspace/api.dart';
@@ -133,6 +137,8 @@ Widget app(
   InstagramVideoBackend? videos,
   StudioVideoPicker? videoPicker,
   InstagramPublishLabBackend? publishLab,
+  InstagramConnectBackend? connect,
+  InstagramBrowserLauncher? browser,
 }) => DesktopMenuHost(
   store: MenuMemory(),
   child: RepaintBoundary(
@@ -154,6 +160,8 @@ Widget app(
         videoBackend: videos,
         videoPicker: videoPicker,
         publishLabBackend: publishLab,
+        connectBackend: connect,
+        browserLauncher: browser,
       ),
     ),
   ),
@@ -642,7 +650,68 @@ class PublishFake implements InstagramPublishLabBackend {
   }
 }
 
+class ConnectFake implements InstagramConnectBackend {
+  int requests = 0;
+  @override
+  Future<Uri> launch(Session s, String brand) async {
+    requests++;
+    return Uri.parse(
+      'https://qa.example.invalid/api/meta/oauth/launch#${List.filled(64, 'a').join()}',
+    );
+  }
+}
+
 void main() {
+  test(
+    'connection client rejects foreign browser handoff and never forwards app token in URL',
+    () async {
+      final ticket = List.filled(64, 'a').join();
+      var calls = 0;
+      final good = HttpInstagramConnectBackend(
+        origin: 'https://qa.example.invalid',
+        client: MockClient((req) async {
+          calls++;
+          expect(req.method, 'POST');
+          expect(req.url.path, '/api/meta/oauth/launch/prepare');
+          expect(req.headers['authorization'], 'Bearer fixture');
+          return http.Response(
+            jsonEncode({
+              'success': true,
+              'brand_id': 'aurora',
+              'expires_in': 120,
+              'launch_url':
+                  'https://qa.example.invalid/api/meta/oauth/launch#$ticket',
+            }),
+            200,
+          );
+        }),
+      );
+      final u = await good.launch(session, 'aurora');
+      expect(u.query, '');
+      expect(u.fragment, ticket);
+      expect(calls, 1);
+      final invalid = HttpInstagramConnectBackend(
+        origin: 'https://qa.example.invalid',
+        client: MockClient(
+          (_) async => http.Response(
+            jsonEncode({
+              'success': true,
+              'brand_id': 'aurora',
+              'expires_in': 120,
+              'launch_url':
+                  'https://other.example.invalid/api/meta/oauth/launch#$ticket',
+            }),
+            200,
+          ),
+        ),
+      );
+      await expectLater(
+        invalid.launch(session, 'aurora'),
+        throwsA(isA<ApiFailure>()),
+      );
+    },
+  );
+
   setUpAll(() async {
     await (FontLoader(
       'Inter',
@@ -1147,6 +1216,52 @@ void main() {
         expect(find.text('qa-receipt-fixture'), findsOneWidget);
         expect(lab.job!.attempts, 1);
         await capture(t, '${size.width.toInt()}-30-recibo');
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets(
+      'Native Instagram browser handoff explicit consent ${size.width}',
+      (t) async {
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        final connect = ConnectFake();
+        Uri? opened;
+        await t.pumpWidget(
+          app(
+            StudioWorkspaceFake(),
+            StudioFake(),
+            connect: connect,
+            browser: (u) async {
+              opened = u;
+              return true;
+            },
+          ),
+        );
+        await settle(t);
+        await tap(t, find.text('Revisar'));
+        await capture(t, '${size.width.toInt()}-31-conexao');
+        await tap(t, find.text('Cancelar'));
+        expect(connect.requests, 0);
+        await tap(t, find.text('Revisar'));
+        await tap(t, find.text('Abrir autorização'));
+        expect(connect.requests, 1);
+        expect(opened!.path, '/api/meta/oauth/launch');
+        expect(opened!.query, '');
+        expect(
+          find.text(
+            'Autorize no navegador e retorne ao Studio. Depois toque em atualizar.',
+          ),
+          findsOneWidget,
+        );
+        await capture(t, '${size.width.toInt()}-32-navegador');
         expect(t.takeException(), isNull);
       },
     );

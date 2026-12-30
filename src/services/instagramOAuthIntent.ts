@@ -37,6 +37,30 @@ export class InstagramOAuthIntentStore{
   });
   return {state,browser};
  }
+
+ async issueLaunch(s:Scope){
+  validateScope(s);const ticket=randomBytes(32).toString("hex");
+  await transaction(this.pool,async db=>{
+   await lockOwner(db,s);
+   await db.query("UPDATE instagram_oauth_browser_launches SET status='superseded' WHERE user_id=? AND brand_id=? AND status='pending'",[s.userId,s.brandId]);
+   await db.query("DELETE FROM instagram_oauth_browser_launches WHERE user_id=? AND brand_id=? AND expires_at<clock_timestamp()-interval '1 day'",[s.userId,s.brandId]);
+   await db.query("INSERT INTO instagram_oauth_browser_launches(ticket_hash,user_id,brand_id,app_id,redirect_uri,status,expires_at) VALUES(?,?,?,?,?,'pending',clock_timestamp()+interval '2 minutes')",[sha(ticket),s.userId,s.brandId,s.appId,s.redirectUri]);
+  });return ticket;
+ }
+ async consumeLaunch(ticket:unknown,appId:string,redirectUri:string){
+  if(!nonce(ticket))fail("oauth_session_invalid");
+  const state=randomBytes(32).toString("hex"),browser=randomBytes(32).toString("hex"),ticketHash=sha(ticket);
+  await transaction(this.pool,async db=>{
+   const [hint]=await rows(db,"SELECT user_id,brand_id,app_id,redirect_uri FROM instagram_oauth_browser_launches WHERE ticket_hash=?",[ticketHash]);
+   if(!hint||hint.app_id!==appId||hint.redirect_uri!==redirectUri)fail("oauth_session_invalid");
+   const s:Scope={userId:hint.user_id,brandId:hint.brand_id,appId,redirectUri};
+   await lockOwner(db,s);
+   const [,changed]=await db.query("UPDATE instagram_oauth_browser_launches SET status='consumed' WHERE ticket_hash=? AND user_id=? AND brand_id=? AND app_id=? AND redirect_uri=? AND status='pending' AND expires_at>clock_timestamp()",[ticketHash,s.userId,s.brandId,appId,redirectUri]);
+   if(changed.affectedRows!==1)fail("oauth_session_invalid");
+   await db.query("UPDATE instagram_oauth_intents SET status='superseded' WHERE user_id=? AND brand_id=? AND status IN ('pending','claimed')",[s.userId,s.brandId]);
+   await db.query("INSERT INTO instagram_oauth_intents(state_hash,browser_hash,user_id,brand_id,app_id,redirect_uri,status,expires_at) VALUES (?,?,?,?,?,?,'pending',clock_timestamp()+interval '10 minutes')",[sha(state),sha(browser),s.userId,s.brandId,appId,redirectUri]);
+  });return {state,browser};
+ }
  async claim(state:unknown,browser:unknown,appId:string,redirectUri:string):Promise<Claimed>{
   if(!nonce(state)||!nonce(browser))fail("oauth_session_invalid");
   const stateHash=sha(state),browserHash=sha(browser);

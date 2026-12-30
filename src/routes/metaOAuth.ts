@@ -1,4 +1,5 @@
 import {Router,Request,Response} from "express";
+import {randomBytes} from "crypto";
 import {logger} from "../utils/logger";
 import {authMiddleware} from "../middleware/auth";
 import {attachBrandContext,BrandRequest} from "../middleware/brandContext";
@@ -52,6 +53,35 @@ router.get("/start",authMiddleware,attachBrandContext,async(req:BrandRequest,res
   url.search=new URLSearchParams({enable_fb_login:"0",force_authentication:"1",client_id:cfg.appId,redirect_uri:cfg.redirectUri,response_type:"code",scope:scopes,state:intent.state}).toString();
   return res.json({success:true,url:url.toString()});
  }catch(e){logger.warn("[IG OAuth] start refused");return res.status(e instanceof InstagramOAuthError?403:503).json({error:message(e)});}
+});
+
+
+// External browser handoff for Flutter: no app bearer or provider token crosses the URL.
+router.post("/launch/prepare",authMiddleware,attachBrandContext,async(req:BrandRequest,res:Response)=>{
+ if(!enabled())return res.status(503).json({error:"Conexão Instagram em homologação."});
+ const brandId=String(req.brandId||""),userId=String(req.user?.userId||req.userId||"");
+ if(req.headers["x-brand-id"]!==brandId||!brandId||!userId||req.user?.credential_type)return res.status(403).json({error:"Selecione sua organização com a conta proprietária."});
+ try{
+  const cfg=await config(),ticket=await store().issueLaunch({brandId,userId,appId:cfg.appId,redirectUri:cfg.redirectUri});
+  const url=new URL("/api/meta/oauth/launch",cfg.redirectUri);url.hash=ticket;
+  return res.json({success:true,brand_id:brandId,launch_url:url.toString(),expires_in:120});
+ }catch(e){return res.status(e instanceof InstagramOAuthError?403:503).json({error:message(e)});}
+});
+router.get("/launch",(_req:Request,res:Response)=>{
+ if(!enabled())return res.status(503).type("text").send("Conexão Instagram em homologação.");
+ const nonce=randomBytes(18).toString("base64");
+ res.setHeader("Content-Security-Policy",`default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'`);
+ return res.type("html").send(`<!doctype html><html lang="pt-BR"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Conectar Instagram</title><style>body{background:#f4f7f4;color:#153d30;font:16px system-ui;margin:0;padding:24px;display:grid;min-height:85vh;place-items:center}main{background:white;border-radius:20px;padding:24px;max-width:440px}button{background:#153d30;color:white;padding:14px;border:0;border-radius:10px;width:100%;font-weight:bold}p{color:#486455;line-height:1.5}</style><main><h1>Conectar Instagram</h1><p>Você será levado ao Instagram para revisar a autorização da sua organização. Volte ao LeadCapture e atualize o Studio quando terminar.</p><button id="go">Continuar para Instagram</button><p id="status" role="status"></p></main><script nonce="${nonce}">const token=location.hash.slice(1);history.replaceState(null,'',location.pathname);const button=document.getElementById('go'),status=document.getElementById('status');if(!/^[a-f0-9]{64}$/.test(token)){button.disabled=true;status.textContent='Sessão inválida. Volte ao LeadCapture.';}button.addEventListener('click',async()=>{button.disabled=true;try{const response=await fetch('/api/meta/oauth/launch/consume',{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket:token})});const j=await response.json();if(!response.ok||!j.success)throw Error('refused');const u=new URL(j.url);if(u.origin!=='https://www.instagram.com'||u.pathname!=='/oauth/authorize')throw Error('invalid');location.replace(u.href);}catch(e){status.textContent='Sessão expirada ou indisponível. Volte ao LeadCapture e inicie novamente.';}});</script></html>`);
+});
+router.post("/launch/consume",async(req:Request,res:Response)=>{
+ if(!enabled())return res.status(503).json({error:"Conexão Instagram em homologação."});
+ try{
+  const cfg=await config(),intent=await store().consumeLaunch(req.body?.ticket,cfg.appId,cfg.redirectUri);
+  res.cookie(COOKIE,intent.browser,{...cookieOptions,maxAge:600000});
+  const url=new URL("https://www.instagram.com/oauth/authorize");
+  url.search=new URLSearchParams({enable_fb_login:"0",force_authentication:"1",client_id:cfg.appId,redirect_uri:cfg.redirectUri,response_type:"code",scope:scopes,state:intent.state}).toString();
+  return res.json({success:true,url:url.toString()});
+ }catch(e){return res.status(403).json({error:message(e)});}
 });
 
 router.get("/callback",async(req:Request,res:Response)=>{

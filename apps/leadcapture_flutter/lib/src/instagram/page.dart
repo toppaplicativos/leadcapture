@@ -12,6 +12,7 @@ import 'inbox.dart';
 import 'assistant_panel.dart';
 import 'video.dart';
 import 'publish_lab.dart';
+import 'connection.dart';
 import '../gallery/api.dart';
 
 class InstagramStudioPage extends StatefulWidget {
@@ -30,6 +31,8 @@ class InstagramStudioPage extends StatefulWidget {
     this.videoBackend,
     this.videoPicker,
     this.publishLabBackend,
+    this.connectBackend,
+    this.browserLauncher,
   });
   final Session session;
   final WorkspaceBackend workspace;
@@ -44,6 +47,8 @@ class InstagramStudioPage extends StatefulWidget {
   final InstagramVideoBackend? videoBackend;
   final StudioVideoPicker? videoPicker;
   final InstagramPublishLabBackend? publishLabBackend;
+  final InstagramConnectBackend? connectBackend;
+  final InstagramBrowserLauncher? browserLauncher;
   @override
   State<InstagramStudioPage> createState() => _InstagramStudioPageState();
 }
@@ -132,6 +137,68 @@ class _InstagramStudioPageState extends State<InstagramStudioPage> {
           ),
         ) ==
         true;
+  }
+
+  Future<void> connectInstagram() async {
+    final selected = brand, currentEpoch = epoch;
+    if (selected == null || loading) return;
+    final yes = await showDialog<bool>(
+      context: context,
+      builder: (c) => AlertDialog(
+        title: const Text('Conectar Instagram'),
+        content: Text(
+          'Autorize no site oficial do Instagram para a organização ${selected.name}. O LeadCapture não solicita sua senha. Ao retornar, atualize o Studio.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(c, false),
+            child: const Text('Cancelar'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(c, true),
+            child: const Text('Abrir autorização'),
+          ),
+        ],
+      ),
+    );
+    if (yes != true || !current(currentEpoch) || brand?.id != selected.id)
+      return;
+    try {
+      final backend = widget.connectBackend ?? HttpInstagramConnectBackend();
+      final url = await backend.launch(widget.session, selected.id);
+      if (!current(currentEpoch) || brand?.id != selected.id) return;
+      final opened = await (widget.browserLauncher ?? openInstagramBrowser)(
+        url,
+      );
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          margin: EdgeInsets.fromLTRB(
+            12,
+            0,
+            12,
+            MediaQuery.sizeOf(context).width < 600 ? 78 : 12,
+          ),
+          content: Text(
+            opened
+                ? 'Autorize no navegador e retorne ao Studio. Depois toque em atualizar.'
+                : 'Não foi possível abrir o navegador.',
+          ),
+        ),
+      );
+    } catch (e) {
+      if (mounted)
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              e is ApiFailure
+                  ? e.message
+                  : 'Não foi possível iniciar a conexão.',
+            ),
+          ),
+        );
+    }
   }
 
   Future<void> refresh() async {
@@ -322,6 +389,10 @@ class _InstagramStudioPageState extends State<InstagramStudioPage> {
                           await openExisting(context, "/instagram");
                       },
                       qa: widget.qa,
+                      connectInstagram:
+                          widget.qa && widget.connectBackend == null
+                          ? null
+                          : connectInstagram,
                       publishLabBackend:
                           widget.publishLabBackend ??
                           (widget.qa ? null : HttpInstagramPublishLabBackend()),

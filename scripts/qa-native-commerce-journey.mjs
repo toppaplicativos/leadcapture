@@ -11,8 +11,11 @@ const require=createRequire(import.meta.url),ts=require('typescript'),express=re
 let externalCalls=0;const blockedFetch=async()=>{externalCalls++;throw Error('External network prohibited in QA')};
 function load(file,modules={}){const exports={};const r=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}});vm.runInNewContext(r.outputText,{exports,Date,Buffer,process,URL,URLSearchParams,AbortSignal,TextDecoder,fetch:blockedFetch,require:p=>p==='crypto'?crypto:Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
 const {PGlite}=await import(process.env.RADAR_PGLITE_MODULE),pg=new PGlite();await pg.waitReady;
-const run=async(sql,args=[])=>{let n=0;const r=await pg.query(sql.replace(/\?/g,()=>'$'+(++n)),args);return [/^\s*SELECT/i.test(sql)?r.rows:{affectedRows:r.affectedRows}];};
-const db={getPool:()=>({getConnection:async()=>({query:run,release:()=>{}})}),query:async(s,a)=>(await run(s,a))[0],queryOne:async(s,a)=>(await run(s,a))[0][0]||null};
+const run=async(sql,args=[])=>{let n=0;const r=await pg.query(sql.replace(/\?/g,()=>'$'+(++n)),args);return [r.fields?.length?r.rows:{affectedRows:r.affectedRows}];};
+let mutex=Promise.resolve();
+async function connection(){const prior=mutex;let unlock;mutex=new Promise(r=>unlock=r);await prior;return {query:run,release:unlock};}
+async function scopedRun(s,a){const c=await connection();try{return await c.query(s,a)}finally{c.release()}}
+const db={getPool:()=>({getConnection:connection}),query:async(s,a)=>(await scopedRun(s,a))[0],queryOne:async(s,a)=>(await scopedRun(s,a))[0][0]||null};
 const pricing=load('../src/services/productVolumePricing.ts');
 const order=load('../src/services/nativeOrderOperations.ts',{'../config/database':db,'./productVolumePricing':pricing});
 const offer=load('../src/services/offerCatalog.ts',{'../config/database':db,'../utils/logger':{logger:{warn(){}}}});
@@ -82,7 +85,7 @@ delete process.env.NATIVE_CHECKOUT_TEST_DB_ACK;
 delete process.env.NATIVE_STRIPE_TEST_WEBHOOK_SECRET;
 const router=load('../src/routes/nativeStorefront.ts',{'../services/nativeStorefront':storefront,'../services/nativeOrderOperations':order,'../services/nativeCheckout':{NativeCheckout:class{constructor(){return svc;}}},'../middleware/rateLimit':{rateLimit:()=> (_req,_res,next)=>next()}});
 const app=express();let armed=false,dropped=0,lastCode=null,lastOrder=null;
-app.use((req,res,next)=>{if(req.headers.origin==='http://127.0.0.1:8796'){res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Access-Control-Allow-Headers','Content-Type,Accept,Cache-Control');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');}if(req.method==='OPTIONS')return res.status(204).end();res.setHeader('Cache-Control','no-store');next();});
+app.use((req,res,next)=>{if(req.headers.origin==='http://127.0.0.1:8796'){res.setHeader('Access-Control-Allow-Origin',req.headers.origin);res.setHeader('Access-Control-Allow-Headers','Content-Type,Accept,Cache-Control,Authorization,X-Brand-Id');res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS,PUT,PATCH,DELETE');}if(req.method==='OPTIONS')return res.status(204).end();res.setHeader('Cache-Control','no-store');next();});
 app.use(express.json({limit:'1mb'}));
 app.post('/qa/arm',(req,res)=>{armed=true;res.json({armed:true});});
 app.get('/qa/state',async(req,res)=>{const [stock]=(await pg.query("SELECT stock_current,stock_reserved,stock_available FROM inventory WHERE id='i1'")).rows;const [counts]=(await pg.query("SELECT (SELECT COUNT(*)::int FROM commerce_orders) AS orders,(SELECT COUNT(*)::int FROM native_checkout_receipts WHERE order_id IS NOT NULL) AS receipts,(SELECT used_count FROM coupons WHERE id='c1') AS uses")).rows;const stages=(await pg.query("SELECT stage,count(*)::int AS n FROM native_order_control GROUP BY stage ORDER BY stage")).rows;res.json({stock,counts,stages,dropped,postalCalls,gatewayCalls,externalCalls});});
@@ -110,6 +113,8 @@ app.use('/api/storefront-native/public',(req,res,next)=>{
  };
  next();
 },router.default);
+if(process.env.LEADCAPTURE_QA_INTEGRATED==='1'){const {mountIntegratedQa}=await import('./qa-native-integrated.mjs');await mountIntegratedQa({app,pg,db,load,order});}
 app.use((req,res)=>res.status(404).json({error:'fixture_route_not_found'}));
-const server=app.listen(8797,'127.0.0.1',()=>console.log('Isolated commerce QA API ready on 127.0.0.1:8797'));
+const qaPort=process.env.LEADCAPTURE_QA_BASELINE==='1'?8782:8797;
+const server=app.listen(qaPort,'127.0.0.1',()=>console.log('Isolated commerce QA API ready on 127.0.0.1:'+qaPort));
 process.on('SIGTERM',()=>server.close(async()=>{await pg.close();process.exit(0);}));

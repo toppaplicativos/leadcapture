@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'backend.dart';
+import 'qa_mode.dart';
 import 'design.dart';
 import 'pwa_install.dart';
 
@@ -11,6 +12,7 @@ Future<void> openExisting(
   String path, {
   bool marketing = false,
 }) async {
+  if (!permitsQaNavigation(context)) return;
   final uri = Uri.parse(
     marketing ? marketingOrigin : commercialOrigin,
   ).resolve(path);
@@ -88,6 +90,13 @@ class _LandingPageState extends State<LandingPage> {
       body: SafeArea(
         child: Column(
           children: [
+            if (localQa)
+              TextButton.icon(
+                onPressed: () =>
+                    Navigator.pushNamed(context, '/vitrine/aurora/produto/kit'),
+                icon: const Icon(Icons.storefront_outlined),
+                label: const Text('Abrir vitrine fictícia de homologação'),
+              ),
             Material(
               color: obsidian,
               child: Center(

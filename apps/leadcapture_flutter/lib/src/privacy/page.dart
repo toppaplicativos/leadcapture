@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../backend.dart';
+import '../qa_mode.dart';
 import '../design.dart';
 import '../workspace/api.dart' show WorkspaceBackend, WorkspaceAccess;
 import '../workspace/desktop_navigation.dart';
@@ -15,6 +16,7 @@ const _ink = Color(0xff18352b),
     _accent = Color(0xff176347),
     _warning = Color(0xffa45c23);
 Future<void> _policy(BuildContext context, String url) async {
+  if (!permitsQaNavigation(context)) return;
   final uri = Uri.parse(url);
   try {
     if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;

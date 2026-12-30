@@ -6,6 +6,7 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import '../design.dart';
+import '../qa_mode.dart';
 import 'api.dart';
 
 /// OpenFreeMap provides keyless vector styles and commercial use. The
@@ -69,6 +70,10 @@ class _RadarMapState extends State<RadarMap> {
   }
 
   Future<void> _loadStyle(bool dark) async {
+    if (localQa) {
+      if (mounted) setState(() => _failedThemes.add(dark));
+      return;
+    }
     if (_styles.containsKey(dark) || !_styleLoads.add(dark)) return;
     try {
       final style = await vt.StyleReader(
@@ -144,7 +149,9 @@ class _RadarMapState extends State<RadarMap> {
               ListTile(
                 title: Text(e.$1),
                 trailing: const Icon(Icons.open_in_new, size: 16),
-                onTap: () => launchUrl(Uri.parse(e.$2)),
+                onTap: () {
+                  if (permitsQaNavigation(context)) launchUrl(Uri.parse(e.$2));
+                },
               ),
           ],
         ),

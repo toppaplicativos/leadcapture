@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../qa_mode.dart';
 import 'api.dart';
 import 'controller.dart';
 import 'tracking.dart';
@@ -623,6 +624,7 @@ class _CheckoutPageState extends State<CheckoutPage> {
   }
 
   Future<void> openHostedTest() async {
+    if (!permitsQaNavigation(context)) return;
     final uri = _gatewayLink;
     if (!gatewayTest ||
         receipt?['gateway_state'] != 'open' ||

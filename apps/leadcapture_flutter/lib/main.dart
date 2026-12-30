@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_web_plugins/url_strategy.dart';
 import 'src/backend.dart';
+import 'src/qa_mode.dart';
 import 'src/design.dart';
 import 'src/landing.dart';
 import 'src/login.dart';
@@ -35,6 +36,7 @@ import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
 
 void main() {
+  configureLocalQa(apiOrigin, radarPilotUrl, radarPilotLogin);
   // Capture the bearer fragment before Flutter's path strategy normalizes URL.
   final initialUri = kIsWeb ? Uri.base : null;
   usePathUrlStrategy();
@@ -225,7 +227,8 @@ class LeadCaptureApp extends StatelessWidget {
   Widget build(BuildContext context) => DesktopMenuHost(
     store: desktopMenuStore,
     child: MaterialApp(
-      title: 'LeadCapture',
+      title: localQa ? 'LeadCapture QA' : 'LeadCapture',
+      builder: qaFrame,
       debugShowCheckedModeBanner: false,
       theme: leadTheme(),
       onGenerateRoute: _storeRoute,

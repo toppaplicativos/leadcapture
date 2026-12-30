@@ -16,7 +16,7 @@ for(const size of [192,512])for(const purpose of ['any','maskable']){
 const html=read('index.html').toString('utf8'),worker=read('lc-shell-worker.js').toString('utf8'),bootstrap=read('flutter_bootstrap.js').toString('utf8'),main=read('main.dart.js');
 if(!html.includes('lc-install.js')||!html.includes('lc-entry-preview')||!bootstrap.includes('lc-shell-worker.js'))issues.push('Missing shell, registration or install bridge');
 if(!worker.includes("request.headers.has('Authorization')")||!worker.includes("request.method !== 'GET'")||worker.includes("cache.put(request,response.clone())")&&!worker.includes('staticFiles.has(path)'))issues.push('Missing expected shell cache gates');
-const js=main.toString('utf8');for(const marker of ['127.0.0.1:8783','127.0.0.1:8784','qa.example.invalid','fixture-password','fixture-token'])if(js.includes(marker))issues.push('Fixture marker in compiled app: '+marker);
+const js=main.toString('utf8');for(const marker of ['127.0.0.1:8782','127.0.0.1:8783','127.0.0.1:8784','127.0.0.1:8797','HOMOLOGAÇÃO LOCAL','qa.example.invalid','fixture-password','fixture-token'])if(js.includes(marker))issues.push('Fixture marker in compiled app: '+marker);
 // Actual release audit must also inspect Dart defines and approved origin in
 // CI/native guards; a string scan alone is not a security guarantee.
 if(!js.includes('https://app.leadcapture.online'))issues.push('Expected production API origin absent');

@@ -7,7 +7,7 @@ const {default:puppeteer}=await import(process.env.LC_QA_PUPPETEER_MODULE||'pupp
 const chromium=process.env.LC_QA_CHROMIUM_MODULE?(await import(process.env.LC_QA_CHROMIUM_MODULE)).default:null;
 const executablePath=chromium?await chromium.executablePath():process.env.LC_QA_CHROMIUM_EXECUTABLE;
 if(!executablePath)throw Error('Provide a local Chromium executable or module');
-const dir=path.resolve(process.env.LC_QA_OUTPUT||'qa-artifacts/commerce-journey'),api='http://127.0.0.1:8797',web='http://127.0.0.1:8796',wait=ms=>new Promise(r=>setTimeout(r,ms));
+const dir=path.resolve(process.env.LC_QA_OUTPUT||'qa-artifacts/commerce-journey'),api=process.env.LEADCAPTURE_QA_BASELINE==='1'?'http://127.0.0.1:8782':'http://127.0.0.1:8797',web='http://127.0.0.1:8796',wait=ms=>new Promise(r=>setTimeout(r,ms));
 mkdirSync(dir,{recursive:true});
 async function json(route,method='GET'){const result=await fetch(api+route,{method});if(!result.ok)throw Error('QA endpoint '+route+' '+result.status);return result.json();}
 async function sem(p,label,{part=false}={}){
@@ -25,6 +25,23 @@ async function sem(p,label,{part=false}={}){
 }
 async function field(p,label,value){await sem(p,label);await p.keyboard.type(value,{delay:8});await wait(100);}
 async function snapshot(p,name,{top=true}={}){if(top){await p.mouse.move(p.viewport().width*.45,p.viewport().height*.65);await p.mouse.wheel({deltaY:-4000});await wait(350);}await p.mouse.move(p.viewport().width-2,p.viewport().height-2);await wait(250);await p.screenshot({path:dir+'/'+name+'.png'});}
+const integrated=process.env.LEADCAPTURE_QA_INTEGRATED==='1';
+async function go(p,route){
+ await p.goto(web+route,{waitUntil:'domcontentloaded',timeout:30000});
+ await wait(2500);await p.evaluate(()=>document.querySelector('flt-semantics-placeholder')?.click());await wait(350);
+}
+async function visible(p,pattern){
+ await p.waitForFunction(pattern=>[...document.querySelectorAll('flt-semantics')].some(e=>new RegExp(pattern,'i').test((e.textContent||'')+' '+(e.getAttribute('aria-label')||''))),{timeout:20000},pattern);
+}
+async function signin(p){
+ await go(p,'/pedidos');
+ await p.waitForFunction(()=>location.pathname==='/login',{timeout:20000});
+ await wait(450);await p.evaluate(()=>document.querySelector('flt-semantics-placeholder')?.click());await wait(300);
+ await field(p,'E-mail','qa@example.invalid');await field(p,'Senha','fixture-password');
+ await sem(p,'Entrar na organização',{part:true});
+ await p.waitForFunction(()=>location.pathname==='/pedidos',{timeout:20000});await wait(1200);
+ await p.evaluate(()=>document.querySelector('flt-semantics-placeholder')?.click());await wait(350);
+}
 const runs=[];
 for(const [device,w,h] of [['pc',1440,900],['tablet',820,1180],['mobile',390,844]]){
  if(process.env.DEVICE&&device!==process.env.DEVICE)continue;
@@ -32,7 +49,7 @@ for(const [device,w,h] of [['pc',1440,900],['tablet',820,1180],['mobile',390,844
  const browser=await puppeteer.launch({executablePath,headless:chromium?'shell':true,args:chromium?[...chromium.args,'--enable-unsafe-swiftshader']:[]});
  try{
   const p=await browser.newPage();await p.setViewport({width:w,height:h,deviceScaleFactor:1,hasTouch:w<700});await p.emulateMediaFeatures([{name:'prefers-reduced-motion',value:'reduce'}]);await p.setRequestInterception(true);
-  const apiCalls=[],unexpected=[];
+  const apiCalls=[],unexpected=[],errors=[];p.on('pageerror',e=>errors.push(e.message));
   let faultInjected=false;
   p.on('request',async r=>{
    const url=r.url();if(url.startsWith(api+'/api/'))apiCalls.push({method:r.method(),path:new URL(url).pathname});
@@ -62,6 +79,19 @@ for(const [device,w,h] of [['pc',1440,900],['tablet',820,1180],['mobile',390,844
   const after=await json('/qa/state'),text=await p.evaluate(()=>document.querySelector('flt-semantics')?.textContent||'');
   if(!text.toLowerCase().includes('entregue')||after.counts.orders!==before.counts.orders+1||after.counts.receipts!==before.counts.receipts+1||after.counts.uses!==before.counts.uses+1||after.stock.stock_current!==before.stock.stock_current-1||after.stock.stock_reserved!==0||after.stock.stock_available!==after.stock.stock_current||after.externalCalls||after.gatewayCalls)throw Error('Actual final state wrong '+JSON.stringify({before,after,summary:text.slice(0,150)}));
   const submits=apiCalls.filter(x=>x.method==='POST'&&x.path.endsWith('/checkout/submit')).length;if(submits!==1)throw Error('Duplicate submit '+submits);
+  if(integrated){
+   await signin(p);await visible(p,'Cliente QA');await snapshot(p,device+'-admin-orders');
+   await go(p,'/estoque');await visible(p,'Kit QA');await snapshot(p,device+'-admin-stock');
+   await go(p,'/dashboard');await visible(p,'Painel comercial|Painel de resultados|Visão geral|Dashboard|Faturamento|Pedidos');await snapshot(p,device+'-admin-dashboard');
+   await go(p,'/campanhas');await visible(p,'Coleção de verão QA|Coleção de Natal QA');await snapshot(p,device+'-admin-campaigns');
+   // Real authenticated fixture API, same database and purchase completed by
+   // the public Flutter route. No production credentials or provider use.
+   const login=await fetch(api+'/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:'qa@example.invalid',password:'fixture-password'})}).then(r=>r.json());
+   const req=(path,brand='a',method='GET',body)=>fetch(api+path,{method,headers:{Authorization:'Bearer '+login.token,'X-Brand-Id':brand,'Content-Type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
+   const [orders,dashboard,inventory,foreign,readiness]=await Promise.all([req('/api/orders-native').then(r=>r.json()),req('/api/dashboard-native').then(r=>r.json()),req('/api/inventory-native').then(r=>r.json()),req('/api/orders-native','b'),req('/api/operations-native/readiness','a','POST',{}).then(r=>r.json())]);
+   if(orders.total!==after.counts.orders||dashboard.modules?.orders?.data?.orders!==after.counts.orders||inventory.current!==after.stock.stock_current||inventory.reserved!==0||foreign.status!==403||readiness.pilot_ready!==false||readiness.dispatch_enabled!==false||errors.length)throw Error('Integrated admin mismatch '+JSON.stringify({orders:orders.total,dashboard:dashboard.modules?.orders?.data,inventory:inventory.current,foreign:foreign.status,readiness:readiness.pilot_ready,errors}));
+   console.log('INTEGRATED',device,'same order/stock/dashboard, foreign-brand denied, readiness remains blocked, no browser errors');
+  }
   console.log('VERIFIED',device,'actual Flutter+HTTP+PGlite journey, 1 order, lost ACK recovered, paid manual and delivered, exact stock/coupon once, zero provider calls');
   runs.push({device,before,pending,after,submits,milestones:result.milestones,crossStoreDenied:result.crossStoreDenied,apiCalls});
  }finally{await browser.close();}

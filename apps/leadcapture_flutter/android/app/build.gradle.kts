@@ -95,6 +95,7 @@ val verifyStoreRelease = tasks.register("verifyLeadCaptureStoreRelease") {
         require(defines["LEADCAPTURE_API_ORIGIN"] in listOf(null, "https://app.leadcapture.online", "https://app.leadcapture.online/")) {
             "Store release must use the approved production API origin."
         }
+        require(defines["LEADCAPTURE_LOCAL_QA"] in listOf(null, "", "false")) { "Local QA must not ship in a store release." }
         require(defines["RADAR_PILOT_LOGIN"] in listOf(null, "", "false") && defines["RADAR_PILOT_URL"].isNullOrEmpty()) {
             "QA Radar pilot must not ship in a store release."
         }

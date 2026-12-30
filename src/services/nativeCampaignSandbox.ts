@@ -19,6 +19,7 @@ const runKey=(s:CampaignScope,id:string)=>[s.userId,s.brandId,id];
 const actions=["start","pause","stop","process","reconcile","retry","withdraw","grant_consent","authorize_channel","revoke_channel","approve_review"] as const;
 const scenarios=["normal","lost_ack","not_accepted","interrupted","callback_only"] as const;
 type Command={run_id:string;operation_id:string;revision:number;action:typeof actions[number];scenario:typeof scenarios[number]|null;actor:number|null};
+export type SandboxWorkerFence={id:string;leaseToken:string};
 type Lease={seq:number;attempt:number;token:string;scenario:typeof scenarios[number];channelRevision?:number;quotaOperation?:string;quotaMonth?:string};
 const runCols="id,plan_id,plan_version,plan_fingerprint,title,account,actor_count,block_count,omitted_count,state,revision,created_at,updated_at,coalesce((to_jsonb(native_campaign_sandbox_runs)->>'integrated')::boolean,false) AS integrated,to_jsonb(native_campaign_sandbox_runs)->>'gate_last_block' AS gate_last_block,coalesce((to_jsonb(native_campaign_sandbox_runs)->>'quota_required')::boolean,false) AS quota_required";
 
@@ -285,10 +286,23 @@ export class NativeCampaignSandbox{
    (["withdraw","grant_consent"].includes(raw.action)?(!Number.isInteger(raw.actor)||raw.actor<1||raw.actor>3):raw.actor!==null))fail("invalid_sandbox_input");
   return raw;
  }
- async command(s:CampaignScope,raw:any){
+ private async workerAllowed(db:Db,s:CampaignScope,c:Command,fence:SandboxWorkerFence){
+  if(!uuid(fence.id)||!fence.leaseToken||c.operation_id!==fence.id||c.action!=="process"||c.scenario!=="normal"||process.env.NATIVE_QA_WORKER_ENABLED!=="true")return false;
+  const [rows]=await db.query<any[]>("SELECT j.id FROM native_qa_worker_jobs j JOIN native_qa_worker_pilot p ON p.user_id=j.user_id AND p.brand_id=j.brand_id WHERE j.user_id=? AND j.brand_id=? AND j.id=? AND j.run_id=? AND j.run_revision=? AND j.state='claimed' AND j.lease_token=? AND j.lease_until>clock_timestamp() AND p.enabled=true",[s.userId,s.brandId,fence.id,c.run_id,c.revision,fence.leaseToken]);
+  return rows.length===1;
+ }
+ async command(s:CampaignScope,raw:any,fence?:SandboxWorkerFence){
   const c=this.parse(raw);const fingerprint=hash([c.run_id,c.revision,c.action,c.scenario,c.actor]);
   const reserve=await this.tx<Lease|null>(s,true,async db=>{
    await this.gateLock(db,s);
+   if(fence&&!await this.workerAllowed(db,s,c,fence))fail("qa_worker_fence",409);
+   if(!fence&&c.action==="process"){
+    const [exists]=await db.query<any[]>("SELECT to_regclass('native_qa_worker_jobs') AS jobs");
+    if(exists[0]?.jobs){
+     const [job]=await db.query<any[]>("SELECT id FROM native_qa_worker_jobs WHERE "+scope+" AND id=?",[s.userId,s.brandId,c.operation_id]);
+     if(job.length)fail("qa_worker_fence",409);
+    }
+   }
    const r=await this.run(db,s,c.run_id,true);
    const [prior]=await db.query<any[]>("SELECT fingerprint FROM native_campaign_sandbox_commands WHERE "+runScope+" AND operation_id=?",[...runKey(s,r.id),c.operation_id]);
    if(prior.length){if(prior[0].fingerprint!==fingerprint)fail("idempotency_conflict",409);return null;}
@@ -330,7 +344,7 @@ export class NativeCampaignSandbox{
      lease={seq:next.seq,attempt:Number(next.attempts)+1,token:randomUUID(),scenario:c.scenario!,channelRevision:gate?.channel_revision};
      if(r.integrated){
       const cfg=await quotaConfig(db,s);
-      if(cfg.flag||cfg.enrolled||r.quota_required){
+      if(fence||cfg.flag||cfg.enrolled||r.quota_required){
        lease.quotaOperation=c.operation_id;
        lease.quotaMonth=await reserveQuota(db,s,{operation_id:c.operation_id,source:"campaign",source_id:r.id,source_version:Number(r.plan_version),seq:next.seq,attempt:lease.attempt,actor:next.actor,channel_revision:gate!.channel_revision!,fingerprint:r.plan_fingerprint},this.now());
        await db.query("UPDATE native_campaign_sandbox_runs SET quota_required=true WHERE "+scope+" AND id=?",runKey(s,r.id));
@@ -366,6 +380,7 @@ export class NativeCampaignSandbox{
    // intentionally another transaction; a crash cannot create a second acceptance.
    const accepted=await this.tx(s,true,async db=>{
     await this.gateLock(db,s);
+    if(fence&&!await this.workerAllowed(db,s,c,fence))return false;
     const r=await this.run(db,s,c.run_id,true),ts=await this.tasks(db,s,r.id),t=ts.find(x=>x.seq===reserve.seq);
     if(!t||t.state!=="leased"||t.lease_token!==reserve.token||t.attempts!==reserve.attempt)return false;
     const [a]=await db.query<any[]>("SELECT consent FROM native_campaign_sandbox_actors WHERE "+runScope+" AND actor=?",[...runKey(s,r.id),t.actor]);

@@ -102,7 +102,7 @@ if(process.env.RADAR_PGLITE_MODULE){
     '../middleware/brandContext':{requireBrandContext:(req,res,next)=>{req.brandId=req.headers['x-brand-id']||'a';next();}},
     '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({actorUserId:'owner',ownerUserId:'owner',isAffiliate:req.headers['x-affiliate']==='yes'})},
     '../services/planEntitlements':{getEntitlements:async(_u,brand)=>({brand:{active:true},maintenance_mode:false,modules:{campaigns:brand==='a',automations:true},features:{campaigns:true,automations:brand!=='b'},limits:{disparos_per_month:200}})},
-    '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeOperationalReadiness':mod,'../services/nativeSharedQuota':load('../src/services/nativeSharedQuota.ts',{'../config/database':db,'./nativeOrderOperations':err}),'../services/nativeOrderOperations':err});
+    '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeOperationalReadiness':mod,'../services/nativeSharedQuota':load('../src/services/nativeSharedQuota.ts',{'../config/database':db,'./nativeOrderOperations':err}),'../services/nativeQaWorker':load('../src/services/nativeQaWorker.ts',{'../config/database':db,'./nativeOrderOperations':err,'./nativeCampaignSandbox':{NativeCampaignSandbox:class{}},'./nativeSharedQuota':load('../src/services/nativeSharedQuota.ts',{'../config/database':db,'./nativeOrderOperations':err})}),'../services/nativeOrderOperations':err});
   const app=express();app.use(express.json());app.use('/api/operations-native',route.default);
   const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));
   const url='http://127.0.0.1:'+server.address().port+'/api/operations-native';
@@ -122,6 +122,11 @@ if(process.env.RADAR_PGLITE_MODULE){
    const shared=await post('/quota',auth);assert.equal(shared.status,200);assert.equal(shared.headers.get('cache-control'),'no-store');
    const budget=await shared.json();assert.equal(budget.budget,null);assert.equal(budget.dispatch_enabled,false);
    assert.equal((await post('/quota-automation',auth,{send:true})).status,400);
+   assert.equal((await post('/worker',{})).status,401);
+   assert.equal((await post('/worker-enqueue',{...auth,'x-affiliate':'yes'})).status,403);
+   assert.equal((await post('/worker-pulse',{...auth,'x-brand-id':'b'})).status,403);
+   const work=await post('/worker',auth);assert.equal(work.status,200);assert.equal((await work.json()).available,false);
+   assert.equal((await post('/worker-pulse',auth,{limit:10,confirm:true})).status,400);
    assert.equal((await post('/dispatch',auth)).status,404);
   }finally{await new Promise(r=>server.close(r));}
  });

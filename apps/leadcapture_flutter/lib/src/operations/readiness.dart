@@ -5,6 +5,7 @@ import '../backend.dart';
 import '../design.dart';
 import '../workspace/api.dart';
 import 'quota.dart';
+import 'worker.dart';
 
 const _bad = ApiFailure('Diagnóstico indisponível. Atualize para confirmar.');
 const _red = Color(0xff9e4943),
@@ -613,6 +614,29 @@ class _ReadinessDialogState extends State<ReadinessDialog> {
           ],
         ),
       ),
+      if (r.qaBudget != null && widget.api is HttpReadinessBackend) ...[
+        const SizedBox(height: 10),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            icon: const Icon(Icons.hub_outlined),
+            label: const Text('Fila de execução QA'),
+            onPressed: () async {
+              final backend = widget.api as HttpReadinessBackend;
+              await showDialog<void>(
+                context: context,
+                barrierDismissible: false,
+                builder: (_) => WorkerDialog(
+                  api: HttpWorkerBackend(backend.client, backend.origin),
+                  session: widget.session,
+                  brand: widget.brand,
+                ),
+              );
+              if (mounted) await load();
+            },
+          ),
+        ),
+      ],
       if (r.qaBudget != null) ...[
         const SizedBox(height: 12),
         QuotaOverview(

@@ -111,11 +111,13 @@ export async function ensureMobDeliveryForOrder(input: {
   businessStatus?: OrderBusinessStatus | string;
   notes?: string | null;
   forceCreate?: boolean;
+  nativeDispatch?: boolean;
 }): Promise<{
   delivery: MobDelivery | null;
   tracking_url: string | null;
   created: boolean;
   skipped_reason?: string;
+  native_managed?:boolean;
 }> {
   const brandId = String(input.brandId || "").trim();
   if (!brandId) {
@@ -162,9 +164,15 @@ export async function ensureMobDeliveryForOrder(input: {
       paymentMethod: input.paymentMethod || undefined,
       notes: input.notes || undefined,
       status,
+      nativeDispatch: input.nativeDispatch===true,
     });
 
     const delivery = receipt.delivery;
+    if (receipt.nativeManaged) {
+      // Explicit native enqueue only; do not notify the open pool, or run
+      // legacy status sync which could bypass the operator-selected courier.
+      return {delivery,tracking_url:trackingUrlFor(delivery.tracking_token),created:receipt.created,native_managed:true};
+    }
     if (!receipt.created) {
       return { delivery, tracking_url: trackingUrlFor(delivery.tracking_token), created: false };
     }
@@ -261,6 +269,7 @@ export async function syncMobDeliveryFromOrderStatus(input: {
       return { delivery: null, tracking_url: null };
     }
 
+    if (ensured.native_managed) return {delivery:ensured.delivery,tracking_url:ensured.tracking_url};
     const target = BUSINESS_TO_DELIVERY[biz];
     if (!target) {
       return {
@@ -359,6 +368,11 @@ export async function syncMobDeliveryFromOrderStatus(input: {
 
   if (biz === "cancelado") {
     const existing = await findDeliveryByOrder(input.ownerUserId, brandId, input.orderId);
+    const tables=await queryOne<any>("SELECT to_regclass('native_mob_projection_pilot_brands') AS pilot,to_regclass('native_order_control') AS control");
+    if(tables?.control){
+      const native=await queryOne<any>(`SELECT 1 AS present FROM native_order_control c JOIN commerce_orders o ON o.id=c.order_id AND o.user_id=c.user_id AND o.brand_id=c.brand_id WHERE c.order_id=? AND c.user_id=? AND c.brand_id=? AND o.origem='checkout_web'`,[input.orderId,input.ownerUserId,brandId]);
+      if(native) return {delivery:existing,tracking_url:existing?trackingUrlFor(existing.tracking_token):null};
+    }
     if (existing && existing.status !== "cancelled" && existing.status !== "delivered") {
       try {
         // Drop open offers so courier app stops ringing
@@ -452,4 +466,5 @@ export async function listOrderLinkedDeliveries(
     tracking_url: trackingUrlFor(r.tracking_token),
   }));
 }
+
 

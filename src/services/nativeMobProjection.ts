@@ -26,7 +26,7 @@ export async function lockNativeMobProjection(db:Db,s:Snapshot,to:string):Promis
   const pilot=await rows(db,"SELECT enabled FROM native_mob_projection_pilot_brands WHERE user_id=? AND brand_id=? FOR SHARE",[s.owner_user_id,s.brand_id]);
   if(pilot[0]?.enabled!==true)return null;
   // Native checkout settlement already locks native_order_control before the order.
-  // Forward Mob creation locks the commerce order but never waits on control.
+  // Forward Mob creation uses the same control-first order when enrolled.
   const scope:[string,string,string]=[s.order_id,s.owner_user_id,s.brand_id];
   const controls=await rows(db,"SELECT * FROM native_order_control WHERE order_id=? FOR UPDATE",[s.order_id]);
   if(!controls.length)return null; // legacy orders require separate reconciliation
@@ -89,3 +89,4 @@ export async function applyNativeMobProjection(db:Db,ctx:Context,s:Snapshot,even
   await db.query("INSERT INTO native_mob_projection_receipts(event_id,order_id,user_id,brand_id,delivery_id,mob_status,outcome,projected_stage,event_at) VALUES (?,?,?,?,?,?,?,?,?)",
     [eventId,oid,uid,bid,s.id,event.to_status,reason,next,event.event_at_text]);
 }
+

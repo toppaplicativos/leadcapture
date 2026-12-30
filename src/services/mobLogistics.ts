@@ -1423,7 +1423,8 @@ export class MobLogisticsService {
     notes?: string;
     priority?: number;
     status?: DeliveryStatus;
-  }): Promise<{ delivery: MobDelivery; created: boolean }> {
+    nativeDispatch?: boolean;
+  }): Promise<{ delivery: MobDelivery; created: boolean; nativeManaged?:boolean }> {
     await this.ensureSchema();
     const settings = await this.getOrCreateSettings(input.ownerUserId, input.brandId);
 
@@ -1469,7 +1470,7 @@ export class MobLogisticsService {
         ? new Date(Date.now() + (slaMin + num(etaMin, 0)) * 60 * 1000).toISOString()
         : null;
 
-    const receipt = await mobTransaction(getPool(), db => createMobDeliveryReceipt(db, input, id, status, tx => tx.query(
+    const receipt = await mobTransaction(getPool(), db => createMobDeliveryReceipt(db, {...input,nativeMobEnabled:settings.enabled===true&&settings.modes_json?.own!==false&&typeof settings.default_origin_address==="string"&&!!settings.default_origin_address.trim()}, id, status, (tx,native) => tx.query(
       `INSERT INTO mob_deliveries (
         id, owner_user_id, brand_id, order_id, unit_id, modality, status, priority,
         customer_name, customer_phone, customer_email,
@@ -1497,31 +1498,31 @@ export class MobLogisticsService {
         input.brandId,
         input.orderId || null,
         input.unitId || null,
-        input.modality || "own",
-        status,
+        native?.modality || input.modality || "own",
+        native?.status || status,
         input.priority || 0,
-        input.customerName || null,
-        input.customerPhone || null,
-        input.customerEmail || null,
-        pickupAddress,
-        pickupLat,
-        pickupLng,
-        input.dropoffAddress || null,
-        input.dropoffLat ?? null,
-        input.dropoffLng ?? null,
-        num(input.productsTotal),
-        quote?.delivery_fee ?? 0,
-        input.paymentMethod || null,
-        distanceKm,
-        etaMin,
-        quote ? JSON.stringify(quote) : null,
-        input.notes || null,
+        native?native.customerName:input.customerName || null,
+        native?native.customerPhone:input.customerPhone || null,
+        native?native.customerEmail:input.customerEmail || null,
+        native?settings.default_origin_address:pickupAddress,
+        native?settings.default_origin_lat:pickupLat,
+        native?settings.default_origin_lng:pickupLng,
+        native?native.address:input.dropoffAddress || null,
+        native?null:input.dropoffLat ?? null,
+        native?null:input.dropoffLng ?? null,
+        native?native.productsTotal:num(input.productsTotal),
+        native?native.deliveryFee:quote?.delivery_fee ?? 0,
+        native?native.paymentMethod:input.paymentMethod || null,
+        native?null:distanceKm,
+        native?settings.prep_time_minutes:etaMin,
+        native?null:quote ? JSON.stringify(quote) : null,
+        native?null:input.notes || null,
         generatePin(4),
         generatePin(4),
         trackingToken,
         trackingExpires,
-        codRequired,
-        codRequired ? num(input.productsTotal) + num(quote?.delivery_fee) : null,
+        native?false:codRequired,
+        native?null:codRequired ? num(input.productsTotal) + num(quote?.delivery_fee) : null,
         proofRequired,
         signatureRequired,
         otpRequired,
@@ -1531,7 +1532,7 @@ export class MobLogisticsService {
     )));
     const delivery = await this.getDeliveryById(receipt.id);
     if (!delivery) throw new Error("mob_delivery_receipt_unavailable");
-    return { delivery, created: receipt.created };
+    return { delivery, created: receipt.created, ...(receipt.nativeManaged?{nativeManaged:true}:{}) };
   }
 
   async createDelivery(input: Parameters<MobLogisticsService["createDeliveryWithReceipt"]>[0]): Promise<MobDelivery> {
@@ -3508,4 +3509,5 @@ export class MobLogisticsService {
 
 export const mobLogisticsService = new MobLogisticsService();
 export { canTransition, STATUS_TRANSITIONS };
+
 

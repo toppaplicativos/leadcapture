@@ -123,7 +123,7 @@ test('pilot off by default; stale courier/scope, pickup and projection failure n
  await assert.rejects(tx(q=>move(q,'picked_up','en_route',snapshot('picked_up',{courier_id:'intruder'}))),/snapshot_conflict/);
  await assert.rejects(tx(q=>move(q,'picked_up','en_route',snapshot('picked_up',{brand_id:'other'}))),/snapshot_conflict/);
  await pg.exec("UPDATE native_checkout_fulfillment SET method='pickup'");
- await assert.rejects(tx(q=>mob.createMobDeliveryReceipt(q,{ownerUserId:'owner',brandId:'brand',orderId:oid,modality:'own'},'new','payment_approved',()=>{throw Error('must not create');})),/fulfillment_conflict/);
+ await assert.rejects(tx(q=>mob.createMobDeliveryReceipt(q,{ownerUserId:'owner',brandId:'brand',orderId:oid,modality:'own'},'new','payment_approved',()=>{throw Error('must not create');})),/native_dispatch_pickup/);
  await assert.rejects(tx(q=>move(q,'picked_up','en_route')),/reconciliation_required/);
  await pg.exec("UPDATE native_checkout_fulfillment SET method='delivery'; ALTER TABLE native_mob_projection_receipts ADD CHECK(outcome<>'applied')");
  await assert.rejects(tx(q=>move(q,'picked_up','en_route')));
@@ -177,4 +177,60 @@ if(process.env.LC_NATIVE_MOB_LOCAL_PG==='1')test('two independent PostgreSQL con
  assert.deepEqual(result.slice(0,2).sort(),[false,true]);const concurrent=result[2];assert.equal(concurrent.stage,concurrent.milestones.at(-1).stage);
  const final=await checkout.track('qa',{store_id:'store-a',code});assert.equal(final.stage,'delivered');
  assert.equal(final.milestones.filter(e=>e.stage==='delivered').length,1);
+});
+
+
+test('explicit stock-to-Mob dispatch uses canonical ready checkout, address, freight and one courier; same buyer link follows delivery',async t=>{
+ const {pg,tx,query,track,admin}=await fixture(t);
+ await pg.exec(`
+ DELETE FROM mob_deliveries;
+ ALTER TABLE commerce_orders ADD COLUMN forma_pagamento text, ADD COLUMN customer_name text, ADD COLUMN customer_phone text, ADD COLUMN customer_email text;
+ SELECT set_config('leadcapture.native_order_id','order-a',false);
+ UPDATE commerce_orders SET forma_pagamento='pix',customer_name='Cliente QA',customer_phone='85911112222',customer_email='qa@example.invalid';
+ SELECT set_config('leadcapture.native_order_id','',false);
+ UPDATE native_checkout_fulfillment SET address_json='{"cep":"60123456","street":"Rua QA","number":"45","district":"Bairro QA","city":"Fortaleza","state":"CE","complement":"apto QA"}';
+ ALTER TABLE mob_deliveries ADD COLUMN unit_id text, ADD COLUMN priority int, ADD COLUMN customer_name text, ADD COLUMN customer_phone text, ADD COLUMN customer_email text,
+ ADD COLUMN pickup_address text, ADD COLUMN pickup_lat float, ADD COLUMN pickup_lng float, ADD COLUMN dropoff_address text, ADD COLUMN dropoff_lat float, ADD COLUMN dropoff_lng float,
+ ADD COLUMN products_total numeric, ADD COLUMN delivery_fee numeric, ADD COLUMN payment_method text, ADD COLUMN distance_km float, ADD COLUMN eta_minutes int,
+ ADD COLUMN quote_snapshot_json jsonb, ADD COLUMN notes text, ADD COLUMN pickup_code text, ADD COLUMN delivery_pin text, ADD COLUMN tracking_token text unique,
+ ADD COLUMN tracking_expires_at timestamp, ADD COLUMN cod_required boolean, ADD COLUMN cod_amount numeric, ADD COLUMN proof_required boolean, ADD COLUMN signature_required boolean,
+ ADD COLUMN otp_required boolean, ADD COLUMN sla_minutes int, ADD COLUMN sla_deadline_at timestamp, ADD COLUMN membership_id text,
+ ADD COLUMN offered_at timestamp, ADD COLUMN accepted_at timestamp, ADD COLUMN picked_up_at timestamp, ADD COLUMN delivered_at timestamp;
+ CREATE TABLE mob_courier_memberships(id text primary key,courier_id text,owner_user_id text,brand_id text,status text);
+ INSERT INTO mob_courier_memberships VALUES('m1','courier-a','owner','brand','approved'),('m2','intruder','owner','other','approved');
+ `);
+ const c=adapter(pg),db={getPool:()=>({getConnection:async()=>({...c,release(){}})}),query:async(sql,args)=>(await c.query(sql,args))[0],queryOne:async(sql,args)=>(await c.query(sql,args))[0][0]??null};
+ let pushes=0;
+ const logger={warn(){}};
+ const {MobLogisticsService}=load('../src/services/mobLogistics.ts',{'../config/database':db,'../utils/logger':{logger},'./mobDeliveryTransactions':mob,'bcryptjs':{},'./mobPackages':{mobPackagesService:{}}});
+ const svc=new MobLogisticsService();svc.ensureSchema=async()=>{};
+ svc.getOrCreateSettings=async()=>({enabled:true,modes_json:{own:true},default_origin_address:'Origem QA',default_origin_lat:null,default_origin_lng:null,prep_time_minutes:20,proof_mode:'pin'});
+ svc.setOpsStatus=async()=>{};
+ svc.assertDeliveryProof=async(delivery,proof)=>assert.equal(delivery.delivery_pin,proof.deliveryPin);
+ const bridge=load('../src/services/mobOrderBridge.ts',{'../config/database':db,'../utils/logger':{logger},'./mobLogistics':{mobLogisticsService:svc},'./mobPush':{notifyCourierOffer(){pushes++},notifyOrgDeliveryEvent(){pushes++}}});
+ const request={ownerUserId:'owner',brandId:'brand',orderId:oid,customerName:'forged',customerPhone:'000',paymentMethod:'dinheiro',productsTotal:999,deliveryAddress:'forged',businessStatus:'em_preparacao',forceCreate:true};
+ assert.equal((await bridge.ensureMobDeliveryForOrder(request)).skipped_reason,'native_dispatch_explicit_required');
+ await pg.exec("UPDATE native_order_control SET stage='preparing'");
+ assert.equal((await bridge.ensureMobDeliveryForOrder({...request,nativeDispatch:true})).skipped_reason,'native_dispatch_not_ready');
+ await pg.exec("UPDATE native_order_control SET stage='ready'; UPDATE native_checkout_fulfillment SET method='pickup'");
+ assert.equal((await bridge.ensureMobDeliveryForOrder({...request,nativeDispatch:true})).skipped_reason,'native_dispatch_pickup');
+ assert.equal((await query("SELECT count(*)::int AS n FROM mob_deliveries"))[0].n,0);
+ await pg.exec("UPDATE native_checkout_fulfillment SET method='delivery'; UPDATE native_mob_projection_pilot_brands SET enabled=false");
+ assert.equal((await bridge.ensureMobDeliveryForOrder({...request,nativeDispatch:true})).skipped_reason,'native_dispatch_disabled');
+ await pg.exec("UPDATE native_mob_projection_pilot_brands SET enabled=true");
+ const a=await bridge.ensureMobDeliveryForOrder({...request,nativeDispatch:true});
+ assert.equal(a.created,true);assert.equal(a.native_managed,true);assert.equal(a.delivery.status,'ready_for_dispatch');assert.equal(a.delivery.dropoff_address,'Rua QA, 45, Bairro QA, Fortaleza - CE, 60123456, apto QA');
+ assert.equal(a.delivery.customer_name,'Cliente QA');assert.equal(a.delivery.customer_phone,'85911112222');assert.equal(a.delivery.payment_method,'pix');assert.equal(a.delivery.cod_required,false);assert.equal(a.delivery.products_total,90);assert.equal(a.delivery.delivery_fee,10);
+ const b=await bridge.ensureMobDeliveryForOrder({...request,nativeDispatch:true});assert.equal(b.created,false);assert.equal(b.delivery.id,a.delivery.id);assert.equal(b.tracking_url,a.tracking_url);
+ assert.equal((await track()).stage,'ready');assert.equal((await admin.state(scope,oid)).mob_managed_delivery,true);
+ await assert.rejects(svc.assignCourier({deliveryId:a.delivery.id,courierId:'intruder',ownerUserId:'owner',brandId:'brand',direct:true}));
+ const assigned=await svc.assignCourier({deliveryId:a.delivery.id,courierId:'courier-a',ownerUserId:'owner',brandId:'brand',direct:true});
+ assert.equal(assigned.status,'accepted_by_courier');assert.equal((await track()).stage,'ready');
+ const changed=await bridge.syncMobDeliveryFromOrderStatus({...request,businessStatus:'entregue'});assert.equal(changed.delivery.status,'accepted_by_courier');
+ for(const status of ['courier_to_pickup','courier_at_pickup','picked_up','en_route','at_destination','delivered']){
+  await svc.transitionStatusWithReceipt({deliveryId:a.delivery.id,toStatus:status,actorType:'courier',courierId:'courier-a',deliveryPin:a.delivery.delivery_pin,source:'mob_app'});
+ }
+ const view=await track();assert.equal(view.stage,'delivered');assert.equal(view.milestones.filter(m=>m.stage==='delivered').length,1);
+ assert.equal((await query("SELECT count(*)::int AS n FROM mob_deliveries"))[0].n,1);assert.equal(pushes,0);
+ assert.deepEqual(await query("SELECT stock_current,stock_reserved,stock_available FROM inventory"),[{stock_current:8,stock_reserved:0,stock_available:8}]);
 });

@@ -568,12 +568,12 @@ class _LandingPageState extends State<LandingPage> {
                                               width: itemWidth,
                                               child: _PlanCard(
                                                 plan: plan,
-                                                onSelect: () => !kIsWeb
-                                                    ? widget.onLogin()
-                                                    : plan.consultation
+                                                onSelect: () =>
+                                                    plan.consultation
                                                     ? jump(_faq)
-                                                    : openExisting(
+                                                    : Navigator.of(
                                                         context,
+                                                      ).pushNamed(
                                                         '/cadastro?plano=${Uri.encodeQueryComponent(plan.slug)}',
                                                       ),
                                               ),

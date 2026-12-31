@@ -56,6 +56,7 @@ class CheckoutPage extends StatefulWidget {
     this.referralInvalid = false,
     this.openGateway,
     this.trackingStorage = const SecureTrackingStorage(),
+    this.onPublicExit,
   });
   final ShopController shop;
   final CheckoutBackend backend;
@@ -66,6 +67,9 @@ class CheckoutPage extends StatefulWidget {
   final bool referralInvalid;
   final Future<bool> Function(Uri)? openGateway;
   final TrackingStorage trackingStorage;
+
+  /// Optional exit for a cold public deep link without a back stack.
+  final VoidCallback? onPublicExit;
   @override
   State<CheckoutPage> createState() => _CheckoutPageState();
 }
@@ -672,7 +676,13 @@ class _CheckoutPageState extends State<CheckoutPage> {
       if (!timedPending) {
         await widget.storage.clear(store.id);
       }
-      if (mounted) Navigator.pop(context);
+      if (mounted) {
+        if (widget.onPublicExit != null) {
+          widget.onPublicExit!();
+        } else {
+          Navigator.pop(context);
+        }
+      }
     } catch (_) {
       error =
           'Confirmação salva no servidor; não foi possível limpar a operação neste dispositivo.';
@@ -1571,6 +1581,13 @@ class _CheckoutPageState extends State<CheckoutPage> {
         appBar: AppBar(
           backgroundColor: Colors.white,
           surfaceTintColor: Colors.transparent,
+          leading: widget.onPublicExit == null
+              ? null
+              : IconButton(
+                  tooltip: 'Voltar à vitrine',
+                  onPressed: working ? null : widget.onPublicExit,
+                  icon: const Icon(Icons.arrow_back),
+                ),
           title: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [

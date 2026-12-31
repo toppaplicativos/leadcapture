@@ -3,7 +3,7 @@ import {getPool} from "../config/database";
 type Scope={userId:string;brandId:string};
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
 export class InboxError extends Error{constructor(readonly code:string,readonly status=400){super(code);}}
-const fail=(code:string,status=400):never=>{throw new InboxError(code,status);};
+function fail(code:string,status=400):never{throw new InboxError(code,status);}
 const digest=(v:any)=>createHash("sha256").update(JSON.stringify(v)).digest("hex");
 const args=(s:Scope)=>[s.userId,s.brandId];
 const valid=(v:any)=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,100}$/.test(v);
@@ -33,7 +33,7 @@ export class NativeInstagramInbox{
   for(const row of m.slice(0,500)){
    if(typeof row.sender_id!=="string"||!row.sender_id||row.sender_id.length>255||!valid(row.id)||!iso(row.created_at))continue;
    const id=digest(["ig-inbox",...args(s),c,row.sender_id]);
-   const entry=groups.get(id)??{sender:row.sender_id,messages:[]};
+   const entry:{sender:string;messages:any[]}=groups.get(id)??{sender:row.sender_id,messages:[]};
    entry.messages.push({id:row.id,direction:row.direction,text:typeof row.message_text==="string"?row.message_text.slice(0,4000):"",date:iso(row.created_at)});
    groups.set(id,entry);
   }

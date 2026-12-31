@@ -3,7 +3,7 @@ type Db={query<T=any>(sql:string,args?:any[]):Promise<[T,any]>};
 type Pool={getConnection():Promise<Db&{release():void}>};
 const rows=async(db:Db,sql:string,args:any[]=[]) => (await db.query<any[]>(sql,args))[0];
 export class InstagramOAuthError extends Error {constructor(public code:string){super(code);}}
-const fail=(code:string):never=>{throw new InstagramOAuthError(code);};
+function fail(code:string):never{throw new InstagramOAuthError(code);}
 const sha=(v:string)=>createHash("sha256").update(v).digest("hex");
 const nonce=(v:unknown):v is string=>typeof v==="string"&&/^[0-9a-f]{64}$/.test(v);
 const id=(v:unknown):v is string=>typeof v==="string"&&/^[A-Za-z0-9_-]{1,64}$/.test(v);

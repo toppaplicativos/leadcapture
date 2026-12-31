@@ -416,6 +416,24 @@ class _InventoryPageState extends State<InventoryPage> {
                   ],
                 ),
               ),
+              if (split)
+                OutlinedButton.icon(
+                  key: const Key('stock-access-native'),
+                  onPressed: () => path('/estoque/acessos'),
+                  icon: const Icon(
+                    Icons.admin_panel_settings_outlined,
+                    size: 18,
+                  ),
+                  label: const Text('Acessos'),
+                )
+              else
+                IconButton(
+                  key: const Key('stock-access-native'),
+                  tooltip: 'Gerenciar acessos de estoque',
+                  onPressed: () => path('/estoque/acessos'),
+                  icon: const Icon(Icons.admin_panel_settings_outlined),
+                ),
+              const SizedBox(width: 7),
               OutlinedButton.icon(
                 onPressed: () => path('/produtos'),
                 icon: const Icon(Icons.inventory_2_outlined, size: 18),

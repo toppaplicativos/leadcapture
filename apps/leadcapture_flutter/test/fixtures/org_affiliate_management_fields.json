@@ -1,0 +1,1140 @@
+{
+  "programs": [
+    {
+      "key": "name",
+      "label": "Nome do programa",
+      "type": "text",
+      "required": true,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "description",
+      "label": "Apresentação",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "commission_mode",
+      "label": "Modelo de comissão",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "percentage": "Percentual",
+        "fixed_per_order": "Fixo por pedido",
+        "fixed_per_unit": "Fixo por unidade",
+        "fixed_per_kg": "Fixo por kg"
+      },
+      "initial": "percentage"
+    },
+    {
+      "key": "commission_value",
+      "label": "Comissão prevista",
+      "type": "decimal",
+      "required": true,
+      "min": 0,
+      "max": 1000000,
+      "initial": "10"
+    },
+    {
+      "key": "commission_rules",
+      "label": "Regras de comissão",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "eligibility_rules",
+      "label": "Elegibilidade",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "terms_html",
+      "label": "Termos (texto de preparação)",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "policies_html",
+      "label": "Políticas (texto de preparação)",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "orientation_html",
+      "label": "Orientações",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "cookie_days",
+      "label": "Janela de atribuição (dias)",
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 365,
+      "initial": "30"
+    },
+    {
+      "key": "payout_min_amount",
+      "label": "Mínimo para repasse (R$)",
+      "type": "decimal",
+      "required": true,
+      "min": 0,
+      "max": 1000000,
+      "initial": "50"
+    },
+    {
+      "key": "payment_days",
+      "label": "Prazo de pagamento (dias)",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 365,
+      "initial": "15"
+    },
+    {
+      "key": "payout_method",
+      "label": "Método de repasse",
+      "type": "text",
+      "required": false,
+      "max": 40,
+      "initial": "pix_direct"
+    },
+    {
+      "key": "payout_frequency",
+      "label": "Frequência de repasse",
+      "type": "text",
+      "required": false,
+      "max": 40,
+      "initial": "monthly"
+    },
+    {
+      "key": "payout_notes",
+      "label": "Notas de repasse",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "accept_applications",
+      "label": "Aceitar candidaturas (proposta)",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    },
+    {
+      "key": "auto_approve_applications",
+      "label": "Aprovação automática (proposta)",
+      "type": "boolean",
+      "required": true,
+      "initial": "false"
+    },
+    {
+      "key": "is_marketplace_visible",
+      "label": "Visível no marketplace (proposta)",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    },
+    {
+      "key": "share_title",
+      "label": "Título para compartilhar",
+      "type": "text",
+      "required": false,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "share_description",
+      "label": "Descrição para compartilhar",
+      "type": "text",
+      "required": false,
+      "max": 320,
+      "initial": ""
+    },
+    {
+      "key": "promotion_tone",
+      "label": "Tom da promoção",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    }
+  ],
+  "offers": [
+    {
+      "key": "program_id",
+      "label": "Programa",
+      "type": "program",
+      "required": true,
+      "initial": ""
+    },
+    {
+      "key": "product_id",
+      "label": "Produto do catálogo",
+      "type": "product",
+      "required": false,
+      "initial": ""
+    },
+    {
+      "key": "title",
+      "label": "Título da oferta",
+      "type": "text",
+      "required": true,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "description",
+      "label": "Descrição",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "offer_type",
+      "label": "Tipo",
+      "type": "text",
+      "required": false,
+      "max": 40,
+      "initial": "product"
+    },
+    {
+      "key": "product_type",
+      "label": "Tipo de produto",
+      "type": "text",
+      "required": false,
+      "max": 40,
+      "initial": "physical"
+    },
+    {
+      "key": "product_category",
+      "label": "Categoria",
+      "type": "text",
+      "required": false,
+      "max": 120,
+      "initial": ""
+    },
+    {
+      "key": "sort_order",
+      "label": "Ordem",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 10000,
+      "initial": "0"
+    },
+    {
+      "key": "is_active",
+      "label": "Disponibilidade proposta",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    }
+  ],
+  "steps": [
+    {
+      "key": "program_id",
+      "label": "Programa",
+      "type": "program",
+      "required": true,
+      "initial": ""
+    },
+    {
+      "key": "title",
+      "label": "Nome da etapa",
+      "type": "text",
+      "required": true,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "step_type",
+      "label": "Tipo de etapa",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "terms_accept": "Aceite de termos",
+        "policy_accept": "Aceite de políticas",
+        "orientation": "Orientação",
+        "training": "Treinamento",
+        "checklist": "Checklist",
+        "quiz": "Quiz",
+        "resource_unlock": "Liberar recursos"
+      },
+      "initial": "orientation"
+    },
+    {
+      "key": "description",
+      "label": "Descrição / requisito",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "sort_order",
+      "label": "Ordem",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 10000,
+      "initial": "50"
+    },
+    {
+      "key": "is_required",
+      "label": "Obrigatória",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    }
+  ],
+  "training": [
+    {
+      "key": "program_id",
+      "label": "Programa",
+      "type": "program",
+      "required": true,
+      "initial": ""
+    },
+    {
+      "key": "title",
+      "label": "Título do treinamento",
+      "type": "text",
+      "required": true,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "description",
+      "label": "Descrição",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "content_html",
+      "label": "Conteúdo em texto",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "step_id",
+      "label": "ID de etapa do mesmo programa (opcional)",
+      "type": "text",
+      "required": false,
+      "max": 64,
+      "initial": ""
+    },
+    {
+      "key": "content_type",
+      "label": "Formato",
+      "type": "text",
+      "required": false,
+      "max": 30,
+      "initial": "text"
+    },
+    {
+      "key": "completion_criteria",
+      "label": "Critério de conclusão",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "sort_order",
+      "label": "Ordem",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 10000,
+      "initial": "0"
+    },
+    {
+      "key": "is_required",
+      "label": "Obrigatório",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    }
+  ],
+  "products": [
+    {
+      "key": "product_id",
+      "label": "Produto do catálogo",
+      "type": "product",
+      "required": true,
+      "initial": ""
+    },
+    {
+      "key": "title",
+      "label": "Título do guia",
+      "type": "text",
+      "required": true,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "audience",
+      "label": "Público e necessidades",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "benefits",
+      "label": "Benefícios e características verificáveis",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "objections",
+      "label": "Objeções e respostas",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "pitch",
+      "label": "Argumentação comercial",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "review_notes",
+      "label": "Pontos a validar",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    }
+  ],
+  "materials": [
+    {
+      "key": "title",
+      "label": "Título",
+      "type": "text",
+      "required": true,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "type",
+      "label": "Formato",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "image": "Imagem",
+        "video": "Vídeo",
+        "text": "Texto",
+        "link": "Link"
+      },
+      "initial": "image"
+    },
+    {
+      "key": "category",
+      "label": "Categoria",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "promo": "Promoção",
+        "story": "Stories",
+        "reels": "Reels",
+        "banner": "Banner"
+      },
+      "initial": "promo"
+    },
+    {
+      "key": "channel",
+      "label": "Canal",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "geral": "Geral",
+        "instagram": "Instagram",
+        "whatsapp": "WhatsApp"
+      },
+      "initial": "geral"
+    },
+    {
+      "key": "program_id",
+      "label": "Programa",
+      "type": "program",
+      "required": false,
+      "initial": ""
+    },
+    {
+      "key": "product_id",
+      "label": "Produto",
+      "type": "product",
+      "required": false,
+      "initial": ""
+    },
+    {
+      "key": "region",
+      "label": "Região",
+      "type": "text",
+      "required": false,
+      "max": 120,
+      "initial": ""
+    },
+    {
+      "key": "copy_text",
+      "label": "Texto de divulgação",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "gallery_item_id",
+      "label": "Referência privada de mídia (ID para revisar)",
+      "type": "text",
+      "required": false,
+      "max": 64,
+      "initial": ""
+    },
+    {
+      "key": "sort_order",
+      "label": "Ordem",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 10000,
+      "initial": "0"
+    },
+    {
+      "key": "is_active",
+      "label": "Disponibilidade proposta",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    }
+  ],
+  "learning": [
+    {
+      "key": "title",
+      "label": "Título do módulo",
+      "type": "text",
+      "required": true,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "slug",
+      "label": "Identificador",
+      "type": "text",
+      "required": false,
+      "max": 60,
+      "initial": ""
+    },
+    {
+      "key": "module_type",
+      "label": "Tipo",
+      "type": "text",
+      "required": false,
+      "max": 40,
+      "initial": "programa"
+    },
+    {
+      "key": "program_id",
+      "label": "Programa",
+      "type": "program",
+      "required": false,
+      "initial": ""
+    },
+    {
+      "key": "content_html",
+      "label": "Conteúdo em texto",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "gallery_item_id",
+      "label": "Referência de mídia (ID para revisar)",
+      "type": "text",
+      "required": false,
+      "max": 64,
+      "initial": ""
+    },
+    {
+      "key": "region",
+      "label": "Região",
+      "type": "text",
+      "required": false,
+      "max": 120,
+      "initial": ""
+    },
+    {
+      "key": "sort_order",
+      "label": "Ordem",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 10000,
+      "initial": "0"
+    },
+    {
+      "key": "is_required",
+      "label": "Obrigatório",
+      "type": "boolean",
+      "required": true,
+      "initial": "false"
+    }
+  ],
+  "messages": [
+    {
+      "key": "title",
+      "label": "Nome do modelo",
+      "type": "text",
+      "required": true,
+      "max": 160,
+      "initial": ""
+    },
+    {
+      "key": "program_id",
+      "label": "Programa (opcional)",
+      "type": "program",
+      "required": false,
+      "initial": ""
+    },
+    {
+      "key": "message_step",
+      "label": "Etapa (0 = Opt-in, 1–8 = C1–C8)",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 8,
+      "initial": "1"
+    },
+    {
+      "key": "trigger_result",
+      "label": "Condição",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "optin": "Opt-in",
+        "start": "Início",
+        "no_answer": "Não respondeu",
+        "auto_reply": "Resposta automática",
+        "replied": "Respondeu",
+        "waiting": "Aguardando retorno",
+        "negotiating": "Negociação",
+        "busy": "Ocupado",
+        "voicemail": "Caixa postal",
+        "callback_requested": "Retorno solicitado"
+      },
+      "initial": "start"
+    },
+    {
+      "key": "body",
+      "label": "Texto do modelo",
+      "type": "long",
+      "required": true,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "is_active",
+      "label": "Disponibilidade proposta",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    }
+  ],
+  "distribution": [
+    {
+      "key": "program_id",
+      "label": "Programa",
+      "type": "program",
+      "required": false,
+      "initial": ""
+    },
+    {
+      "key": "is_enabled",
+      "label": "Ativar distribuição (proposta)",
+      "type": "boolean",
+      "required": true,
+      "initial": "false"
+    },
+    {
+      "key": "auto_enqueue_capture",
+      "label": "Enfileirar capturas (proposta)",
+      "type": "boolean",
+      "required": true,
+      "initial": "false"
+    },
+    {
+      "key": "auto_send_initial_message",
+      "label": "Mensagem inicial automática (proposta)",
+      "type": "boolean",
+      "required": true,
+      "initial": "false"
+    },
+    {
+      "key": "max_daily_per_affiliate",
+      "label": "Limite diário por afiliado",
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 1000,
+      "initial": "20"
+    },
+    {
+      "key": "per_instance_daily_limit",
+      "label": "Limite diário por instância",
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 1000,
+      "initial": "40"
+    },
+    {
+      "key": "per_instance_hourly_limit",
+      "label": "Limite horário por instância",
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 200,
+      "initial": "10"
+    },
+    {
+      "key": "per_instance_minute_limit",
+      "label": "Limite por minuto",
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 60,
+      "initial": "1"
+    },
+    {
+      "key": "per_instance_min_interval_seconds",
+      "label": "Intervalo mínimo em segundos",
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 86400,
+      "initial": "60"
+    },
+    {
+      "key": "per_instance_jitter_seconds",
+      "label": "Variação em segundos",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 3600,
+      "initial": "15"
+    },
+    {
+      "key": "initial_message_template",
+      "label": "Mensagem inicial",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "followup_enabled",
+      "label": "Follow-up (proposta)",
+      "type": "boolean",
+      "required": true,
+      "initial": "false"
+    },
+    {
+      "key": "followup_delays_hours_json",
+      "label": "Intervalos em horas (lista JSON)",
+      "type": "text",
+      "required": false,
+      "max": 300,
+      "initial": "[48,72,72,96,96,96,120]"
+    },
+    {
+      "key": "followup_message_template",
+      "label": "Texto de follow-up",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "require_whatsapp_connected",
+      "label": "Exigir conexão",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    },
+    {
+      "key": "require_training_complete",
+      "label": "Exigir treinamento",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    },
+    {
+      "key": "require_terms_accepted",
+      "label": "Exigir termos aceitos",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    },
+    {
+      "key": "require_pix_key",
+      "label": "Exigir chave Pix",
+      "type": "boolean",
+      "required": true,
+      "initial": "false"
+    },
+    {
+      "key": "allowed_regions_json",
+      "label": "Regiões permitidas (lista JSON)",
+      "type": "text",
+      "required": false,
+      "max": 500,
+      "initial": ""
+    },
+    {
+      "key": "allowed_niches_json",
+      "label": "Nichos permitidos (lista JSON)",
+      "type": "text",
+      "required": false,
+      "max": 500,
+      "initial": ""
+    }
+  ],
+  "domains": [
+    {
+      "key": "label",
+      "label": "Nome do domínio",
+      "type": "text",
+      "required": true,
+      "max": 120,
+      "initial": ""
+    },
+    {
+      "key": "domain",
+      "label": "Domínio",
+      "type": "domain",
+      "required": true,
+      "max": 190,
+      "initial": ""
+    },
+    {
+      "key": "path_template",
+      "label": "Modelo de caminho",
+      "type": "path",
+      "required": true,
+      "max": 500,
+      "initial": "/?ref={{code}}&cupom={{coupon}}"
+    },
+    {
+      "key": "store_handoff_url",
+      "label": "URL HTTPS de destino (opcional)",
+      "type": "url",
+      "required": false,
+      "max": 500,
+      "initial": ""
+    },
+    {
+      "key": "sort_order",
+      "label": "Ordem",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 10000,
+      "initial": "0"
+    },
+    {
+      "key": "is_active",
+      "label": "Disponibilidade proposta",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    }
+  ],
+  "ranking": [
+    {
+      "key": "title",
+      "label": "Título do desafio",
+      "type": "text",
+      "required": true,
+      "max": 180,
+      "initial": ""
+    },
+    {
+      "key": "program_id",
+      "label": "Programa",
+      "type": "program",
+      "required": false,
+      "initial": ""
+    },
+    {
+      "key": "description",
+      "label": "Descrição",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "rules_text",
+      "label": "Regras",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "challenge_type",
+      "label": "Tipo",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "first_to": "Primeiros a atingir",
+        "ranking": "Ranking",
+        "threshold": "Meta"
+      },
+      "initial": "first_to"
+    },
+    {
+      "key": "metric",
+      "label": "Métrica",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "sales_gmv": "Volume de vendas",
+        "sales_count": "Vendas",
+        "commission": "Comissão",
+        "clicks": "Cliques",
+        "conversions": "Conversões",
+        "claims": "Oportunidades"
+      },
+      "initial": "sales_gmv"
+    },
+    {
+      "key": "target_value",
+      "label": "Meta",
+      "type": "decimal",
+      "required": true,
+      "min": 0.01,
+      "max": 100000000,
+      "initial": "1000"
+    },
+    {
+      "key": "prize_label",
+      "label": "Nome do prêmio",
+      "type": "text",
+      "required": false,
+      "max": 200,
+      "initial": ""
+    },
+    {
+      "key": "prize_description",
+      "label": "Descrição do prêmio",
+      "type": "long",
+      "required": false,
+      "max": 6000,
+      "initial": ""
+    },
+    {
+      "key": "max_winners",
+      "label": "Máximo de vencedores",
+      "type": "integer",
+      "required": true,
+      "min": 1,
+      "max": 1000,
+      "initial": "1"
+    },
+    {
+      "key": "requires_acceptance",
+      "label": "Exigir aceite",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    },
+    {
+      "key": "starts_at",
+      "label": "Início (ISO UTC)",
+      "type": "date",
+      "required": false,
+      "max": 500,
+      "initial": ""
+    },
+    {
+      "key": "ends_at",
+      "label": "Fim (ISO UTC)",
+      "type": "date",
+      "required": false,
+      "max": 500,
+      "initial": ""
+    },
+    {
+      "key": "eligibility_require_active",
+      "label": "Exigir status ativo",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    },
+    {
+      "key": "eligibility_min_sales",
+      "label": "Vendas mínimas",
+      "type": "integer",
+      "required": true,
+      "min": 0,
+      "max": 100000,
+      "initial": "0"
+    }
+  ],
+  "push_events": [
+    {
+      "key": "event_key",
+      "label": "Chave do evento",
+      "type": "text",
+      "required": true,
+      "max": 120,
+      "initial": ""
+    },
+    {
+      "key": "title_template",
+      "label": "Título da notificação",
+      "type": "text",
+      "required": true,
+      "max": 200,
+      "initial": ""
+    },
+    {
+      "key": "body_template",
+      "label": "Mensagem",
+      "type": "long",
+      "required": true,
+      "max": 2000,
+      "initial": ""
+    },
+    {
+      "key": "deep_link",
+      "label": "Destino interno",
+      "type": "text",
+      "required": false,
+      "max": 500,
+      "initial": "ranking"
+    },
+    {
+      "key": "priority",
+      "label": "Prioridade",
+      "type": "text",
+      "required": false,
+      "max": 20,
+      "initial": "normal"
+    },
+    {
+      "key": "is_enabled",
+      "label": "Disponibilidade proposta",
+      "type": "boolean",
+      "required": true,
+      "initial": "true"
+    }
+  ],
+  "push_campaigns": [
+    {
+      "key": "title",
+      "label": "Título",
+      "type": "text",
+      "required": true,
+      "max": 200,
+      "initial": ""
+    },
+    {
+      "key": "body",
+      "label": "Mensagem",
+      "type": "long",
+      "required": true,
+      "max": 2000,
+      "initial": ""
+    },
+    {
+      "key": "deep_link",
+      "label": "Destino interno",
+      "type": "text",
+      "required": false,
+      "max": 500,
+      "initial": "ranking"
+    },
+    {
+      "key": "cta_label",
+      "label": "Texto do botão",
+      "type": "text",
+      "required": false,
+      "max": 80,
+      "initial": "Abrir"
+    },
+    {
+      "key": "target",
+      "label": "Segmento de audiência",
+      "type": "text",
+      "required": false,
+      "max": 40,
+      "initial": "all_active"
+    },
+    {
+      "key": "program_id",
+      "label": "Programa",
+      "type": "program",
+      "required": false,
+      "initial": ""
+    },
+    {
+      "key": "trigger_type",
+      "label": "Gatilho",
+      "type": "choice",
+      "required": true,
+      "options": {
+        "manual": "Manual",
+        "schedule": "Agendado (proposta)",
+        "behavior": "Por comportamento"
+      },
+      "initial": "manual"
+    },
+    {
+      "key": "scheduled_at",
+      "label": "Data proposta (ISO UTC)",
+      "type": "date",
+      "required": false,
+      "max": 500,
+      "initial": ""
+    },
+    {
+      "key": "behavior_event",
+      "label": "Evento de comportamento",
+      "type": "text",
+      "required": false,
+      "max": 120,
+      "initial": "affiliate.challenge.available"
+    }
+  ]
+}

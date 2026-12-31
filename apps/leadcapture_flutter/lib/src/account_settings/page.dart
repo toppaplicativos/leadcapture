@@ -329,6 +329,12 @@ class _AccountSettingsPageState extends State<AccountSettingsPage> {
             style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
           ),
         ),
+        IconButton(
+          key: const Key('organization-management-native'),
+          tooltip: 'Gerenciar organização',
+          onPressed: () => navigate('/configuracoes/organizacao'),
+          icon: const Icon(Icons.business_center_outlined),
+        ),
         ConstrainedBox(
           constraints: BoxConstraints(maxWidth: compact ? 140 : 270),
           child: TextButton.icon(

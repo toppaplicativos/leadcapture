@@ -43,7 +43,13 @@ test('actual Express endpoint requires exact header, active entitlement and owne
  '../middleware/brandContext':{requireBrandContext:(req,res,next)=>{req.brandId='a';next();}},
  '../services/instanceOwnership':{resolveInstanceAuthScope:req=>({ownerUserId:'owner-a',actorUserId:'owner-a',isAffiliate:req.headers['x-affiliate']==='yes'})},
  '../services/planEntitlements':{getEntitlements:async()=>({brand:{active:true},maintenance_mode:false,modules:{instagram:true}})},
- '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':mod});
+ '../config/identity':{isPlatformPrincipal:()=>false},'../services/nativeInstagramStudio':mod,
+ '../services/nativeInstagramComposer':{NativeInstagramComposer:class{},ComposerError:class extends Error{}},
+ '../services/nativeInstagramPerformance':{NativeInstagramPerformance:class{}},
+ '../services/nativeInstagramInbox':{NativeInstagramInbox:class{},InboxError:class extends Error{}},
+ '../services/nativeInstagramAssistant':{NativeInstagramAssistant:class{},AssistantError:class extends Error{}},
+ '../services/nativeInstagramVideo':{NativeInstagramVideo:class{},VideoError:class extends Error{}},
+ '../services/nativeInstagramPublishLab':{NativeInstagramPublishLab:class{},PublishLabError:class extends Error{}}});
  const app=express();app.use('/studio',route.default);const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(()=>new Promise(r=>server.close(r)));
  const req=(h={})=>fetch('http://127.0.0.1:'+server.address().port+'/studio/summary',{headers:{authorization:'Bearer fixture',...h}});
  assert.equal((await req()).status,403);assert.equal((await req({'x-brand-id':'b'})).status,403);assert.equal((await req({'x-brand-id':'a','x-affiliate':'yes'})).status,403);

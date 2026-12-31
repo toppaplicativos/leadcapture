@@ -6,7 +6,7 @@ import { BrandMark } from '@/components/BrandMark'
 type Status =
   | { kind: 'loading' }
   | { kind: 'pending'; message: string }
-  | { kind: 'success'; user: { name: string; email: string }; token: string }
+  | { kind: 'success' }
   | { kind: 'error'; message: string }
 
 export function CadastroSucessoPage() {
@@ -37,7 +37,7 @@ export function CadastroSucessoPage() {
           setTimeout(poll, 2500)
           return
         }
-        if (!d.ready || !d.token) {
+        if (!d.ready) {
           setStatus({
             kind: 'pending',
             message: d.message || 'Estamos preparando sua conta...',
@@ -45,9 +45,8 @@ export function CadastroSucessoPage() {
           setTimeout(poll, 2500)
           return
         }
-        // Pago + conta criada → salva token + libera para entrar
-        localStorage.setItem('lead-system-token', d.token)
-        setStatus({ kind: 'success', user: d.user, token: d.token })
+        // O ID do checkout não autentica o cliente. A entrada exige login.
+        setStatus({ kind: 'success' })
       } catch (err: any) {
         if (cancelled) return
         setStatus({ kind: 'error', message: err?.message || 'Erro de rede' })
@@ -81,13 +80,13 @@ export function CadastroSucessoPage() {
                 <CheckCircle2 size={28} strokeWidth={1.75} />
               </span>
               <h1 className="text-[28px] font-bold tracking-[-0.025em] leading-tight">
-                Bem-vindo, {status.user.name.split(' ')[0]}!
+                Sua conta está pronta!
               </h1>
               <p className="text-[15px] text-gray-600 mt-2 leading-relaxed">
-                Pagamento confirmado e conta criada. Enviamos os detalhes para <strong>{status.user.email}</strong>.
+                Pagamento confirmado e conta criada. Entre com suas credenciais para acessar o painel.
               </p>
               <a
-                href="https://app.leadcapture.online/admin"
+                href="https://app.leadcapture.online/login"
                 className="mt-8 inline-flex items-center justify-center gap-2 h-12 px-6 rounded-full bg-gray-900 text-white text-[14px] font-semibold tracking-tight hover:bg-gray-800 transition"
               >
                 Entrar no painel

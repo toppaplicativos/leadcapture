@@ -47,6 +47,16 @@ import 'controller.dart';
 import 'components.dart';
 import 'navigation.dart';
 import 'desktop_navigation.dart';
+import 'organization_routes.dart';
+import '../org_agent_tools/page.dart';
+import '../org_social_pages/page.dart';
+import '../org_club_reviews/page.dart';
+import '../org_operations_pages/page.dart';
+import '../org_infra_pages/page.dart';
+import '../org_generator_pages/page.dart';
+import '../org_account_management/page.dart';
+import '../org_affiliate_management/page.dart';
+import '../org_store_experience/page.dart';
 
 class WorkspaceEntry extends StatefulWidget {
   const WorkspaceEntry({
@@ -55,6 +65,7 @@ class WorkspaceEntry extends StatefulWidget {
     required this.store,
     required this.backend,
     this.verified,
+    this.organizationToolPath,
     this.crm,
     this.radar,
     this.inbox,
@@ -87,6 +98,7 @@ class WorkspaceEntry extends StatefulWidget {
   final SessionStore store;
   final WorkspaceBackend backend;
   final Session? verified;
+  final String? organizationToolPath;
   final CrmBackend? crm;
   final RadarBackend? radar;
   final InboxBackend? inbox;
@@ -194,7 +206,10 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
     Navigator.of(context).pushNamedAndRemoveUntil(
       '/login',
       (r) => false,
-      arguments: widget.creatives != null
+      arguments: widget.organizationToolPath != null
+          ? (canonicalOrganizationPath(widget.organizationToolPath!) ??
+                "/assistente")
+          : widget.creatives != null
           ? "/criativos"
           : widget.instagramStudio != null
           ? "/instagram"
@@ -269,6 +284,66 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      final path = canonicalOrganizationPath(widget.organizationToolPath ?? '');
+      if (path != null && organizationTools.containsKey(path)) {
+        final session = _session!;
+        return switch (organizationTools[path]!) {
+          OrganizationArea.agent => OrgAgentToolsPage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+          OrganizationArea.social => OrgSocialPagesPage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+          OrganizationArea.club => OrgClubReviewsPage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+          OrganizationArea.operations => OrgOperationsPagesPage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+          OrganizationArea.infrastructure => OrgInfraPagesPage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+          OrganizationArea.generators => OrgGeneratorPagesPage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+          OrganizationArea.accountManagement => OrgAccountManagementPage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+          OrganizationArea.affiliateManagement => OrgAffiliateManagementPage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+          OrganizationArea.storeExperience => OrgStoreExperiencePage(
+            session: session,
+            workspace: widget.backend,
+            toolPath: path,
+            onLogout: _logout,
+          ),
+        };
+      }
       if (widget.creatives != null) {
         return CreativePage(
           session: _session!,

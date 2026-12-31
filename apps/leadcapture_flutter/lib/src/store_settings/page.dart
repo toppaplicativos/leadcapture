@@ -1383,7 +1383,18 @@ class _StoreSettingsPageState extends State<StoreSettingsPage> {
                                 'Identidade, experiência de compra e operação comercial.',
                                 style: TextStyle(color: muted),
                               ),
-                              const SizedBox(height: 20),
+                              const SizedBox(height: 10),
+                              OutlinedButton.icon(
+                                key: const Key('store-experience-native'),
+                                onPressed: ready && !saving && !loading
+                                    ? () => path('/loja/experiencia')
+                                    : null,
+                                icon: const Icon(
+                                  Icons.design_services_outlined,
+                                ),
+                                label: const Text('Experiência da vitrine'),
+                              ),
+                              const SizedBox(height: 14),
                               Wrap(
                                 spacing: 8,
                                 runSpacing: 6,

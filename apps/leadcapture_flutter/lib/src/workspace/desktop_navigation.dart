@@ -6,6 +6,7 @@ import '../design.dart';
 import '../landing.dart';
 import 'api.dart';
 import 'navigation.dart';
+import 'organization_routes.dart';
 
 enum DesktopMenuMode { agentic, icons, expanded }
 
@@ -280,31 +281,7 @@ bool desktopToolAllowed(WorkspaceAccess? access, WorkspaceTool tool) {
 }
 
 bool isNativeWorkspacePath(String path) =>
-    path == '/assistente' ||
-    path == '/leads' ||
-    path == '/busca' ||
-    path == '/mensagens' ||
-    path == '/whatsapp' ||
-    path == '/clientes' ||
-    path == '/dashboard' ||
-    path == '/produtos' ||
-    path == '/estoque' ||
-    path == '/pedidos' ||
-    path == '/tirar-pedido' ||
-    path == '/loja' ||
-    path == '/pagamentos' ||
-    path == '/frete' ||
-    path == '/cupons' ||
-    path == '/notificacoes' ||
-    path == '/campanhas' ||
-    path == '/automacoes' ||
-    path == '/fluxos' ||
-    path == '/afiliados' ||
-    path == '/criativos' ||
-    path == '/instagram' ||
-    path == '/configuracoes' ||
-    path == '/galeria' ||
-    path == '/privacidade/solicitacoes';
+    canonicalOrganizationPath(path) != null;
 
 /// Direct navigation never sends an AI command, and an unmigrated route
 /// always opens the existing web app only after an explicit click.
@@ -323,13 +300,24 @@ Future<void> openDesktopDestination(
       (!isNativeWorkspacePath(path) && legacyPath(path) == null)) {
     return;
   }
+  final native = canonicalOrganizationPath(path);
+  final parent = switch (native) {
+    '/estoque/acessos' => '/estoque',
+    '/criativos/avancado' => '/criativos',
+    '/afiliados/gestao' => '/afiliados',
+    '/loja/experiencia' => '/loja',
+    '/configuracoes/organizacao' => '/configuracoes',
+    _ => native ?? path,
+  };
   final tools = desktopAllTools;
-  final matching = tools.where((tool) => tool.path == path);
+  final matching = tools.where((tool) => tool.path == parent);
   if (matching.isEmpty || !desktopToolAllowed(access, matching.first)) return;
   if (isNativeWorkspacePath(path)) {
     if (confirmLeave != null && !await confirmLeave()) return;
     if (!context.mounted) return;
-    Navigator.of(context).pushReplacementNamed(path, arguments: session);
+    Navigator.of(
+      context,
+    ).pushReplacementNamed(native ?? path, arguments: session);
     return;
   }
   final open = await showDialog<bool>(

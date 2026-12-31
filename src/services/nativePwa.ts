@@ -17,6 +17,7 @@ const theme=(s:PublicStoreIdentity)=>/^#[0-9a-f]{6}$/i.test(s.primary||"")?s.pri
 const home=(slug:string)=>"/vitrine/"+slug+"/";
 const productPath=(slug:string,product:string)=>home(slug)+"produto/"+product;
 const orderPath=(slug:string)=>home(slug)+"pedido";
+export type StorePageKind="store"|"product"|"tracking"|"cart"|"checkout"|"club";
 const assets=(slug:string)=>"/pwa-native/store/"+slug;
 const iconPath=(slug:string,size:192|512,maskable=false)=>assets(slug)+"/icons/"+size+(maskable?"-maskable":"")+".png";
 const manifestPath=(slug:string)=>assets(slug)+"/manifest.webmanifest";
@@ -66,22 +67,23 @@ function replaceBlock(html:string,start:string,end:string,value:string){
  if(a<0||b<=a||html.indexOf(start,a+start.length)>=0||html.indexOf(end,b+end.length)>=0)throw Error("invalid_shell");
  return html.slice(0,a+start.length)+value+html.slice(b);
 }
-export function renderStoreHtml(template:string,origin:string,page:StorePageIdentity,kind:"store"|"product"|"tracking",query=new URLSearchParams()){
+export function renderStoreHtml(template:string,origin:string,page:StorePageIdentity,kind:StorePageKind,query=new URLSearchParams()){
  const {store,product}=page;
  if(!validSlug(store.slug)||!store.name||kind==="product"&&(!product||!validSlug(product.slug)))throw Error("invalid_page");
- const tracking=kind==="tracking",p=kind==="product"?product:null;
- const title=tracking?"Acompanhar pedido · "+plain(store.name,100):p?plain(p.name,150)+" · "+plain(store.name,100):plain(store.name,150)+" · Loja oficial";
- const description=tracking?"Consulte o andamento do seu pedido por código seguro.":plain(p?.description||store.description,260)||"Conheça os produtos e serviços disponíveis na loja.";
- const canonical=new URL(tracking?orderPath(store.slug):p?productPath(store.slug,p.slug):home(store.slug),origin).href;
- const safeImage=tracking?null:publicImage(p?.images?.[0]||store.cover||store.logo);
+ const tracking=kind==="tracking",privatePage=tracking||kind==="cart"||kind==="checkout"||kind==="club",p=kind==="product"?product:null;
+ const section=tracking?"Acompanhar pedido":kind==="cart"?"Sacola":kind==="checkout"?"Finalizar pedido":kind==="club"?"Clube":null;
+ const title=section?section+" · "+plain(store.name,100):p?plain(p.name,150)+" · "+plain(store.name,100):plain(store.name,150)+" · Loja oficial";
+ const description=tracking?"Consulte o andamento do seu pedido por código seguro.":privatePage?"Continue na experiência da loja.":plain(p?.description||store.description,260)||"Conheça os produtos e serviços disponíveis na loja.";
+ const canonical=new URL(canonicalStorePath(page,kind),origin).href;
+ const safeImage=privatePage?null:publicImage(p?.images?.[0]||store.cover||store.logo);
  const image=safeImage?new URL(safeImage,origin).href:null;
- const install=store.pwa_enabled&&!tracking;
+ const install=store.pwa_enabled&&!privatePage;
  const head=[
   '<title>'+esc(title)+'</title>',
   '<meta name="description" content="'+esc(description)+'">',
   '<meta name="theme-color" content="'+theme(store)+'">',
   '<meta name="apple-mobile-web-app-title" content="'+esc(plain(store.name,22))+'">',
-  '<meta name="robots" content="'+(tracking?"noindex,nofollow":"index,follow")+'">',
+  '<meta name="robots" content="'+(privatePage?"noindex,nofollow":"index,follow")+'">',
   '<link rel="canonical" href="'+esc(canonical)+'">',
   '<meta property="og:title" content="'+esc(title)+'">',
   '<meta property="og:description" content="'+esc(description)+'">',
@@ -95,7 +97,7 @@ export function renderStoreHtml(template:string,origin:string,page:StorePageIden
  const content='<main id="lc-entry-preview" class="lc-entry-preview"><section class="lc-entry-panel">'+
   (install?'<img class="lc-entry-icon" src="'+iconPath(store.slug,192)+'" width="60" height="60" alt="">':'')+
   '<p class="lc-entry-eyebrow">'+(tracking?"PEDIDOS":"LOJA OFICIAL")+'</p>'+
-  '<h1>'+esc(tracking?"Acompanhar pedido":p?plain(p.name,150):plain(store.name,150))+'</h1>'+
+  '<h1>'+esc(section??(p?plain(p.name,150):plain(store.name,150)))+'</h1>'+
   '<p>'+esc(description)+'</p>'+
   (tracking?'':'<a href="'+esc(home(store.slug)+publicReferralSuffix(query))+'">Ver vitrine</a>')+
   '<p class="lc-entry-loading" role="status">Carregando experiência da loja…</p></section></main>';
@@ -103,11 +105,12 @@ export function renderStoreHtml(template:string,origin:string,page:StorePageIden
 }
 
 export function parseStorePath(path:string){
- const m=path.match(/^\/vitrine\/([a-z0-9-]{1,140})(?:\/(produto)\/([a-z0-9-]{1,140})|\/(pedido))?\/?$/);
+ // Only slugs and known public suffixes; /loja itself remains private organization.
+ const m=path.match(/^\/(?:vitrine|loja|catalogo)\/([a-z0-9-]{1,140})(?:\/(produto)\/([a-z0-9-]{1,140})|\/(pedido|historico|sacola|cart|checkout|clube))?\/?$/);
  if(!m||!validSlug(m[1])||m[2]&&!validSlug(m[3]))return null;
- return {slug:m[1],productSlug:m[2]?m[3]:undefined,kind:(m[4]?"tracking":m[2]?"product":"store") as "tracking"|"product"|"store"};
+ const kind:StorePageKind=m[2]?"product":m[4]==="pedido"||m[4]==="historico"?"tracking":m[4]==="cart"||m[4]==="sacola"?"cart":m[4]==="checkout"?"checkout":m[4]==="clube"?"club":"store";
+ return {slug:m[1],productSlug:m[2]?m[3]:undefined,kind};
 }
-export function canonicalStorePath(page:StorePageIdentity,kind:"store"|"product"|"tracking"){
- return kind==="tracking"?orderPath(page.store.slug):kind==="product"?productPath(page.store.slug,page.product!.slug):home(page.store.slug);
+export function canonicalStorePath(page:StorePageIdentity,kind:StorePageKind){
+ return kind==="tracking"?orderPath(page.store.slug):kind==="product"?productPath(page.store.slug,page.product!.slug):kind==="cart"?home(page.store.slug)+"sacola":kind==="checkout"?home(page.store.slug)+"checkout":kind==="club"?home(page.store.slug)+"clube":home(page.store.slug);
 }
-

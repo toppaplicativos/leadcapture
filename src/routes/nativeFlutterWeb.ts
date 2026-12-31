@@ -5,7 +5,7 @@ import {validSlug} from "../services/nativeStorefront";
 import {publicReferralQuery} from "../services/publicReferralQuery";
 import {readStorePage,readBrandAsset,StorePageReader,PublicAssetReader,manifestFor,renderPwaIcon,renderStoreHtml,parseStorePath,canonicalStorePath} from "../services/nativePwa";
 
-const shellRoutes=new Set(["/","/inicio","/login","/planos","/assistente","/leads","/busca","/mensagens","/whatsapp","/clientes","/dashboard","/pedidos","/produtos","/estoque","/tirar-pedido","/loja","/pagamentos","/frete","/cupons","/notificacoes","/instagram","/index.html"]);
+const shellRoutes=new Set(["/","/inicio","/lp","/login","/planos","/cadastro","/cadastro/sucesso","/brand-onboarding","/assistente","/admin","/leads","/busca","/radar-login","/mensagens","/whatsapp","/clientes","/dashboard","/pedidos","/produtos","/estoque","/estoque/acessos","/afiliados/gestao","/loja/experiencia","/configuracoes/organizacao","/tirar-pedido","/loja","/pagamentos","/frete","/cupons","/notificacoes","/campanhas","/campanha","/automacoes","/fluxos","/afiliados","/instagram","/criativos","/creative","/criativos/avancado","/video-studio","/configuracoes","/galeria","/privacidade","/privacidade/solicitacoes","/privacy","/privacy/policy","/agente","/habilidades","/skills","/atendente","/facebook","/emails","/clube","/avaliacoes","/administrativo","/contabilidade","/entregas","/mob","/dominio","/provedores-ia","/design","/index.html"]);
 const files=new Set(["/main.dart.js","/flutter_bootstrap.js","/flutter.js","/manifest.json","/favicon.png","/version.json","/lc-shell-worker.js","/lc-install.js","/lc-entry.css"]);
 const validMarketingQuery=["utm_source","utm_medium","utm_campaign","utm_content","utm_term"];
 function originalQuery(req:Request){return new URL(req.originalUrl,"https://preview.invalid").searchParams;}
@@ -60,7 +60,7 @@ export function createNativeFlutterWebRouter(config:NativeWebConfig){
    return res.type("png").send(await renderPwaIcon(page.store,Number(match[1]) as 192|512,!!match[2],asset));
   }catch{return res.status(503).end();}
  });
- router.get(["/vitrine","/vitrine/*"],async(req,res)=>{
+ router.get(["/vitrine","/vitrine/*","/loja/*","/catalogo/*"],async(req,res)=>{
   const route=parseStorePath(req.path);
   if(!route)return res.status(404).type("text/plain").send("Vitrine não encontrada.");
   try{
@@ -69,7 +69,7 @@ export function createNativeFlutterWebRouter(config:NativeWebConfig){
    const target=canonicalStorePath(page,route.kind);
    // Existing public URLs without trailing slash and saved slug aliases work.
    // Tracking codes are fragments and never get into server redirects or HTML.
-   if(req.path!==target)return res.redirect(302,target+redirectQuery(req,route.kind==="tracking"));
+   if(req.path!==target)return res.redirect(302,target+redirectQuery(req,route.kind==="tracking")+(/\/historico\/?$/.test(req.path)?"#":""));
    return res.type("html").send(renderStoreHtml(template,origin.origin,page,route.kind,originalQuery(req)));
   }catch{return res.status(503).type("html").send("<!doctype html><html lang=pt-BR><meta charset=utf-8><title>Vitrine temporariamente indisponível</title><h1>Não foi possível carregar a loja</h1><p>Tente novamente em instantes.</p></html>");}
  });

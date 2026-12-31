@@ -12,7 +12,7 @@ self.addEventListener('activate', event => {
     await self.clients.claim();
   })());
 });
-const entryRoutes = new Set(['', 'inicio', 'login', 'planos', 'assistente', 'leads', 'busca', 'mensagens', 'whatsapp', 'clientes', 'dashboard', 'pedidos', 'produtos', 'estoque', 'tirar-pedido', 'loja', 'pagamentos', 'frete', 'cupons', 'notificacoes', 'campanhas', 'automacoes', 'fluxos', 'afiliados', 'instagram', 'radar-login', 'configuracoes', 'galeria', 'privacidade', 'privacidade/solicitacoes']);
+const entryRoutes = new Set(["","inicio","lp","login","planos","cadastro","cadastro/sucesso","brand-onboarding","assistente","admin","leads","busca","radar-login","mensagens","whatsapp","clientes","dashboard","pedidos","produtos","estoque","estoque/acessos","afiliados/gestao","loja/experiencia","configuracoes/organizacao","tirar-pedido","loja","pagamentos","frete","cupons","notificacoes","campanhas","campanha","automacoes","fluxos","afiliados","instagram","criativos","creative","criativos/avancado","video-studio","configuracoes","galeria","privacidade","privacidade/solicitacoes","privacy","privacy/policy","agente","habilidades","skills","atendente","facebook","emails","clube","avaliacoes","administrativo","contabilidade","entregas","mob","dominio","provedores-ia","design"]);
 const staticFiles = new Set(['index.html','main.dart.js','flutter_bootstrap.js','flutter.js','manifest.json','favicon.png','version.json','lc-install.js','lc-entry.css']);
 self.addEventListener('fetch', event => {
   const request = event.request;
@@ -20,7 +20,7 @@ self.addEventListener('fetch', event => {
   const url = new URL(request.url);
   if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname) || url.search) return;
   const path = url.pathname.slice(scope.pathname.length).replace(/\/$/, '');
-  if (request.mode === 'navigate' && (entryRoutes.has(path) || /^vitrine\/[a-z0-9-]{1,140}(?:\/produto\/[a-z0-9-]{1,140}|\/pedido)?$/.test(path))) {
+  if (request.mode === 'navigate' && (entryRoutes.has(path) || /^(?:vitrine|loja|catalogo)\/[a-z0-9-]{1,140}(?:\/produto\/[a-z0-9-]{1,140}|\/(?:pedido|historico|sacola|cart|checkout|clube))?$/.test(path))) {
     event.respondWith(fetch(request).catch(async () => (await (await caches.open(cacheName)).match(shell)) || Response.error()));
     return;
   }

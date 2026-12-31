@@ -579,6 +579,17 @@ class _CreativePageState extends State<CreativePage> {
               label: const Text('Central de geração'),
             ),
           ),
+          Padding(
+            padding: const EdgeInsets.only(top: 8),
+            child: OutlinedButton.icon(
+              key: const Key('creative-advanced-native'),
+              onPressed: () => Navigator.of(
+                context,
+              ).pushNamed('/criativos/avancado', arguments: widget.session),
+              icon: const Icon(Icons.tune_outlined),
+              label: const Text('Estúdio avançado'),
+            ),
+          ),
           if (!wide)
             Padding(
               padding: const EdgeInsets.only(top: 12),

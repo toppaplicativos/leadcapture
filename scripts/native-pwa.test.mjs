@@ -92,6 +92,19 @@ test('preview Express host guard, canonical public pages, private routes, manife
   assert.equal((await get('/vitrine/aurora/produto/absent')).status,404);
   const tracking=await get('/vitrine/aurora/pedido');assert.equal(tracking.headers.get('referrer-policy'),'no-referrer');assert.ok(!(await tracking.text()).includes('rel="manifest"'));
   const shell=await get('/frete');assert.equal(shell.status,200);const instagram=await get('/instagram');assert.equal(instagram.status,200);assert.equal(instagram.headers.get('cache-control'),'no-store');
+  const orgPaths=Array.from(readFileSync(new URL('../frontend/src/routes/adminRoutes.tsx',import.meta.url),'utf8').matchAll(/<Route path="([^"]+)"/g),m=>m[1]);
+  for(const path of orgPaths){const r=await get(path);assert.equal(r.status,200,path);assert.equal(r.headers.get('cache-control'),'no-store',path);}
+  for(const [from,to] of [
+    ['/loja/aurora-antiga','/vitrine/aurora/'],
+    ['/catalogo/aurora-antiga/produto/kit?ref=QA&secret=private','/vitrine/aurora/produto/kit?ref=QA'],
+    ['/loja/aurora-antiga/checkout?ref=QA&email=private','/vitrine/aurora/checkout?ref=QA'],
+    ['/catalogo/aurora-antiga/historico?ref=QA&phone=private','/vitrine/aurora/pedido#'],
+    ['/loja/aurora-antiga/cart','/vitrine/aurora/sacola'],
+    ['/catalogo/aurora-antiga/clube','/vitrine/aurora/clube']
+  ]){const r=await get(from);assert.equal(r.status,302,from);assert.equal(r.headers.get('location'),to);}
+  for(const path of ['/vitrine/aurora/sacola','/vitrine/aurora/checkout','/vitrine/aurora/clube']){const r=await get(path);assert.equal(r.status,200,path);const html=await r.text();assert.ok(html.includes('noindex,nofollow'));assert.ok(!html.includes('rel="manifest"'));}
+  assert.equal((await get('/loja/aurora/unknown')).status,404);assert.equal((await get('/catalogo/aurora/produto/absent')).status,404);
+
   const index=await get('/index.html');assert.ok(!(await index.text()).includes('Aurora Studio'));
   assert.equal((await get('/unknown')).status,404);
   // Different Host never intercepts existing web app.

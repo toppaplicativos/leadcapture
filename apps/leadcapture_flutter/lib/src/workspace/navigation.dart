@@ -268,6 +268,11 @@ String? legacyPath(String raw) {
     '/creative',
     '/design',
     '/criativos/avancado',
+    '/estoque/acessos',
+    '/afiliados/gestao',
+    '/loja/experiencia',
+    '/configuracoes/organizacao',
+    '/mob',
   };
   if (special.contains(uri.path) ||
       toolGroups.values.expand((x) => x).any((x) => x.path == uri.path)) {

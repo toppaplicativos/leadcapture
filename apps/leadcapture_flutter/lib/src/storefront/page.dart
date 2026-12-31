@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import '../landing.dart' show openExisting;
+import 'public_legacy_handoff.dart';
 import 'api.dart';
 import 'controller.dart';
 import 'checkout.dart';
@@ -21,6 +21,7 @@ class StorefrontPage extends StatefulWidget {
     this.storage = const SecureShoppingStore(),
     this.shared,
     this.referral = const StorefrontReferral(),
+    this.initialCart = false,
   });
   final String slug;
   final String? productSlug;
@@ -28,6 +29,7 @@ class StorefrontPage extends StatefulWidget {
   final ShoppingStore storage;
   final ShopController? shared;
   final StorefrontReferral referral;
+  final bool initialCart;
   @override
   State<StorefrontPage> createState() => _StorefrontPageState();
 }
@@ -40,14 +42,28 @@ class _StorefrontPageState extends State<StorefrontPage> {
   String category = 'Todos', search = '', sort = 'Destaques';
   String? collectionId;
   int visible = 24, photo = 0;
+  bool _initialCartOpened = false;
   @override
   void initState() {
     super.initState();
+    if (widget.initialCart) shop.addListener(_maybeOpenInitialCart);
     if (widget.shared == null) shop.load();
+    if (widget.initialCart) _maybeOpenInitialCart();
+  }
+
+  void _maybeOpenInitialCart() {
+    if (!mounted || _initialCartOpened || shop.loading || shop.data == null) {
+      return;
+    }
+    _initialCartOpened = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && !shop.loading && shop.data != null) _cart();
+    });
   }
 
   @override
   void dispose() {
+    if (widget.initialCart) shop.removeListener(_maybeOpenInitialCart);
     _search.dispose();
     if (widget.shared == null) shop.dispose();
     super.dispose();
@@ -61,7 +77,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
     return c.computeLuminance() > .30 ? Color.lerp(c, Colors.black, .55)! : c;
   }
 
-  String get base => '/vitrine/${widget.slug}';
+  String get base => '/vitrine/${shop.data?.store.slug ?? widget.slug}';
   String? legacy([String suffix = '']) {
     // Handoff uses the canonical identity returned by the exact store API.
     final slug = shop.data?.store.slug ?? widget.slug;
@@ -78,7 +94,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
       );
       return;
     }
-    await openExisting(ctx, path);
+    await openLegacyPublicStore(ctx, path);
   }
 
   void detail(StoreProduct p) => Navigator.pushNamed(
@@ -87,8 +103,10 @@ class _StorefrontPageState extends State<StorefrontPage> {
     arguments: StorefrontLaunch(shop),
   );
   void goHome() {
-    if (widget.productSlug != null) {
-      if (widget.shared != null && Navigator.canPop(context)) {
+    if (widget.initialCart || widget.productSlug != null) {
+      if (!widget.initialCart &&
+          widget.shared != null &&
+          Navigator.canPop(context)) {
         Navigator.pop(context);
       } else {
         Navigator.pushReplacementNamed(
@@ -332,7 +350,7 @@ class _StorefrontPageState extends State<StorefrontPage> {
             ),
             child: Row(
               children: [
-                if (widget.productSlug != null)
+                if (widget.productSlug != null || widget.initialCart)
                   IconButton(
                     tooltip: 'Voltar à vitrine',
                     onPressed: goHome,

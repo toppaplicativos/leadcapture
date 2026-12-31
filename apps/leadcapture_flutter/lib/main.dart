@@ -30,13 +30,16 @@ import 'src/creatives/api.dart';
 import 'src/privacy/api.dart';
 import 'src/privacy/page.dart';
 import 'src/notifications/bell.dart';
-import 'src/storefront/page.dart';
-import 'src/storefront/referral.dart';
-import 'src/storefront/tracking.dart';
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'src/storefront/public_destination.dart';
+import 'src/storefront/public_entries.dart';
 import 'src/storefront/controller.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'src/workspace/page.dart';
 import 'src/workspace/desktop_navigation.dart';
+import 'src/workspace/organization_routes.dart';
+import 'src/public_entry/api.dart';
+import 'src/public_entry/onboarding.dart';
+import 'src/public_entry/signup.dart';
 
 void main() {
   configureLocalQa(apiOrigin, radarPilotUrl, radarPilotLogin);
@@ -91,6 +94,8 @@ class LeadCaptureApp extends StatelessWidget {
     this.shoppingStore = const SecureShoppingStore(),
     this.desktopMenuStore = const SecureDesktopMenuStore(),
     this.initialTrackingUri,
+    this.publicEntry,
+    this.intakeMarker = const SecureIntakeMarker(),
   });
   final LeadBackend backend;
   final SessionStore store;
@@ -125,64 +130,55 @@ class LeadCaptureApp extends StatelessWidget {
   final ShoppingStore shoppingStore;
   final DesktopMenuStore desktopMenuStore;
   final Uri? initialTrackingUri;
-  Uri? _validStoreUri(String? name) {
-    var uri = Uri.tryParse(name ?? '');
-    if (uri == null) return null;
-    // Canonical installed store root uses /vitrine/slug/ so its manifest
-    // scope cannot bleed into another slug with the same prefix.
-    if (uri.path.startsWith('/vitrine/') && uri.path.endsWith('/')) {
-      uri = uri.replace(path: uri.path.substring(0, uri.path.length - 1));
-    }
-    final parts = uri.pathSegments;
-    if (parts.length != 2 && parts.length != 3 && parts.length != 4 ||
-        parts.firstOrNull != 'vitrine' ||
-        !validStoreSlug(parts[1]) ||
-        parts.length == 3 && parts[2] != 'pedido' ||
-        parts.length == 4 &&
-            (parts[2] != 'produto' || !validStoreSlug(parts[3]))) {
-      return null;
-    }
-    return uri;
+  final PublicEntryBackend? publicEntry;
+  final IntakeMarker intakeMarker;
+  PublicStoreDestination? _validStoreUri(String? name) =>
+      PublicStoreDestination.parse(name);
+  Route<dynamic>? _storeRoute(RouteSettings settings, {bool initial = false}) =>
+      publicStoreRoute(
+        settings,
+        backend: storefront ?? HttpStorefrontBackend(),
+        shoppingStore: shoppingStore,
+        capturedUri: initial ? initialTrackingUri : null,
+      );
+
+  bool _isPublicEntryUri(String? name) {
+    final u = Uri.tryParse(name ?? '');
+    return u != null &&
+        !u.hasScheme &&
+        !u.hasAuthority &&
+        [
+          '/cadastro',
+          '/cadastro/sucesso',
+          '/brand-onboarding',
+        ].contains(u.path);
   }
 
-  Route<dynamic>? _storeRoute(RouteSettings settings, {bool initial = false}) {
-    final uri = _validStoreUri(settings.name);
-    if (uri == null) return null;
-    final parts = uri.pathSegments;
-    final args = settings.arguments;
-    if (parts.length == 3 && parts[2] == 'pedido') {
-      final captured =
-          initial &&
-              initialTrackingUri?.path.replaceFirst(RegExp(r'/$'), '') ==
-                  uri.path
-          ? initialTrackingUri!.fragment
-          : '';
-      final supplied = uri.fragment.isNotEmpty ? uri.fragment : captured;
-      return MaterialPageRoute(
-        // Never pass a bearer code through a route name/query.
-        settings: RouteSettings(name: uri.path),
-        builder: (_) => PublicTrackingEntry(
-          slug: parts[1],
-          backend: storefront ?? HttpStorefrontBackend(),
-          initialCode: validTrackingCode(supplied) ? supplied : null,
-        ),
-      );
-    }
-    final referral = StorefrontReferral.fromUri(uri);
+  Route<dynamic>? _publicEntryRoute(RouteSettings settings) {
+    if (!_isPublicEntryUri(settings.name)) return null;
+    final u = Uri.parse(settings.name!);
+    final api = publicEntry ?? HttpPublicEntryBackend();
+    // Do not retain the checkout-session bearer-like identifier in route metadata.
     return MaterialPageRoute(
-      settings: settings,
-      builder: (_) => StorefrontPage(
-        slug: parts[1],
-        productSlug: parts.length == 4 ? parts[3] : null,
-        backend: storefront ?? HttpStorefrontBackend(),
-        storage: shoppingStore,
-        shared: args is StorefrontLaunch && args.shop.slug == parts[1]
-            ? args.shop
-            : null,
-        referral: referral,
-      ),
+      settings: RouteSettings(name: u.path),
+      builder: (_) => switch (u.path) {
+        '/cadastro' => SignupPage(
+          plansApi: backend,
+          api: api,
+          initialPlan: u.queryParameters['plano'],
+          cancelled: u.queryParameters['canceled'] == '1',
+        ),
+        '/cadastro/sucesso' => SignupStatusPage(
+          api: api,
+          sessionId: u.queryParameters['session'],
+        ),
+        _ => BrandOnboardingPage(api: api, marker: intakeMarker),
+      },
     );
   }
+
+  Route<dynamic>? _generatedRoute(RouteSettings settings) =>
+      _publicEntryRoute(settings) ?? _storeRoute(settings);
 
   bool _isInitialRadarRoute(String name) {
     final engine = radar;
@@ -230,11 +226,15 @@ class LeadCaptureApp extends StatelessWidget {
       builder: qaFrame,
       debugShowCheckedModeBanner: false,
       theme: leadTheme(),
-      onGenerateRoute: _storeRoute,
+      onGenerateRoute: _generatedRoute,
       onGenerateInitialRoutes:
-          _isInitialRadarRoute(
+          _isPublicEntryUri(
             WidgetsBinding.instance.platformDispatcher.defaultRouteName,
           )
+          ? (name) => [_publicEntryRoute(RouteSettings(name: name))!]
+          : _isInitialRadarRoute(
+              WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+            )
           ? (name) => [_initialRadarRoute()]
           : _pilotLoginAvailable &&
                 Uri.tryParse(
@@ -256,10 +256,11 @@ class LeadCaptureApp extends StatelessWidget {
           backend: backend,
           onLogin: () => Navigator.pushNamed(c, '/login'),
         ),
-        '/inicio': (c) => LandingPage(
-          backend: backend,
-          onLogin: () => Navigator.pushNamed(c, '/login'),
-        ),
+        for (final path in ['/inicio', '/lp'])
+          path: (c) => LandingPage(
+            backend: backend,
+            onLogin: () => Navigator.pushNamed(c, '/login'),
+          ),
         '/planos': (c) => LandingPage(
           backend: backend,
           showPlans: true,
@@ -322,6 +323,7 @@ class LeadCaptureApp extends StatelessWidget {
         },
         for (final entry in {
           '/loja': 0,
+          '/design': 0,
           '/pagamentos': 2,
           '/frete': 3,
           '/cupons': 4,
@@ -378,17 +380,19 @@ class LeadCaptureApp extends StatelessWidget {
             verified: args is Session ? args : null,
           );
         },
-        '/dashboard': (c) {
-          final args = ModalRoute.of(c)?.settings.arguments;
-          return WorkspaceEntry(
-            auth: backend,
-            store: store,
-            backend: workspace,
-            dashboard: dashboard ?? HttpDashboardBackend(),
-            verified: args is Session ? args : null,
-          );
-        },
-        '/privacidade': (c) => const PublicPrivacyPage(),
+        for (final path in ['/dashboard', '/admin'])
+          path: (c) {
+            final args = ModalRoute.of(c)?.settings.arguments;
+            return WorkspaceEntry(
+              auth: backend,
+              store: store,
+              backend: workspace,
+              dashboard: dashboard ?? HttpDashboardBackend(),
+              verified: args is Session ? args : null,
+            );
+          },
+        for (final path in ['/privacidade', '/privacy', '/privacy/policy'])
+          path: (c) => const PublicPrivacyPage(),
         '/privacidade/solicitacoes': (c) {
           final args = ModalRoute.of(c)?.settings.arguments;
           return PrivacyEntry(
@@ -423,16 +427,17 @@ class LeadCaptureApp extends StatelessWidget {
             verified: args is Session ? args : null,
           );
         },
-        '/criativos': (c) {
-          final args = ModalRoute.of(c)?.settings.arguments;
-          return WorkspaceEntry(
-            auth: backend,
-            store: store,
-            backend: workspace,
-            creatives: creatives ?? HttpCreativeBackend(),
-            verified: args is Session ? args : null,
-          );
-        },
+        for (final path in ['/criativos', '/creative'])
+          path: (c) {
+            final args = ModalRoute.of(c)?.settings.arguments;
+            return WorkspaceEntry(
+              auth: backend,
+              store: store,
+              backend: workspace,
+              creatives: creatives ?? HttpCreativeBackend(),
+              verified: args is Session ? args : null,
+            );
+          },
         '/instagram': (c) {
           final args = ModalRoute.of(c)?.settings.arguments;
           return WorkspaceEntry(
@@ -473,16 +478,17 @@ class LeadCaptureApp extends StatelessWidget {
             verified: args is Session ? args : null,
           );
         },
-        '/campanhas': (c) {
-          final args = ModalRoute.of(c)?.settings.arguments;
-          return WorkspaceEntry(
-            auth: backend,
-            store: store,
-            backend: workspace,
-            campaigns: campaigns ?? HttpCampaignBackend(),
-            verified: args is Session ? args : null,
-          );
-        },
+        for (final path in ['/campanhas', '/campanha'])
+          path: (c) {
+            final args = ModalRoute.of(c)?.settings.arguments;
+            return WorkspaceEntry(
+              auth: backend,
+              store: store,
+              backend: workspace,
+              campaigns: campaigns ?? HttpCampaignBackend(),
+              verified: args is Session ? args : null,
+            );
+          },
         '/clientes': (c) {
           final args = ModalRoute.of(c)?.settings.arguments;
           return WorkspaceEntry(
@@ -518,6 +524,22 @@ class LeadCaptureApp extends StatelessWidget {
             verified: args is Session ? args : null,
           );
         },
+        for (final path in [
+          ...organizationTools.keys,
+          ...organizationAliases.entries
+              .where((e) => organizationTools.containsKey(e.value))
+              .map((e) => e.key),
+        ])
+          path: (c) {
+            final args = ModalRoute.of(c)?.settings.arguments;
+            return WorkspaceEntry(
+              auth: backend,
+              store: store,
+              backend: workspace,
+              organizationToolPath: canonicalOrganizationPath(path),
+              verified: args is Session ? args : null,
+            );
+          },
         '/assistente': (c) {
           final args = ModalRoute.of(c)?.settings.arguments;
           return WorkspaceEntry(

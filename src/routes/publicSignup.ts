@@ -79,7 +79,7 @@ router.post("/signup", async (req: Request, res: Response) => {
       })
     }
   } catch {
-    /* if tools fail open for signup only when DB is down — still validate fields */
+    return res.status(503).json({ error: "signup_unavailable", message: "Não foi possível confirmar a disponibilidade do cadastro." })
   }
 
   /* validations */
@@ -90,7 +90,7 @@ router.post("/signup", async (req: Request, res: Response) => {
 
   /* check email uniqueness */
   const existing = await queryOne<{ id: string }>(
-    `SELECT id FROM users WHERE LOWER(email) = LOWER(?) AND is_active = true LIMIT 1`,
+    `SELECT id FROM users WHERE LOWER(email) = LOWER(?) LIMIT 1`,
     [email],
   )
   if (existing) return res.status(409).json({ error: "email_taken", message: "Já existe uma conta com este e-mail." })
@@ -171,12 +171,13 @@ router.post("/signup", async (req: Request, res: Response) => {
 
 /**
  * GET /api/public/signup/session/:id
- * Frontend hits this from /cadastro/sucesso to verify the payment + get
- * a JWT token to auto-login the user.
+ * Frontend checks payment and exact provisioning readiness. A checkout ID
+ * is not a login credential; the user signs in with their credentials.
  */
 router.get("/signup/session/:id", async (req: Request, res: Response) => {
+  res.setHeader("Cache-Control", "no-store")
   const sessionId = String(req.params.id || "")
-  if (!sessionId.startsWith("cs_")) return res.status(400).json({ error: "bad_session_id" })
+  if (!/^cs_(test|live)_[A-Za-z0-9_]{10,255}$/.test(sessionId)) return res.status(400).json({ error: "bad_session_id" })
 
   const secret = await masterService.getSetting<string>("stripe_secret_key")
   if (!secret) return res.status(503).json({ error: "stripe_not_configured" })
@@ -184,48 +185,21 @@ router.get("/signup/session/:id", async (req: Request, res: Response) => {
 
   try {
     const session = await stripe.checkout.sessions.retrieve(sessionId)
-    if (session.payment_status !== "paid" && session.status !== "complete") {
-      return res.json({ paid: false, status: session.status, payment_status: session.payment_status })
-    }
-
+    // "complete" alone is not evidence of payment (e.g. asynchronous payment).
+    if (session.payment_status !== "paid") return res.json({ paid: false, ready: false })
     const meta = (session.metadata || {}) as Record<string, string>
-    const email = meta.signup_email || (session.customer_details?.email || "").toLowerCase()
-    if (!email) return res.json({ paid: true, message: "session paid but no email" })
-
-    // The webhook should have created the user already. If it raced, retry briefly.
-    let user = await queryOne<{ id: string; email: string; name: string; role: string }>(
-      `SELECT id, email, name, role FROM users WHERE LOWER(email) = LOWER(?) AND is_active = true LIMIT 1`,
-      [email],
+    if (!meta.signup_email || !meta.plan_id) return res.status(404).json({ error: "signup_session_unavailable" })
+    // An opaque checkout id is not an authentication credential. Only report
+    // readiness of the exact signup subscription; do not issue a JWT or PII.
+    const activated = await queryOne<{ id: string }>(
+      `SELECT u.id FROM users u JOIN subscriptions s ON s.user_id=u.id
+        WHERE LOWER(u.email)=LOWER(?) AND u.is_active=TRUE AND u.account_kind='org'
+          AND s.plan_id=? AND s.metadata::jsonb->>'checkout_session'=? LIMIT 1`,
+      [meta.signup_email,meta.plan_id,sessionId]
     )
-    if (!user) {
-      // Wait up to 6s for webhook to create the user
-      for (let i = 0; i < 6 && !user; i++) {
-        await new Promise(r => setTimeout(r, 1000))
-        user = await queryOne(
-          `SELECT id, email, name, role, account_kind, COALESCE(is_super_admin, false) AS is_super_admin
-           FROM users WHERE LOWER(email) = LOWER(?) AND is_active = true LIMIT 1`,
-          [email],
-        )
-      }
-    }
-    if (!user) {
-      return res.json({ paid: true, ready: false, message: "Conta sendo criada. Faça login em alguns instantes." })
-    }
-
-    // Issue token (lazy import to avoid circular)
-    const { UsersService } = await import("../services/users")
-    const us = new UsersService()
-    const token = us.signToken({
-      id: user.id,
-      email: user.email,
-      role: user.role as any,
-      account_kind: (user as any).account_kind,
-      is_super_admin: Boolean((user as any).is_super_admin),
-    })
-    return res.json({ paid: true, ready: true, token, user })
-  } catch (err: any) {
-    logger.error({ err: err?.message }, "signup session retrieve error")
-    return res.status(500).json({ error: "session_failed", message: err?.message })
+    return res.json({ paid: true, ready: Boolean(activated) })
+  } catch {
+    return res.status(503).json({ error: "session_failed" })
   }
 })
 

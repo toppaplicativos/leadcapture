@@ -45,7 +45,7 @@ export class AtlasCreativeProtocol{
   if(credential.provider!=="atlas"||credential.source!=="database"||credential.account_id!=="__global__"||!/^apikey-[A-Za-z0-9_-]{8,256}$/.test(credential.key))throw new Error("global_atlas_credential_required");
  }
  private async request(path:string,body?:string){
-  const r=await this.transport(root+path,{method:body===undefined?"GET":"POST",headers:{Authorization:"Bearer "+this.credential.key,"Content-Type":"application/json",Accept:"application/json"},body,redirect:"error",cache:"no-store",signal:AbortSignal.timeout(12000)});
+  const r=await this.transport(root+path,{method:body===undefined?"GET":"POST",headers:{Authorization:"Bearer "+this.credential.key,"Content-Type":"application/json",Accept:"application/json","Cache-Control":"no-store"},body,redirect:"error",signal:AbortSignal.timeout(12000)});
   if(!r.ok||!r.body)return null;
   const reader=r.body.getReader();let total=0;const buffers:Uint8Array[]=[];
   try{for(;;){const x=await reader.read();if(x.done)break;total+=x.value.length;if(total>65536){await reader.cancel();return null;}buffers.push(x.value);}return JSON.parse(Buffer.concat(buffers).toString("utf8"));}catch{return null;}finally{reader.releaseLock();}

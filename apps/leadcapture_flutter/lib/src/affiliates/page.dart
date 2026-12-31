@@ -289,6 +289,12 @@ class _AffiliatesPageState extends State<AffiliatesPage> {
             style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800),
           ),
         ),
+        IconButton(
+          key: const Key('affiliate-management-native'),
+          tooltip: 'Gestão de programas e materiais',
+          onPressed: () => navigate('/afiliados/gestao'),
+          icon: const Icon(Icons.tune_outlined),
+        ),
         ConstrainedBox(
           constraints: BoxConstraints(maxWidth: compact ? 150 : 270),
           child: TextButton.icon(

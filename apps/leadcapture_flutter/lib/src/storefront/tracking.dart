@@ -176,12 +176,14 @@ class PublicTrackingPage extends StatefulWidget {
     required this.accent,
     this.initialCode,
     this.storage = const SecureTrackingStorage(),
+    this.onPublicExit,
   });
   final PublicStore store;
   final CheckoutBackend backend;
   final Color accent;
   final String? initialCode;
   final TrackingStorage storage;
+  final VoidCallback? onPublicExit;
   @override
   State<PublicTrackingPage> createState() => _PublicTrackingPageState();
 }
@@ -640,6 +642,13 @@ class _PublicTrackingPageState extends State<PublicTrackingPage> {
     child: Scaffold(
       backgroundColor: _paper,
       appBar: AppBar(
+        leading: widget.onPublicExit == null
+            ? null
+            : IconButton(
+                tooltip: 'Voltar à vitrine',
+                onPressed: widget.onPublicExit,
+                icon: const Icon(Icons.arrow_back),
+              ),
         title: Text(widget.store.name),
         backgroundColor: Colors.white,
         surfaceTintColor: Colors.white,
@@ -745,10 +754,14 @@ class PublicTrackingEntry extends StatefulWidget {
     required this.slug,
     required this.backend,
     this.initialCode,
+    this.storage = const SecureTrackingStorage(),
+    this.onPublicExit,
   });
   final String slug;
   final StorefrontBackend backend;
   final String? initialCode;
+  final TrackingStorage storage;
+  final ValueChanged<String>? onPublicExit;
   @override
   State<PublicTrackingEntry> createState() => _PublicTrackingEntryState();
 }
@@ -779,11 +792,24 @@ class _PublicTrackingEntryState extends State<PublicTrackingEntry> {
           backend: backend as CheckoutBackend,
           accent: color,
           initialCode: widget.initialCode,
+          storage: widget.storage,
+          onPublicExit: widget.onPublicExit == null
+              ? null
+              : () => widget.onPublicExit!(data.store.slug),
         );
       }
       return Scaffold(
         backgroundColor: _paper,
-        appBar: AppBar(title: const Text('Acompanhar pedido')),
+        appBar: AppBar(
+          title: const Text('Acompanhar pedido'),
+          leading: widget.onPublicExit == null
+              ? null
+              : IconButton(
+                  tooltip: 'Voltar à vitrine',
+                  onPressed: () => widget.onPublicExit!(widget.slug),
+                  icon: const Icon(Icons.arrow_back),
+                ),
+        ),
         body: Center(
           child: snap.hasError || data != null
               ? Column(

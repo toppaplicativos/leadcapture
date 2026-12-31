@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../backend.dart';
+import 'lab_api.dart';
 import '../instagram/composer_api.dart' show composerOperation;
 
 typedef CreativeMap = Map<String, dynamic>;
@@ -222,7 +223,7 @@ abstract interface class CreativeBackend {
   );
 }
 
-class HttpCreativeBackend implements CreativeBackend {
+class HttpCreativeBackend implements CreativeBackend, CreativeLabBackend {
   HttpCreativeBackend({http.Client? client, String origin = apiOrigin})
     : client = client ?? http.Client(),
       origin = Uri.parse(origin) {
@@ -280,10 +281,94 @@ class HttpCreativeBackend implements CreativeBackend {
         'draft_limit' => 'Limite de rascunhos alcançado.',
         'reference_unavailable' =>
           'Referência não disponível ou não recuperada.',
+        'lab_disabled' =>
+          'Laboratório ainda não habilitado para esta organização.',
+        'lab_quota' => 'Saldo de laboratório insuficiente.',
+        'quote_changed' =>
+          'A proposta mudou. Revise novamente antes de aprovar.',
+        'model_unavailable' => 'Configuração Atlas Global não confirmada.',
         'reference_changed' =>
           'A imagem de referência mudou. Revise antes de salvar.',
         _ => 'Não foi possível confirmar a operação.',
       }, status: resp.statusCode);
+    }
+    return j;
+  }
+
+  Future<CreativeMap> labRequest(
+    Session s,
+    String b,
+    String path, [
+    CreativeMap? body,
+  ]) async {
+    final j = await request(s, b, '/lab$path', body);
+    synthetic(j);
+    return j;
+  }
+
+  @override
+  Future<LabSnapshot> labList(Session s, String b) async =>
+      LabSnapshot.from(await labRequest(s, b, ''));
+  @override
+  Future<LabQuote> labQuote(
+    Session s,
+    String b,
+    String draft,
+    int revision,
+  ) async {
+    final q = LabQuote.from(
+      map(
+        (await labRequest(s, b, '/quote', {
+          'draft_id': draft,
+          'draft_revision': revision,
+        }))['quote'],
+      ),
+    );
+    if (q.draftId != draft || q.revision != revision) {
+      throw badLab;
+    }
+    return q;
+  }
+
+  @override
+  Future<LabJob> labPrepare(
+    Session s,
+    String b,
+    LabQuote q,
+    String operation,
+  ) async {
+    final j = LabJob.from(
+      map(
+        (await labRequest(s, b, '/prepare', {
+          'operation_id': operation,
+          'draft_id': q.draftId,
+          'draft_revision': q.revision,
+          'fingerprint': q.fingerprint,
+          'confirm_synthetic': true,
+        }))['job'],
+      ),
+    );
+    if (j.fingerprint != q.fingerprint ||
+        j.draftId != q.draftId ||
+        j.revision != q.revision ||
+        j.outputs.length != q.units) {
+      throw badLab;
+    }
+    return j;
+  }
+
+  @override
+  Future<LabJob> labRun(Session s, String b, String id, String scenario) async {
+    final j = LabJob.from(
+      map(
+        (await labRequest(s, b, '/run', {
+          'id': id,
+          'scenario': scenario,
+        }))['job'],
+      ),
+    );
+    if (j.id != id) {
+      throw badLab;
     }
     return j;
   }

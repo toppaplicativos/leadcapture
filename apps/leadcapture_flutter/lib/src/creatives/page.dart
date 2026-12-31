@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'dart:typed_data';
 import 'references.dart';
+import 'lab_api.dart';
+import 'lab_page.dart';
 import '../backend.dart';
 import '../design.dart';
 import '../workspace/api.dart';
@@ -469,11 +471,31 @@ class _CreativePageState extends State<CreativePage> {
                       error: error,
                       onChange: () => setState(() => dirty = true),
                       onSave: save,
+                      onLab: editDraft == null
+                          ? null
+                          : () async {
+                              if (await canLeave() && mounted) {
+                                setState(() {
+                                  dirty = false;
+                                  stage = 'lab';
+                                });
+                              }
+                            },
                     )
                   : stage == 'products'
                   ? products()
                   : stage == 'library'
                   ? library()
+                  : stage == 'lab'
+                  ? CreativeLabPage(
+                      api: widget.api is CreativeLabBackend
+                          ? widget.api as CreativeLabBackend
+                          : null,
+                      session: widget.session,
+                      brand: brand!.id,
+                      drafts: data!.drafts,
+                      initialDraft: editDraft,
+                    )
                   : home(),
             ),
           ),
@@ -544,6 +566,18 @@ class _CreativePageState extends State<CreativePage> {
             ),
             color: forest,
             padding: const EdgeInsets.all(22),
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 12),
+            child: OutlinedButton.icon(
+              key: const Key('creative-lab-entry'),
+              onPressed: () => setState(() {
+                editDraft = null;
+                stage = 'lab';
+              }),
+              icon: const Icon(Icons.auto_awesome_outlined),
+              label: const Text('Central de geração'),
+            ),
           ),
           if (!wide)
             Padding(
@@ -894,6 +928,7 @@ class CreativeEditor extends StatefulWidget {
     required this.error,
     required this.onChange,
     required this.onSave,
+    this.onLab,
   });
   final CreativeSnapshot snapshot;
   final CreativeBackend api;
@@ -904,6 +939,7 @@ class CreativeEditor extends StatefulWidget {
   final String? error;
   final VoidCallback onChange;
   final Future<void> Function(CreativeBrief) onSave;
+  final VoidCallback? onLab;
   @override
   State<CreativeEditor> createState() => _CreativeEditorState();
 }
@@ -1279,6 +1315,16 @@ class _CreativeEditorState extends State<CreativeEditor> {
             ),
           ),
           const SizedBox(height: 12),
+          if (widget.onLab != null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: OutlinedButton.icon(
+                key: const Key('creative-saved-to-lab'),
+                onPressed: locked ? null : widget.onLab,
+                icon: const Icon(Icons.auto_awesome_outlined),
+                label: const Text('Planejar lote da versão salva'),
+              ),
+            ),
           referencePanel(),
           const SizedBox(height: 12),
           panel(

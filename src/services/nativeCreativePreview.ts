@@ -115,6 +115,20 @@ export class NativeCreativePreview{
    return {product_id:pid,product_revision:p.revision,reference:{id:ref,sha256:m.sha256,base64:thumb.toString("base64")},charged_credits:0};
   });
  }
+ // A lab caller has already locked the exact brand and opened a transaction.
+ // Reuse the same authoritative product/reference validation, not client data.
+ async generationSnapshotInTransaction(db:Db,s:Scope,did:string,revision:number,write=false){
+  if(process.env.NATIVE_CREATIVE_PREVIEW_ENABLED!=="true")fail("preview_disabled",403);
+  const [pilot]=await rows(db,"SELECT enabled FROM native_creative_preview_brands WHERE user_id=? AND brand_id=?"+(write?" FOR SHARE":""),scope(s));
+  if(pilot?.enabled!==true)fail("preview_disabled",403);
+  const [d]=await rows(db,"SELECT revision,product_id,product_revision,brief FROM native_creative_preview_drafts WHERE user_id=? AND brand_id=? AND id=?"+(write?" FOR SHARE":""),[...scope(s),did]);
+  if(!d)fail("draft_unavailable",404);if(Number(d.revision)!==revision)fail("revision_conflict",409);
+  const p=await this.lookup(db,s,d.product_id,write);if(p.revision!==d.product_revision)fail("product_changed",409);
+  const b=brief(asJson(d.brief));
+  for(const ref of b.references??[]){const m=await this.media(db,s,p.id,ref.id);if(m.sha256!==ref.sha256)fail("reference_changed",409);}
+  const [brand]=await rows(db,"SELECT name,primary_color,secondary_color FROM brand_units WHERE id=? AND user_id=? AND status='active'",[s.brandId,s.userId]);if(!brand)fail("scope_required",403);
+  return {id:did,revision,product:p,brief:b,brand:{name:String(brand.name),primary:brand.primary_color??null,secondary:brand.secondary_color??null}};
+ }
  async save(s:Scope,raw:any){
   only(raw,["operation_id","id","revision","product_id","product_revision","brief"]);
   if(!hex(raw.operation_id,32)||!hex(raw.product_revision,64)||(raw.id!==null&&!hex(raw.id,40))||!Number.isSafeInteger(raw.revision)||raw.revision<0||((raw.id===null)!==(raw.revision===0)))fail("invalid_brief");

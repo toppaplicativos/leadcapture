@@ -5,7 +5,9 @@ import {resolveInstanceAuthScope} from "../services/instanceOwnership";
 import {getEntitlements} from "../services/planEntitlements";
 import {isPlatformPrincipal} from "../config/identity";
 import {NativeCreativePreview,CreativePreviewError} from "../services/nativeCreativePreview";
+import nativeCreativeLab from "./nativeCreativeLab";
 const router=Router(),store=new NativeCreativePreview();
+router.use("/lab",nativeCreativeLab);
 router.use(authMiddleware,requireBrandContext);
 async function request(req:BrandRequest,res:Response,action:"list"|"preview"|"save"|"references"|"reference"){
  res.setHeader("Cache-Control","no-store");

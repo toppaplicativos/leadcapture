@@ -66,13 +66,17 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  assert.equal(gwLogin.status,200);const gwToken=(await gwLogin.json()).token;
  const gwList=await via('/api/customers?page=1&limit=50',{headers:{authorization:'Bearer '+gwToken,'x-brand-id':'a1'}});assert.equal(gwList.status,200);assert.equal((await gwList.json()).total,2);
  const invalid=await call('/api/customers?page=1&limit=50',{token:'0'.repeat(64),brand:'a1'});assert.equal(invalid.status,401);assert.equal((await invalid.json()).error,'invalid_session');
+ for(const method of ['PUT','DELETE']){
+  const request=await via('/api/customers/00000000-0000-0000-0000-000000000001',{method,headers:{authorization:'Bearer '+gwToken,'x-brand-id':'a1'},...(method==='PUT'?{body:JSON.stringify({notes:'not allowed'})}:{})});
+  assert.equal(request.status,405);
+ }
  const plans=await call('/api/public/plans');assert.equal(plans.status,200);assert.equal((await plans.json()).plans.length,1);
  assert.equal((await call('/api/auth/login',{body:{email:'b@example.invalid',password:'QA passphrase only'}})).status,401);
  assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,401);
  const auth=await call('/api/auth/login',{body:{email:'a@example.invalid',password:'QA passphrase only'}});assert.equal(auth.status,200);const logged=await auth.json();assert.equal(logged.user.id,'owner-a');assert.equal('password_hash' in logged.user,false);const token=logged.token;
  assert.equal((await call('/api/auth/me',{token})).status,200);
  const brand=await (await call('/api/brands',{token})).json();assert.equal(brand.active_brand_id,'a1');assert.equal(brand.brands.length,1);
- const ent=await (await call('/api/entitlements',{token,brand:'a1'})).json();assert.equal(ent.entitlements.modules.prospect_radar,true);assert.equal(ent.entitlements.modules.whatsapp,false);
+ const ent=await (await call('/api/entitlements',{token,brand:'a1'})).json();assert.equal(ent.entitlements.modules.prospect_radar,true);assert.equal(ent.entitlements.modules.whatsapp,false);assert.equal(ent.entitlements.features.crm,true);assert.equal(ent.entitlements.features.crm_write,false);
  const page=await (await call('/api/customers?page=1&limit=50&search=Padaria&tags=p%C3%A3o',{token,brand:'a1'})).json();assert.equal(page.total,2);assert.equal(page.customers.length,2);assert.ok(page.customers.every(x=>x.brand_id==='a1'));
  const all=await (await call('/api/customers?page=1&limit=50',{token,brand:'a1'})).json();assert.equal(all.total,2);
  const facets=await (await call('/api/customers/filter-options',{token,brand:'a1'})).json();assert.equal(facets.total,2);assert.deepEqual(facets.tags,['pão']);

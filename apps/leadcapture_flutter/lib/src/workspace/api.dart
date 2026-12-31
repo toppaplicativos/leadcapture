@@ -57,8 +57,9 @@ class WorkspaceAccess {
     required this.agentEnabled,
     required this.modules,
     this.plan,
+    this.crmWrite = true,
   });
-  final bool brandActive, maintenance, agentEnabled;
+  final bool brandActive, maintenance, agentEnabled, crmWrite;
   final Map<String, bool> modules;
   final String? plan;
   bool allows(String? module) => module == null || modules[module] != false;
@@ -88,6 +89,10 @@ class WorkspaceAccess {
           .where((e) => e.value is bool)
           .fold({}, (m, e) => m..[e.key] = e.value as bool),
       plan: sub['plan_name']?.toString(),
+      // Older full-service APIs omit this capability. A supplied value must
+      // be an explicit boolean true to permit CRM mutations.
+      crmWrite:
+          !features.containsKey('crm_write') || features['crm_write'] == true,
     );
   }
 }

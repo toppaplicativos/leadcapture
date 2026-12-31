@@ -27,7 +27,7 @@ async function access(db,s){
  // Only available features in this first-use slice; no pretending the other
  // modules are live. Brand selection and writes are separate future slices.
  const modules=Object.fromEntries(['catalog','whatsapp','instagram','facebook','campaigns','automations','affiliates','ai_creatives','prospect_radar','video_studio','agent_workspace','flow_builder','lead_import'].map(k=>[k,k==='prospect_radar'&&allowed]));
- return {brand:{id:s.brand_id,active:true,status:s.brand_status},maintenance_mode:maintenance,modules,features:{radar:allowed,crm:allowed,agent_workspace:false},subscription:{id:sub?.id??null,status:sub?.status??'none',plan_id:sub?.plan_id??null,plan_slug:sub?.plan_slug??null,plan_name:sub?.plan_name??null,brand_id:s.brand_id},is_super_admin:false};
+ return {brand:{id:s.brand_id,active:true,status:s.brand_status},maintenance_mode:maintenance,modules,features:{radar:allowed,crm:allowed,crm_write:false,agent_workspace:false},subscription:{id:sub?.id??null,status:sub?.status??'none',plan_id:sub?.plan_id??null,plan_slug:sub?.plan_slug??null,plan_name:sub?.plan_name??null,brand_id:s.brand_id},is_super_admin:false};
 }
 const scoped=' WHERE owner_user_id=$1 AND brand_id=$2';
 const filterCols={status:'status',category:'category',city:'city',source:'source',state:'state'};

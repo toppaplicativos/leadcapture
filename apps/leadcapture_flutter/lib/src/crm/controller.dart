@@ -32,8 +32,10 @@ class CrmController extends ChangeNotifier {
       access?.brandActive == true &&
       access?.maintenance == false &&
       access?.modules['prospect_radar'] == true;
+  bool get readOnly => access?.crmWrite == false;
   bool get canWrite =>
       allowed &&
+      !readOnly &&
       !connecting &&
       !writing &&
       !uncertain &&
@@ -274,7 +276,7 @@ class CrmController extends ChangeNotifier {
   }
 
   void toggle(String id) {
-    if (writing || !allowed) return;
+    if (writing || !allowed || readOnly) return;
     if (!selected.remove(id)) {
       if (selected.length >= 500) {
         notice = 'Limite de 500 contatos por operação.';
@@ -286,7 +288,7 @@ class CrmController extends ChangeNotifier {
   }
 
   void togglePage() {
-    if (writing || !allowed) return;
+    if (writing || !allowed || readOnly) return;
     final ids = result?.items.map((l) => l.id).toList() ?? [];
     if (ids.every(selected.contains)) {
       selected.removeAll(ids);

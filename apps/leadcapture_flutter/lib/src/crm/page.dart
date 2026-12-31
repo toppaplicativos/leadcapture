@@ -557,7 +557,9 @@ class _CrmPageState extends State<CrmPage> {
                                   ),
                                   const SizedBox(height: 4),
                                   Text(
-                                    'Gerencie seus contatos',
+                                    state.readOnly
+                                        ? 'Somente consulta'
+                                        : 'Gerencie seus contatos',
                                     style: TextStyle(
                                       color: muted,
                                       fontSize: compact ? 13 : 14,
@@ -566,27 +568,29 @@ class _CrmPageState extends State<CrmPage> {
                                 ],
                               ),
                             ),
-                            FilledButton.icon(
-                              key: const Key('open-smart-import'),
-                              onPressed: state.canImport ? _import : null,
-                              style: FilledButton.styleFrom(
-                                minimumSize: const Size(48, 44),
-                                padding: EdgeInsets.symmetric(
-                                  horizontal: compact ? 12 : 18,
+                            if (!state.readOnly)
+                              FilledButton.icon(
+                                key: const Key('open-smart-import'),
+                                onPressed: state.canImport ? _import : null,
+                                style: FilledButton.styleFrom(
+                                  minimumSize: const Size(48, 44),
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: compact ? 12 : 18,
+                                  ),
                                 ),
+                                icon: const Icon(
+                                  Icons.auto_awesome_outlined,
+                                  size: 18,
+                                ),
+                                label: const Text('Importar'),
                               ),
-                              icon: const Icon(
-                                Icons.auto_awesome_outlined,
-                                size: 18,
+                            if (!state.readOnly) const SizedBox(width: 7),
+                            if (!state.readOnly)
+                              IconButton.outlined(
+                                tooltip: 'Outras ferramentas',
+                                onPressed: _legacy,
+                                icon: const Icon(Icons.more_horiz),
                               ),
-                              label: const Text('Importar'),
-                            ),
-                            const SizedBox(width: 7),
-                            IconButton.outlined(
-                              tooltip: 'Outras ferramentas',
-                              onPressed: _legacy,
-                              icon: const Icon(Icons.more_horiz),
-                            ),
                           ],
                         ),
                         const SizedBox(height: 18),
@@ -813,7 +817,7 @@ class _CrmPageState extends State<CrmPage> {
                           ),
                           const SizedBox(height: 8),
                         ],
-                        if (state.selected.isNotEmpty) ...[
+                        if (!state.readOnly && state.selected.isNotEmpty) ...[
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 10,
@@ -865,19 +869,20 @@ class _CrmPageState extends State<CrmPage> {
                         ],
                         Row(
                           children: [
-                            Checkbox(
-                              value:
-                                  state.result?.items.isNotEmpty == true &&
-                                  state.result!.items.every(
-                                    (l) => state.selected.contains(l.id),
-                                  ),
-                              onChanged:
-                                  state.result?.items.isNotEmpty == true &&
-                                      !state.writing
-                                  ? (_) => state.togglePage()
-                                  : null,
-                              semanticLabel: 'Selecionar página',
-                            ),
+                            if (!state.readOnly)
+                              Checkbox(
+                                value:
+                                    state.result?.items.isNotEmpty == true &&
+                                    state.result!.items.every(
+                                      (l) => state.selected.contains(l.id),
+                                    ),
+                                onChanged:
+                                    state.result?.items.isNotEmpty == true &&
+                                        !state.writing
+                                    ? (_) => state.togglePage()
+                                    : null,
+                                semanticLabel: 'Selecionar página',
+                              ),
                             Expanded(
                               child: Text(
                                 state.loading
@@ -961,8 +966,9 @@ class _CrmPageState extends State<CrmPage> {
                           lead: lead,
                           wide: wide,
                           selected: state.selected.contains(lead.id),
+                          showSelection: !state.readOnly,
                           active: state.detailId == lead.id,
-                          onSelect: state.writing
+                          onSelect: state.readOnly || state.writing
                               ? null
                               : (_) => state.toggle(lead.id),
                           onOpen: state.writing
@@ -1050,10 +1056,15 @@ class _CrmPageState extends State<CrmPage> {
           ),
           child: Row(
             children: [
-              const Expanded(
+              Expanded(
                 child: Text(
-                  'Ficha do contato',
-                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15),
+                  state.readOnly
+                      ? 'Ficha do contato · Somente consulta'
+                      : 'Ficha do contato',
+                  style: const TextStyle(
+                    fontWeight: FontWeight.w600,
+                    fontSize: 15,
+                  ),
                 ),
               ),
               IconButton(
@@ -1156,25 +1167,26 @@ class _CrmPageState extends State<CrmPage> {
                             : 'Não verificado',
                         Icons.chat_bubble_outline,
                       ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-                        child: OutlinedButton.icon(
-                          onPressed:
-                              state.canValidate &&
-                                  lead.phone
-                                          .replaceAll(RegExp(r'\D'), '')
-                                          .length >=
-                                      8
-                              ? _validate
-                              : null,
-                          icon: const Icon(Icons.verified_outlined, size: 18),
-                          label: Text(
-                            lead.whatsApp == null
-                                ? 'Validar WhatsApp'
-                                : 'Revalidar WhatsApp',
+                      if (!state.readOnly)
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+                          child: OutlinedButton.icon(
+                            onPressed:
+                                state.canValidate &&
+                                    lead.phone
+                                            .replaceAll(RegExp(r'\D'), '')
+                                            .length >=
+                                        8
+                                ? _validate
+                                : null,
+                            icon: const Icon(Icons.verified_outlined, size: 18),
+                            label: Text(
+                              lead.whatsApp == null
+                                  ? 'Validar WhatsApp'
+                                  : 'Revalidar WhatsApp',
+                            ),
                           ),
                         ),
-                      ),
                     ]),
                     const SizedBox(height: 13),
                     _Section('Empresa e localização', [
@@ -1240,42 +1252,47 @@ class _CrmPageState extends State<CrmPage> {
                       _Field('Notas', str(lead.data['notes']), Icons.notes),
                     ]),
                     const SizedBox(height: 14),
-                    TextButton.icon(
-                      onPressed: state.canWrite ? _delete : null,
-                      icon: const Icon(Icons.delete_outline, color: Colors.red),
-                      label: const Text(
-                        'Remover contato',
-                        style: TextStyle(color: Colors.red),
+                    if (!state.readOnly)
+                      TextButton.icon(
+                        onPressed: state.canWrite ? _delete : null,
+                        icon: const Icon(
+                          Icons.delete_outline,
+                          color: Colors.red,
+                        ),
+                        label: const Text(
+                          'Remover contato',
+                          style: TextStyle(color: Colors.red),
+                        ),
                       ),
-                    ),
                   ],
                 ),
               ),
             ),
           ),
         ),
-        Container(
-          padding: const EdgeInsets.fromLTRB(20, 10, 20, 15),
-          decoration: const BoxDecoration(
-            border: Border(top: BorderSide(color: line)),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: FilledButton.icon(
-                  onPressed: state.canWrite ? _edit : null,
-                  icon: const Icon(Icons.edit_outlined, size: 18),
-                  label: const Text('Editar contato'),
+        if (!state.readOnly)
+          Container(
+            padding: const EdgeInsets.fromLTRB(20, 10, 20, 15),
+            decoration: const BoxDecoration(
+              border: Border(top: BorderSide(color: line)),
+            ),
+            child: Row(
+              children: [
+                Expanded(
+                  child: FilledButton.icon(
+                    onPressed: state.canWrite ? _edit : null,
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: const Text('Editar contato'),
+                  ),
                 ),
-              ),
-              const SizedBox(width: 9),
-              OutlinedButton(
-                onPressed: _legacy,
-                child: const Text('Mais ações'),
-              ),
-            ],
+                const SizedBox(width: 9),
+                OutlinedButton(
+                  onPressed: _legacy,
+                  child: const Text('Mais ações'),
+                ),
+              ],
+            ),
           ),
-        ),
       ],
     );
   }

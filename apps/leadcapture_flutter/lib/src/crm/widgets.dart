@@ -165,9 +165,10 @@ class _LeadRow extends StatelessWidget {
     required this.active,
     required this.onSelect,
     required this.onOpen,
+    this.showSelection = true,
   });
   final Lead lead;
-  final bool wide, selected, active;
+  final bool wide, selected, active, showSelection;
   final ValueChanged<bool?>? onSelect;
   final VoidCallback? onOpen;
   @override
@@ -178,11 +179,12 @@ class _LeadRow extends StatelessWidget {
     ),
     child: Row(
       children: [
-        Checkbox(
-          value: selected,
-          onChanged: onSelect,
-          semanticLabel: 'Selecionar ${lead.name}',
-        ),
+        if (showSelection)
+          Checkbox(
+            value: selected,
+            onChanged: onSelect,
+            semanticLabel: 'Selecionar ${lead.name}',
+          ),
         Expanded(
           child: InkWell(
             onTap: onOpen,

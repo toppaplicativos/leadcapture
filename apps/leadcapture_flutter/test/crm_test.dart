@@ -19,12 +19,18 @@ const session = Session('fixture-token', {'id': 'qa'});
 class CrmWorkspace extends FakeWorkspace {
   bool blocked = false;
   bool chatEnabled = false;
+  bool readOnly = false;
   @override
   Future<WorkspaceAccess> access(Session s, String id) async => WorkspaceAccess(
     brandActive: true,
     maintenance: false,
     agentEnabled: chatEnabled,
-    modules: {'prospect_radar': !blocked, 'whatsapp': true},
+    crmWrite: !readOnly,
+    modules: {
+      'prospect_radar': !blocked,
+      'whatsapp': true,
+      if (readOnly) 'lead_import': true,
+    },
   );
 }
 
@@ -397,6 +403,55 @@ void main() {
       c.dispose();
     },
   );
+  test(
+    'explicit CRM write capability is backward compatible and fails closed when malformed',
+    () {
+      WorkspaceAccess parse(JsonMap features) => WorkspaceAccess.from({
+        'entitlements': {
+          'brand': {'active': true},
+          'maintenance_mode': false,
+          'modules': {'prospect_radar': true},
+          'features': features,
+        },
+      });
+      expect(parse({}).crmWrite, isTrue);
+      expect(parse({'crm_write': true}).crmWrite, isTrue);
+      expect(parse({'crm_write': false}).crmWrite, isFalse);
+      expect(parse({'crm_write': 'true'}).crmWrite, isFalse);
+      expect(parse({'crm_write': null}).crmWrite, isFalse);
+    },
+  );
+  test('read-only CRM reads and filters but never selects or writes', () async {
+    final api = FakeCrm(),
+        c = CrmController(session, CrmWorkspace()..readOnly = true, api);
+    await c.initialize();
+    expect(c.allowed, isTrue);
+    expect(c.readOnly, isTrue);
+    expect(c.canWrite, isFalse);
+    expect(c.canImport, isFalse);
+    expect(c.canValidate, isFalse);
+    expect(c.result!.total, 2);
+    await c.load(const LeadQuery(search: 'Aurora'));
+    expect(c.result!.items.single.id, '1');
+    await c.open('1');
+    expect(c.detail!.name, 'Café Aurora');
+    c.toggle('1');
+    c.togglePage();
+    expect(c.selected, isEmpty);
+    expect(await c.save({'notes': 'Blocked'}), isFalse);
+    expect(await c.remove(), isFalse);
+    expect(await c.validateWhatsApp(), isFalse);
+    c.selected.add('1'); // stale selection cannot bypass the capability.
+    expect(await c.bulk(patch: {'status': 'converted'}), isFalse);
+    expect(await c.bulk(), isFalse);
+    expect(await c.validateSelected(), isFalse);
+    expect(
+      api.calls.every((v) => v.startsWith('list:') || v.startsWith('detail:')),
+      isTrue,
+    );
+    expect(api.data.length, 2);
+    c.dispose();
+  });
   test('blocked gate makes no CRM request', () async {
     final api = FakeCrm(),
         c = CrmController(session, CrmWorkspace()..blocked = true, api);
@@ -448,6 +503,54 @@ void main() {
     const Size(820, 1180),
     const Size(1440, 900),
   ]) {
+    testWidgets('CRM read-only preview hides mutations across ${size.width}', (
+      tester,
+    ) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final api = FakeCrm();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: leadTheme(),
+          home: CrmPage(
+            session: session,
+            workspace: CrmWorkspace()..readOnly = true,
+            backend: api,
+            onLogout: () async {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Somente consulta'), findsOneWidget);
+      expect(find.byKey(const Key('open-smart-import')), findsNothing);
+      expect(find.byType(Checkbox), findsNothing);
+      await tester.tap(find.text('Café Aurora'));
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining('Ficha do contato · Somente consulta'),
+        findsOneWidget,
+      );
+      expect(find.text('Editar contato'), findsNothing);
+      expect(find.text('Remover contato'), findsNothing);
+      expect(find.text('Validar WhatsApp'), findsNothing);
+      expect(find.text('Mais ações'), findsNothing);
+      await tester.tap(find.byTooltip('Fechar ficha'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('crm-search')), 'Brisa');
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pumpAndSettle();
+      expect(find.text('Ateliê Brisa'), findsOneWidget);
+      expect(find.text('Café Aurora'), findsNothing);
+      expect(
+        api.calls.every(
+          (v) => v.startsWith('list:') || v.startsWith('detail:'),
+        ),
+        isTrue,
+      );
+      expect(tester.takeException(), isNull);
+    });
     testWidgets(
       'CRM list, filter, detail, edit and confirm across ${size.width}',
       (tester) async {

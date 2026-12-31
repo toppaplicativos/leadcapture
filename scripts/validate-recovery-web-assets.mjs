@@ -7,7 +7,7 @@ const REQUIRED=['index.html','main.dart.js','flutter_bootstrap.js','manifest.jso
 const TOP_DIRS=new Set(['assets','canvaskit','icons']);
 const SECRET_NAME=/(?:^|\/)(?:\.[^/]+|[^/]+\.(?:pem|key|p12|jks|keystore|map)|credentials[^/]*|secrets?[^/]*)$/i;
 const MAX_FILE=25*1024*1024,MAX_COUNT=20000;
-export async function validateRecoveryAssets(directory){
+export async function validateRecoveryAssets(directory,{crmPreview=false}={}){
  const st=await lstat(directory);if(!st.isDirectory()||st.isSymbolicLink())throw Error('invalid_build_directory');
  const root=await realpath(directory);const seen=new Set();let total=0,largest=0;
  const walk=async(dir,relative='')=>{
@@ -33,12 +33,17 @@ export async function validateRecoveryAssets(directory){
   if(old.length>4096||/\b(fetch|caches|cacheStorage|respondWith)\b/i.test(old))throw Error('legacy_service_worker_not_disabled');
  }
  const manifest=JSON.parse(await readFile(path.join(root,'manifest.json'),'utf8'));
- if(manifest.scope!=='./'||manifest.start_url!=='./'||manifest.id!=='./'||manifest.display!=='standalone')throw Error('invalid_pwa_manifest');
+ if(manifest.scope!=='./'||manifest.start_url!==(crmPreview?'./leads':'./')||manifest.id!=='./'||manifest.display!=='standalone')throw Error('invalid_pwa_manifest');
+ if(crmPreview){
+  if(manifest.name!=='LeadCapture Teste'||manifest.short_name!=='LC Teste'||manifest.description!=='Homologação restrita de login e consulta de CRM.')throw Error('invalid_crm_preview_identity');
+  const html=await readFile(path.join(root,'index.html'),'utf8');
+  if(!html.includes('<meta name="apple-mobile-web-app-title" content="LC Teste">')||!html.includes('<title>LeadCapture Teste · Homologação CRM</title>'))throw Error('invalid_crm_preview_identity');
+ }
  const worker=await readFile(path.join(root,'lc-shell-worker.js'),'utf8');
  if(!worker.includes("request.headers.has('Authorization')")||!worker.includes("staticFiles"))throw Error('unexpected_shell_worker');
- return {files:seen.size,totalBytes:total,largestFileBytes:largest,manifest:'root_scoped',warning:'Static inventory only; not a secret scan or physical PWA proof.'};
+ return {files:seen.size,totalBytes:total,largestFileBytes:largest,manifest:crmPreview?'crm_preview_root_scoped':'root_scoped',warning:'Static inventory only; not a secret scan or physical PWA proof.'};
 }
 if(process.argv[1]&&import.meta.url===pathToFileURL(process.argv[1]).href){
- try{console.log(JSON.stringify(await validateRecoveryAssets(process.argv[2])));}
+ try{console.log(JSON.stringify(await validateRecoveryAssets(process.argv[2],{crmPreview:process.argv[3]==='--crm-preview'})));}
  catch(e){console.error('Preflight blocked:',e.message);process.exitCode=1;}
 }

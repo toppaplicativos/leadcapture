@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import 'dart:typed_data';
+import 'references.dart';
 import '../backend.dart';
 import '../design.dart';
 import '../workspace/api.dart';
@@ -125,10 +127,12 @@ class _CreativePageState extends State<CreativePage> {
       final chosen = brands
           .where((x) => x.available && x.id == (selected?.id ?? b.activeId))
           .firstOrNull;
-      if (chosen == null)
+      if (chosen == null) {
         throw const ApiFailure('Selecione uma organização ativa.');
-      if (selected != null)
+      }
+      if (selected != null) {
         await widget.workspace.activateBrand(widget.session, chosen.id);
+      }
       if (!mounted || e != epoch) return;
       final a = await widget.workspace.access(widget.session, chosen.id);
       if (!mounted || e != epoch) return;
@@ -136,16 +140,20 @@ class _CreativePageState extends State<CreativePage> {
         brand = chosen;
         access = a;
       });
-      if (!a.brandActive || a.maintenance || a.modules['ai_creatives'] != true)
+      if (!a.brandActive ||
+          a.maintenance ||
+          a.modules['ai_creatives'] != true) {
         throw const ApiFailure('Criativos indisponíveis nesta organização.');
+      }
       final d = await widget.api.list(widget.session, chosen.id);
       if (!mounted || e != epoch) return;
       setState(() => data = d);
     } on ApiFailure catch (x) {
       if (mounted && e == epoch) setState(() => error = x.message);
     } catch (_) {
-      if (mounted && e == epoch)
+      if (mounted && e == epoch) {
         setState(() => error = 'Não foi possível carregar os criativos.');
+      }
     } finally {
       if (mounted && e == epoch) setState(() => loading = false);
     }
@@ -248,8 +256,9 @@ class _CreativePageState extends State<CreativePage> {
           selection != n ||
           brand?.id != currentBrand ||
           v.product.id != p.id ||
-          v.brief.section != section)
+          v.brief.section != section) {
         return;
+      }
       if (draft != null && draft.product.revision != v.product.revision) {
         setState(
           () => error =
@@ -264,14 +273,17 @@ class _CreativePageState extends State<CreativePage> {
         dirty = false;
       });
     } on ApiFailure catch (x) {
-      if (mounted && epoch == e && selection == n)
+      if (mounted && epoch == e && selection == n) {
         setState(() => error = x.message);
+      }
     } catch (_) {
-      if (mounted && epoch == e && selection == n)
+      if (mounted && epoch == e && selection == n) {
         setState(() => error = 'A prévia não respondeu. Tente novamente.');
+      }
     } finally {
-      if (mounted && epoch == e && selection == n)
+      if (mounted && epoch == e && selection == n) {
         setState(() => opening = false);
+      }
     }
   }
 
@@ -316,12 +328,13 @@ class _CreativePageState extends State<CreativePage> {
         preview = d;
         data = data!.withDraft(d);
       });
-      if (mounted)
+      if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
             content: Text('Rascunho privado salvo · 0 créditos utilizados'),
           ),
         );
+      }
     } on ApiFailure catch (x) {
       if (mounted) {
         setState(() {
@@ -329,15 +342,17 @@ class _CreativePageState extends State<CreativePage> {
           if (x.status == 409 ||
               x.status == 400 ||
               x.status == 404 ||
-              x.status == 403)
+              x.status == 403) {
             pending = null;
+          }
         });
       }
     } catch (_) {
-      if (mounted)
+      if (mounted) {
         setState(
           () => error = 'Resposta não confirmada. Retome o mesmo salvamento.',
         );
+      }
     } finally {
       if (mounted) setState(() => saving = false);
     }
@@ -445,6 +460,9 @@ class _CreativePageState extends State<CreativePage> {
                       ),
                       snapshot: data!,
                       preview: preview!,
+                      api: widget.api,
+                      session: widget.session,
+                      brand: brand!.id,
                       saved: editDraft != null,
                       busy: saving,
                       pending: pending != null,
@@ -866,6 +884,9 @@ class CreativeEditor extends StatefulWidget {
   const CreativeEditor({
     super.key,
     required this.snapshot,
+    required this.api,
+    required this.session,
+    required this.brand,
     required this.preview,
     required this.saved,
     required this.busy,
@@ -875,6 +896,9 @@ class CreativeEditor extends StatefulWidget {
     required this.onSave,
   });
   final CreativeSnapshot snapshot;
+  final CreativeBackend api;
+  final Session session;
+  final String brand;
   final CreativePreview preview;
   final bool saved, busy, pending;
   final String? error;
@@ -891,6 +915,196 @@ class _CreativeEditorState extends State<CreativeEditor> {
   late int variations;
   late bool withoutText, showPrice;
   final form = GlobalKey<FormState>();
+  late List<CreativeReferencePointer> refs;
+  final images = <String, CreativeReferenceImage>{};
+  final labels = <String, String>{};
+  bool restoring = false, hideText = false;
+  bool get missing => refs.any((r) => images[r.id]?.pointer.sha != r.sha);
+  Future<void> restoreReferences() async {
+    if (refs.isEmpty) return;
+    setState(() => restoring = true);
+    final original = [...refs];
+    for (final r in original) {
+      try {
+        final pic = await widget.api.reference(
+          widget.session,
+          widget.brand,
+          widget.preview.product,
+          r.id,
+        );
+        if (!mounted) return;
+        if (pic.pointer.sha == r.sha &&
+            refs.any((x) => x.id == r.id && x.sha == r.sha)) {
+          setState(() => images[r.id] = pic);
+        }
+      } catch (_) {}
+    }
+    if (mounted) setState(() => restoring = false);
+  }
+
+  Future<void> pickReference() async {
+    if (locked || restoring || refs.length >= 3) return;
+    final result = await showModalBottomSheet<ChosenReference>(
+      context: context,
+      isScrollControlled: true,
+      constraints: const BoxConstraints(maxWidth: 720),
+      builder: (c) => SizedBox(
+        height: MediaQuery.sizeOf(c).height * .82,
+        child: CreativeReferencePicker(
+          api: widget.api,
+          session: widget.session,
+          brand: widget.brand,
+          product: widget.preview.product,
+          excluded: refs.map((x) => x.id).toSet(),
+        ),
+      ),
+    );
+    if (!mounted ||
+        result == null ||
+        locked ||
+        refs.length >= 3 ||
+        refs.any((x) => x.id == result.image.pointer.id)) {
+      return;
+    }
+    changed(() {
+      refs.add(result.image.pointer);
+      images[result.image.pointer.id] = result.image;
+      labels[result.image.pointer.id] = result.option.name;
+    });
+  }
+
+  Widget referencePanel() => panel(
+    Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            const Expanded(
+              child: Text(
+                'Referências visuais',
+                style: TextStyle(fontSize: 17, fontWeight: FontWeight.w800),
+              ),
+            ),
+            Text(
+              '${refs.length}/3',
+              style: const TextStyle(color: muted, fontSize: 12),
+            ),
+          ],
+        ),
+        const SizedBox(height: 6),
+        const Text(
+          'Capa do catálogo ou galeria privada. A primeira imagem aparece na prévia.',
+          style: TextStyle(color: muted, fontSize: 12),
+        ),
+        const SizedBox(height: 10),
+        if (restoring) const LinearProgressIndicator(),
+        for (var i = 0; i < refs.length; i++)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: Row(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(9),
+                  child: SizedBox(
+                    width: 58,
+                    height: 58,
+                    child: images[refs[i].id] == null
+                        ? Container(
+                            color: sage,
+                            child: const Icon(
+                              Icons.image_not_supported_outlined,
+                              color: muted,
+                            ),
+                          )
+                        : Image.memory(
+                            images[refs[i].id]!.bytes,
+                            fit: BoxFit.cover,
+                          ),
+                  ),
+                ),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        labels[refs[i].id] ??
+                            (refs[i].id.startsWith('catalog:')
+                                ? 'Capa do produto'
+                                : 'Imagem da galeria'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontWeight: FontWeight.w700,
+                          fontSize: 13,
+                        ),
+                      ),
+                      Text(
+                        images[refs[i].id] == null
+                            ? (restoring
+                                  ? 'Conferindo…'
+                                  : 'Mudou ou indisponível')
+                            : i == 0
+                            ? 'Referência principal'
+                            : 'Referência complementar',
+                        style: TextStyle(
+                          color: images[refs[i].id] == null && !restoring
+                              ? Colors.redAccent
+                              : muted,
+                          fontSize: 11,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (i > 0)
+                  IconButton(
+                    tooltip: 'Tornar principal',
+                    onPressed: locked || restoring
+                        ? null
+                        : () => changed(() {
+                            final ref = refs.removeAt(i);
+                            refs.insert(0, ref);
+                          }),
+                    icon: const Icon(Icons.vertical_align_top, size: 19),
+                  ),
+                IconButton(
+                  tooltip: 'Remover referência',
+                  onPressed: locked || restoring
+                      ? null
+                      : () => changed(() {
+                          final ref = refs.removeAt(i);
+                          images.remove(ref.id);
+                          labels.remove(ref.id);
+                        }),
+                  icon: const Icon(Icons.close, size: 19),
+                ),
+              ],
+            ),
+          ),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            key: const Key('creative-reference-picker'),
+            onPressed: locked || restoring || refs.length >= 3
+                ? null
+                : pickReference,
+            icon: const Icon(Icons.add_photo_alternate_outlined),
+            label: const Text('Adicionar referência'),
+          ),
+        ),
+        if (!restoring && missing)
+          const Padding(
+            padding: EdgeInsets.only(top: 8),
+            child: Text(
+              'Remova ou selecione novamente a referência indisponível antes de salvar.',
+              style: TextStyle(color: Colors.redAccent, fontSize: 12),
+            ),
+          ),
+      ],
+    ),
+  );
+
   @override
   void initState() {
     super.initState();
@@ -904,6 +1118,12 @@ class _CreativeEditorState extends State<CreativeEditor> {
     variations = b.variations;
     withoutText = b.withoutText;
     showPrice = b.showPrice;
+    refs = [...b.references];
+    if (refs.isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) restoreReferences();
+      });
+    }
   }
 
   @override
@@ -929,6 +1149,7 @@ class _CreativeEditorState extends State<CreativeEditor> {
     'with_without_text': withoutText,
     'style': style,
     'show_price': showPrice,
+    if (refs.isNotEmpty) 'references': refs.map((v) => v.toJson()).toList(),
   });
   bool get locked => widget.busy || widget.pending;
   Widget input(
@@ -968,8 +1189,10 @@ class _CreativeEditorState extends State<CreativeEditor> {
               ],
             ),
             const SizedBox(height: 5),
-            const Text(
-              'Layout editorial · sem imagem gerada',
+            Text(
+              refs.isEmpty
+                  ? 'Layout editorial · sem imagem gerada'
+                  : 'Composição com referência · sem IA',
               style: TextStyle(fontSize: 12, color: muted),
             ),
             const SizedBox(height: 13),
@@ -984,6 +1207,13 @@ class _CreativeEditorState extends State<CreativeEditor> {
                   ),
               ],
             ),
+            if (withoutText)
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text("Versão sem texto"),
+                value: hideText,
+                onChanged: (v) => setState(() => hideText = v),
+              ),
             const SizedBox(height: 12),
             Center(
               child: ConstrainedBox(
@@ -1004,13 +1234,15 @@ class _CreativeEditorState extends State<CreativeEditor> {
                     brief: brief,
                     primary: fromHex(widget.snapshot.primary, forest),
                     secondary: fromHex(widget.snapshot.secondary, gold),
+                    photo: refs.isEmpty ? null : images[refs.first.id]?.bytes,
+                    hideText: withoutText && hideText,
                   ),
                 ),
               ),
             ),
             const SizedBox(height: 12),
             const Text(
-              'A composição é uma prévia de texto e identidade; nenhuma foto foi gerada.',
+              'Prévia de composição; nenhuma foto foi gerada.',
               style: TextStyle(fontSize: 11, color: muted),
             ),
           ],
@@ -1046,6 +1278,8 @@ class _CreativeEditorState extends State<CreativeEditor> {
               ],
             ),
           ),
+          const SizedBox(height: 12),
+          referencePanel(),
           const SizedBox(height: 12),
           panel(
             Form(
@@ -1164,7 +1398,7 @@ class _CreativeEditorState extends State<CreativeEditor> {
       );
       final button = FilledButton.icon(
         key: const Key('save-creative'),
-        onPressed: widget.busy
+        onPressed: widget.busy || (!widget.pending && (restoring || missing))
             ? null
             : () {
                 if (widget.pending ||
@@ -1192,51 +1426,77 @@ class _CreativeEditorState extends State<CreativeEditor> {
               : 'Salvar rascunho',
         ),
       );
+      final heading = Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          smallLabel('03 / EDITOR PRIVADO'),
+          const SizedBox(height: 5),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  sections[widget.preview.brief.section]!.$1,
+                  style: const TextStyle(
+                    fontSize: 28,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -1,
+                  ),
+                ),
+              ),
+              const Chip(label: Text('0 créditos')),
+            ],
+          ),
+          const SizedBox(height: 12),
+        ],
+      );
+      const note = Text(
+        'Salvar não aciona IA nem publicação. A geração depende de homologação de custo e segurança.',
+        style: TextStyle(fontSize: 12, color: muted),
+      );
       return Column(
         children: [
+          if (wide)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 20, 24, 0),
+              child: heading,
+            ),
           Expanded(
-            child: ListView(
-              padding: EdgeInsets.all(b.maxWidth < 600 ? 14 : 24),
-              children: [
-                smallLabel('03 / EDITOR PRIVADO'),
-                const SizedBox(height: 5),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        sections[widget.preview.brief.section]!.$1,
-                        style: const TextStyle(
-                          fontSize: 28,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -1,
-                        ),
-                      ),
-                    ),
-                    const Chip(label: Text('0 créditos')),
-                  ],
-                ),
-                const SizedBox(height: 12),
-                if (wide)
-                  Row(
+            child: wide
+                ? Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(child: settings),
-                      const SizedBox(width: 16),
-                      Expanded(child: preview),
+                      Expanded(
+                        child: ListView(
+                          key: const Key('creative-settings-scroll'),
+                          padding: const EdgeInsets.fromLTRB(24, 0, 8, 18),
+                          children: [
+                            settings,
+                            const SizedBox(height: 10),
+                            note,
+                          ],
+                        ),
+                      ),
+                      Expanded(
+                        child: ListView(
+                          key: const Key('creative-preview-scroll'),
+                          padding: const EdgeInsets.fromLTRB(8, 0, 24, 18),
+                          children: [preview],
+                        ),
+                      ),
                     ],
                   )
-                else ...[
-                  preview,
-                  const SizedBox(height: 12),
-                  settings,
-                ],
-                const SizedBox(height: 10),
-                const Text(
-                  'Salvar não aciona IA nem publicação. A geração depende de homologação de custo e segurança.',
-                  style: TextStyle(fontSize: 12, color: muted),
-                ),
-              ],
-            ),
+                : ListView(
+                    key: const Key('creative-mobile-scroll'),
+                    padding: const EdgeInsets.all(14),
+                    children: [
+                      heading,
+                      preview,
+                      const SizedBox(height: 12),
+                      settings,
+                      const SizedBox(height: 10),
+                      note,
+                    ],
+                  ),
           ),
           Container(
             decoration: const BoxDecoration(
@@ -1301,11 +1561,15 @@ class CreativeArt extends StatelessWidget {
     required this.brief,
     required this.primary,
     required this.secondary,
+    this.photo,
+    this.hideText = false,
   });
   final String name;
   final CreativeProduct product;
   final CreativeBrief brief;
   final Color primary, secondary;
+  final Uint8List? photo;
+  final bool hideText;
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (c, b) {
@@ -1320,6 +1584,133 @@ class CreativeArt extends StatelessWidget {
       final fg = ThemeData.estimateBrightnessForColor(bg) == Brightness.dark
           ? Colors.white
           : ink;
+      if (photo != null || hideText) {
+        final img = photo == null
+            ? const SizedBox.expand()
+            : ClipRRect(
+                borderRadius: BorderRadius.circular(unit * .035),
+                child: Image.memory(
+                  photo!,
+                  fit: BoxFit.contain,
+                  width: double.infinity,
+                  height: double.infinity,
+                  gaplessPlayback: false,
+                ),
+              );
+        if (hideText) {
+          return ClipRRect(
+            borderRadius: BorderRadius.circular(13),
+            child: Container(
+              color: bg,
+              padding: EdgeInsets.all(unit * .04),
+              child: img,
+            ),
+          );
+        }
+        final content = Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            Text(
+              name.toUpperCase(),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: fg,
+                fontSize: unit * .031,
+                letterSpacing: 1.2,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Flexible(
+              flex: 2,
+              child: Text(
+                brief.headline,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: fg,
+                  fontSize: unit * .075,
+                  fontWeight: FontWeight.w800,
+                  height: 1.06,
+                ),
+              ),
+            ),
+            if (brief.subheadline.isNotEmpty)
+              Flexible(
+                child: Text(
+                  brief.subheadline,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: fg.withAlpha(220),
+                    fontSize: unit * .036,
+                    height: 1.2,
+                  ),
+                ),
+              ),
+            if (brief.showPrice && product.price != null)
+              Text(
+                money(product.promo ?? product.price),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: fg,
+                  fontSize: unit * .05,
+                  fontWeight: FontWeight.w800,
+                ),
+              ),
+            const SizedBox(height: 4),
+            Container(
+              padding: EdgeInsets.symmetric(
+                horizontal: unit * .033,
+                vertical: unit * .017,
+              ),
+              decoration: BoxDecoration(
+                color: secondary,
+                borderRadius: BorderRadius.circular(80),
+              ),
+              child: Text(
+                brief.cta,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color:
+                      ThemeData.estimateBrightnessForColor(secondary) ==
+                          Brightness.dark
+                      ? Colors.white
+                      : ink,
+                  fontWeight: FontWeight.w700,
+                  fontSize: unit * .032,
+                ),
+              ),
+            ),
+          ],
+        );
+        return ClipRRect(
+          borderRadius: BorderRadius.circular(13),
+          child: Container(
+            color: bg,
+            padding: EdgeInsets.all(unit * .045),
+            child: b.maxWidth / b.maxHeight > 1.3
+                ? Row(
+                    children: [
+                      Expanded(child: content),
+                      SizedBox(width: unit * .04),
+                      Expanded(child: img),
+                    ],
+                  )
+                : Column(
+                    children: [
+                      Expanded(flex: 5, child: img),
+                      SizedBox(height: unit * .03),
+                      Expanded(flex: 4, child: content),
+                    ],
+                  ),
+          ),
+        );
+      }
       return ClipRRect(
         borderRadius: BorderRadius.circular(13),
         child: Container(

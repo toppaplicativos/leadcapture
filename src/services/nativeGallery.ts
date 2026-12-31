@@ -140,16 +140,20 @@ export class NativeGallery {
  }
  async preview(s:GalleryScope,encoded:string,full=false){
   if(typeof encoded!=="string"||!(/^(private|media|creative|catalog):[A-Za-z0-9_-]{1,100}$/.test(encoded)))fail("preview_unavailable",404);
-  return this.tx(async db=>{
+  return this.tx(db=>this.readImageInTransaction(db,s,encoded,full));
+ }
+ // Caller must have opened a transaction; context and object ownership are rechecked here.
+ async readImageInTransaction(db:Db,s:GalleryScope,encoded:string,full=false,activeOnly=false){
+   if(typeof encoded!=="string"||!(/^(private|media|creative|catalog):[A-Za-z0-9_-]{1,100}$/.test(encoded)))fail("preview_unavailable",404);
    const ctx=await this.context(db,s),[kind,target]=encoded.split(":");
    if(kind==="private"){
-    if(!ctx.available)fail("preview_unavailable",404);const [r]=await db.query<any[]>(`SELECT ${full?"bytes":"thumb"} AS bytes FROM native_gallery_private_assets WHERE user_id=? AND brand_id=? AND id=?`,[...scoped(s),target]);if(r.length!==1)fail("preview_unavailable",404);
+    if(!ctx.available)fail("preview_unavailable",404);const [r]=await db.query<any[]>(`SELECT ${full?"bytes":"thumb"} AS bytes FROM native_gallery_private_assets WHERE user_id=? AND brand_id=? AND id=?${activeOnly?" AND archived=FALSE":""}`,[...scoped(s),target]);if(r.length!==1)fail("preview_unavailable",404);
     const bytes=Buffer.from(r[0].bytes);if(!bytes.length||bytes.length>(full?storedLimit:131072))fail("preview_unavailable",404);return bytes;
    }
    let r:any[];
    if(kind==="media"){[r]=await db.query<any[]>("SELECT stored_name,category,file_path,url FROM media_files WHERE user_id=? AND brand_id=? AND id=? AND is_active=TRUE",[...scoped(s),target]);}
    else{
-    const [links]=kind==="creative"?await db.query<any[]>(`SELECT file_url AS link FROM creative_assets WHERE ${creativeScope} AND asset_type='image' AND id=?`,[...creativeArgs(s),target]):await db.query<any[]>("SELECT image_url AS link FROM products WHERE user_id=? AND brand_id=? AND id=?",[...scoped(s),target]);
+    const [links]=kind==="creative"?await db.query<any[]>(`SELECT file_url AS link FROM creative_assets WHERE ${creativeScope} AND asset_type='image' AND id=?`,[...creativeArgs(s),target]):await db.query<any[]>("SELECT image_url AS link FROM products WHERE user_id=? AND brand_id=? AND id=?"+(activeOnly?" AND active=TRUE":""),[...scoped(s),target]);
     if(links.length!==1||typeof links[0].link!=="string"||!links[0].link.startsWith("/uploads/images/"))fail("preview_unavailable",404);
     [r]=await db.query<any[]>("SELECT stored_name,category,file_path,url FROM media_files WHERE user_id=? AND brand_id=? AND file_path=? AND is_active=TRUE", [...scoped(s),links[0].link]);
    }
@@ -161,6 +165,5 @@ export class NativeGallery {
     const filename=path.join(dir,r[0].stored_name);if(await realpath(filename)!==filename)fail("preview_unavailable",404);
     const file=await open(filename,constants.O_RDONLY|constants.O_NOFOLLOW);try{const stat=await file.stat();if(!stat.isFile()||stat.size<12||stat.size>inputLimit)fail("preview_unavailable",404);const bytes=Buffer.alloc(stat.size);let position=0;while(position<bytes.length){const next=await file.read(bytes,position,bytes.length-position,position);if(next.bytesRead<=0)fail("preview_unavailable",404);position+=next.bytesRead;}if((await file.stat()).size!==stat.size)fail("preview_unavailable",404);return (await normalize(bytes,!full)).bytes;}finally{await file.close();}
    }catch{return fail("preview_unavailable",404);}
-  });
  }
 }

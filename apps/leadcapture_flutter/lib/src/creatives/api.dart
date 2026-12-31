@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 import '../backend.dart';
 import '../instagram/composer_api.dart' show composerOperation;
@@ -14,11 +15,76 @@ class CreativeProduct {
       revision = j['revision'] as String,
       price = j['price_cents'] as int?,
       promo = j['promo_cents'] as int? {
-    if (id.isEmpty || !RegExp(r'^[a-f0-9]{64}$').hasMatch(revision))
+    if (id.isEmpty || !RegExp(r'^[a-f0-9]{64}$').hasMatch(revision)) {
       throw const ApiFailure('Produto não confirmado.');
+    }
   }
   final String id, name, description, revision;
   final int? price, promo;
+}
+
+bool validCreativeReference(String id) => RegExp(
+  r'^(?:catalog:[A-Za-z0-9_-]{1,100}|private:[a-f0-9]{40})$',
+).hasMatch(id);
+
+class CreativeReferencePointer {
+  CreativeReferencePointer.from(CreativeMap j)
+    : id = j['id'] as String,
+      sha = j['sha256'] as String {
+    if (!validCreativeReference(id) ||
+        !RegExp(r'^[a-f0-9]{64}$').hasMatch(sha)) {
+      throw const ApiFailure('Referência não confirmada.');
+    }
+  }
+  final String id, sha;
+  CreativeMap toJson() => {'id': id, 'sha256': sha};
+}
+
+class CreativeReferenceOption {
+  CreativeReferenceOption.from(CreativeMap j)
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      source = j['source'] as String {
+    if (!validCreativeReference(id) ||
+        name.isEmpty ||
+        name.length > 120 ||
+        !['catalog', 'private'].contains(source) ||
+        !id.startsWith('$source:')) {
+      throw const ApiFailure('Referência inválida.');
+    }
+  }
+  final String id, name, source;
+}
+
+class CreativeReferenceCatalog {
+  CreativeReferenceCatalog.from(CreativeMap j)
+    : items = (j['items'] as List)
+          .map((x) => CreativeReferenceOption.from(map(x)))
+          .toList(),
+      more = j['more'] == true,
+      privateAvailable = j['private_available'] == true {
+    if (items.length > 101 ||
+        items.map((x) => x.id).toSet().length != items.length) {
+      throw const ApiFailure('Biblioteca não confirmada.');
+    }
+  }
+  final List<CreativeReferenceOption> items;
+  final bool more, privateAvailable;
+}
+
+class CreativeReferenceImage {
+  CreativeReferenceImage.from(CreativeMap j)
+    : pointer = CreativeReferencePointer.from(j),
+      bytes = base64Decode(j['base64'] as String) {
+    if (bytes.length < 12 ||
+        bytes.length > 300000 ||
+        String.fromCharCodes(bytes.take(4)) != 'RIFF' ||
+        String.fromCharCodes(bytes.sublist(8, 12)) != 'WEBP') {
+      throw const ApiFailure('Imagem não confirmada.');
+    }
+  }
+  final CreativeReferencePointer pointer;
+  final Uint8List bytes;
 }
 
 class CreativeBrief {
@@ -31,11 +97,20 @@ class CreativeBrief {
       variations = j['variations'] as int,
       withoutText = j['with_without_text'] as bool,
       style = j['style'] as String,
-      showPrice = j['show_price'] as bool;
+      showPrice = j['show_price'] as bool,
+      references = (j['references'] as List? ?? [])
+          .map((v) => CreativeReferencePointer.from(map(v)))
+          .toList() {
+    if (references.length > 3 ||
+        references.map((v) => v.id).toSet().length != references.length) {
+      throw const ApiFailure('Referências não confirmadas.');
+    }
+  }
   final String section, headline, subheadline, cta, style;
   final List<String> formats;
   final int variations;
   final bool withoutText, showPrice;
+  final List<CreativeReferencePointer> references;
   int get outputs => formats.length * variations * (withoutText ? 2 : 1);
   CreativeMap toJson() => {
     'section': section,
@@ -47,6 +122,8 @@ class CreativeBrief {
     'with_without_text': withoutText,
     'style': style,
     'show_price': showPrice,
+    if (references.isNotEmpty)
+      'references': references.map((v) => v.toJson()).toList(),
   };
 }
 
@@ -54,8 +131,9 @@ class CreativePreview {
   CreativePreview.from(CreativeMap j)
     : product = CreativeProduct.from(map(j['product'])),
       brief = CreativeBrief.from(map(j['brief'])) {
-    if (j['charged_credits'] != 0)
+    if (j['charged_credits'] != 0) {
       throw const ApiFailure('Prévia não confirmada.');
+    }
   }
   final CreativeProduct product;
   final CreativeBrief brief;
@@ -68,8 +146,9 @@ class CreativeDraft extends CreativePreview {
       super.from(j) {
     if (j['state'] != 'private_draft' ||
         revision < 1 ||
-        !RegExp(r'^[a-f0-9]{40}$').hasMatch(id))
+        !RegExp(r'^[a-f0-9]{40}$').hasMatch(id)) {
       throw const ApiFailure('Rascunho não confirmado.');
+    }
   }
   final String id;
   final int revision;
@@ -91,8 +170,9 @@ class CreativeSnapshot {
     if (j['charged_credits'] != 0 ||
         products.length > 80 ||
         drafts.length > 50 ||
-        products.map((p) => p.id).toSet().length != products.length)
+        products.map((p) => p.id).toSet().length != products.length) {
       throw const ApiFailure('Catálogo não confirmado.');
+    }
   }
   CreativeSnapshot._(
     this.name,
@@ -129,6 +209,17 @@ abstract interface class CreativeBackend {
     String section,
   );
   Future<CreativeDraft> save(Session s, String brand, CreativeMap payload);
+  Future<CreativeReferenceCatalog> references(
+    Session s,
+    String brand,
+    CreativeProduct product,
+  );
+  Future<CreativeReferenceImage> reference(
+    Session s,
+    String brand,
+    CreativeProduct product,
+    String id,
+  );
 }
 
 class HttpCreativeBackend implements CreativeBackend {
@@ -141,8 +232,9 @@ class HttpCreativeBackend implements CreativeBackend {
         !['', '/'].contains(this.origin.path) ||
         !(this.origin.scheme == 'https' ||
             this.origin.scheme == 'http' &&
-                ['127.0.0.1', 'localhost'].contains(this.origin.host)))
+                ['127.0.0.1', 'localhost'].contains(this.origin.host))) {
       throw ArgumentError('Origem inválida');
+    }
   }
   final http.Client client;
   final Uri origin;
@@ -169,15 +261,16 @@ class HttpCreativeBackend implements CreativeBackend {
     final resp = await http.Response.fromStream(
       await client.send(req).timeout(const Duration(seconds: 15)),
     ).timeout(const Duration(seconds: 15));
-    if (resp.bodyBytes.length > 500000)
+    if (resp.bodyBytes.length > 500000) {
       throw const ApiFailure('Resposta inválida.');
+    }
     CreativeMap j;
     try {
       j = map(jsonDecode(utf8.decode(resp.bodyBytes)));
     } catch (_) {
       throw const ApiFailure("Resposta inválida.");
     }
-    if (resp.statusCode != 200 || j['success'] != true || j['brand_id'] != b)
+    if (resp.statusCode != 200 || j['success'] != true || j['brand_id'] != b) {
       throw ApiFailure(switch (j['error']) {
         'product_unavailable' => 'Produto não disponível nesta organização.',
         'product_changed' =>
@@ -185,8 +278,13 @@ class HttpCreativeBackend implements CreativeBackend {
         'revision_conflict' => 'O rascunho mudou. Atualize a biblioteca.',
         'preview_disabled' => 'Piloto de criativos não habilitado.',
         'draft_limit' => 'Limite de rascunhos alcançado.',
+        'reference_unavailable' =>
+          'Referência não disponível ou não recuperada.',
+        'reference_changed' =>
+          'A imagem de referência mudou. Revise antes de salvar.',
         _ => 'Não foi possível confirmar a operação.',
       }, status: resp.statusCode);
+    }
     return j;
   }
 
@@ -203,9 +301,67 @@ class HttpCreativeBackend implements CreativeBackend {
     final v = CreativePreview.from(
       await request(s, b, '/preview', {'product_id': p, 'section': section}),
     );
-    if (v.product.id != p || v.brief.section != section)
+    if (v.product.id != p || v.brief.section != section) {
       throw const ApiFailure('Prévia de outro produto ou objetivo.');
+    }
     return v;
+  }
+
+  Future<CreativeMap> referenceRequest(
+    Session s,
+    String b,
+    CreativeProduct p,
+    String path, [
+    String? id,
+  ]) async {
+    final j = await request(s, b, path, {
+      'product_id': p.id,
+      'product_revision': p.revision,
+      if (id != null) 'reference_id': id,
+    });
+    if (j['product_id'] != p.id ||
+        j['product_revision'] != p.revision ||
+        j['charged_credits'] != 0) {
+      throw const ApiFailure('Referência de outro produto.');
+    }
+    return j;
+  }
+
+  @override
+  Future<CreativeReferenceCatalog> references(
+    Session s,
+    String b,
+    CreativeProduct p,
+  ) async {
+    final result = CreativeReferenceCatalog.from(
+      await referenceRequest(s, b, p, '/references'),
+    );
+    if (result.items.any(
+      (x) => x.source == 'catalog' && x.id != 'catalog:${p.id}',
+    )) {
+      throw const ApiFailure('Capa de outro produto.');
+    }
+    return result;
+  }
+
+  @override
+  Future<CreativeReferenceImage> reference(
+    Session s,
+    String b,
+    CreativeProduct p,
+    String id,
+  ) async {
+    if (!validCreativeReference(id) ||
+        id.startsWith('catalog:') && id != 'catalog:${p.id}') {
+      throw const ApiFailure('Referência inválida.');
+    }
+    final result = CreativeReferenceImage.from(
+      map((await referenceRequest(s, b, p, '/reference', id))['reference']),
+    );
+    if (result.pointer.id != id) {
+      throw const ApiFailure('Imagem de outra referência.');
+    }
+    return result;
   }
 
   @override
@@ -216,8 +372,11 @@ class HttpCreativeBackend implements CreativeBackend {
         d.product.id != payload['product_id'] ||
         d.product.revision != payload['product_revision'] ||
         d.revision != (payload['revision'] as int) + 1 ||
-        payload['id'] != null && payload['id'] != d.id)
+        payload['id'] != null && payload['id'] != d.id ||
+        jsonEncode(d.brief.references.map((r) => r.toJson()).toList()) !=
+            jsonEncode(map(payload['brief'])['references'] ?? [])) {
       throw const ApiFailure('Recibo não confirmado.');
+    }
     return d;
   }
 }

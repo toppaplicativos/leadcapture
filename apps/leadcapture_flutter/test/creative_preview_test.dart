@@ -84,6 +84,23 @@ class Fake implements CreativeBackend {
   bool lose = false;
   int calls = 0;
   @override
+  Future<CreativeReferenceCatalog> references(
+    Session s,
+    String brand,
+    CreativeProduct product,
+  ) async => CreativeReferenceCatalog.from({
+    'items': [],
+    'more': false,
+    'private_available': true,
+  });
+  @override
+  Future<CreativeReferenceImage> reference(
+    Session s,
+    String brand,
+    CreativeProduct product,
+    String id,
+  ) async => throw const ApiFailure('Indisponível');
+  @override
   Future<CreativeSnapshot> list(Session s, String brand) async =>
       CreativeSnapshot.from({
         'brand': {
@@ -119,8 +136,9 @@ class Fake implements CreativeBackend {
     CreativeMap payload,
   ) async {
     calls++;
-    if (last?['operation_id'] == payload['operation_id'])
+    if (last?['operation_id'] == payload['operation_id']) {
       return CreativeDraft.from(saved!);
+    }
     last = payload;
     saved = {
       'id': List.filled(40, 'd').join(),
@@ -135,6 +153,52 @@ class Fake implements CreativeBackend {
       throw StateError('lost acknowledgement');
     }
     return CreativeDraft.from(saved!);
+  }
+}
+
+class MediaFake extends Fake {
+  bool changedMedia = false;
+  final privateId = 'private:${List.filled(40, 'a').join()}';
+  final missingId = 'private:${List.filled(40, 'b').join()}';
+  @override
+  Future<CreativeReferenceCatalog> references(
+    Session s,
+    String brand,
+    CreativeProduct product,
+  ) async => CreativeReferenceCatalog.from({
+    'items': [
+      {
+        'id': 'catalog:${product.id}',
+        'name': 'Capa Kit Ritual',
+        'source': 'catalog',
+      },
+      {'id': privateId, 'name': 'Vela Botânica · Galeria', 'source': 'private'},
+      {'id': missingId, 'name': 'Arquivo antigo', 'source': 'private'},
+    ],
+    'more': false,
+    'private_available': true,
+  });
+  @override
+  Future<CreativeReferenceImage> reference(
+    Session s,
+    String brand,
+    CreativeProduct product,
+    String id,
+  ) async {
+    if (id == missingId) throw const ApiFailure('Arquivo não disponível');
+    final catalog = id.startsWith('catalog:');
+    final bytes = File(
+      'test/fixtures/creative_ref_${catalog ? 'a' : 'b'}.webp',
+    ).readAsBytesSync();
+    final sha = List.filled(
+      64,
+      catalog ? (changedMedia ? 'c' : 'a') : 'b',
+    ).join();
+    return CreativeReferenceImage.from({
+      'id': id,
+      'sha256': sha,
+      'base64': base64Encode(bytes),
+    });
   }
 }
 
@@ -208,8 +272,9 @@ void main() {
       await t.pumpWidget(app(api));
       await t.pumpAndSettle();
       expect(find.text('Qual é o objetivo?'), findsOneWidget);
-      if (size.width == 1440)
+      if (size.width == 1440) {
         expect(find.byKey(const ValueKey('desktop-sidebar')), findsOneWidget);
+      }
       await cap(t, '${size.width.toInt()}-01-objetivos');
       await tap(t, find.byKey(const ValueKey('section-promo')));
       expect(find.text('Kit Ritual Aurora'), findsOneWidget);
@@ -223,8 +288,9 @@ void main() {
       await t.enterText(headline, 'Um novo ritual para sua casa');
       await t.testTextInput.receiveAction(TextInputAction.done);
       await t.pumpAndSettle();
-      if (size.width < 760)
+      if (size.width < 760) {
         await cap(t, '${size.width.toInt()}-04-configuracao');
+      }
       await tap(t, find.byKey(const Key('save-creative')));
       expect(api.calls, 1);
       expect(api.last?['product_id'], 'p1');
@@ -316,6 +382,151 @@ void main() {
     );
     await t.pumpAndSettle();
     expect(t.takeException(), isNull);
+  });
+  for (final size in [
+    const Size(390, 844),
+    const Size(820, 1180),
+    const Size(1440, 900),
+  ]) {
+    testWidgets(
+      'reference library photos and persisted main image ${size.width}',
+      (t) async {
+        t.view.physicalSize = size;
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        final api = MediaFake();
+        await t.pumpWidget(app(api));
+        await t.pumpAndSettle();
+        await tap(t, find.byKey(const ValueKey('section-promo')));
+        await tap(t, find.byKey(const ValueKey('product-p1')));
+        final add = find.byKey(const Key('creative-reference-picker'));
+        if (add.evaluate().isEmpty) {
+          await t.scrollUntilVisible(
+            add,
+            280,
+            scrollable: find.byType(Scrollable).last,
+          );
+        }
+        await tap(t, add);
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 200)),
+        );
+        await t.pumpAndSettle();
+        expect(find.text('Referências visuais'), findsWidgets);
+        await cap(t, '${size.width.toInt()}-01-galeria');
+        await tap(t, find.byKey(const ValueKey('choose-ref-catalog:p1')));
+        await t.pumpAndSettle();
+        await tap(t, add);
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 150)),
+        );
+        await t.pumpAndSettle();
+        await tap(t, find.byKey(ValueKey('choose-ref-${api.privateId}')));
+        await t.pumpAndSettle();
+        expect(find.text('2/3'), findsOneWidget);
+        await cap(t, '${size.width.toInt()}-02-referencias');
+        if (size.width == 390) {
+          await t.scrollUntilVisible(
+            find.text('Prévia da composição'),
+            -280,
+            scrollable: find.byType(Scrollable).first,
+          );
+          await t.pumpAndSettle();
+        }
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 150)),
+        );
+        await t.pumpAndSettle();
+        await cap(t, '${size.width.toInt()}-03-previa-foto');
+        final artwork = t.widget<CreativeArt>(find.byType(CreativeArt));
+        expect(artwork.photo, isNotNull);
+        await tap(t, find.byKey(const Key('save-creative')));
+        expect((api.saved!['brief'] as Map)['references'].length, 2);
+        expect(
+          (api.saved!['brief'] as Map)['references'][0]['id'],
+          'catalog:p1',
+        );
+        expect(api.calls, 1);
+        await t.pumpAndSettle();
+        expect(t.takeException(), isNull);
+        await cap(t, '${size.width.toInt()}-04-salvo');
+      },
+    );
+  }
+  testWidgets('reference art variants with and without text', (t) async {
+    final p = CreativePreview.from(previewMap('p1', 'promo'));
+    final bytes = File('test/fixtures/creative_ref_a.webp').readAsBytesSync();
+    for (final size in [
+      const Size(300, 300),
+      const Size(300, 169),
+      const Size(250, 440),
+    ]) {
+      for (final hide in [false, true]) {
+        await t.pumpWidget(
+          MaterialApp(
+            theme: leadTheme(),
+            home: Center(
+              child: SizedBox(
+                width: size.width,
+                height: size.height,
+                child: CreativeArt(
+                  name: 'Aurora Studio',
+                  product: p.product,
+                  brief: p.brief,
+                  primary: forest,
+                  secondary: gold,
+                  photo: bytes,
+                  hideText: hide,
+                ),
+              ),
+            ),
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(
+          find.text('Kit Ritual Aurora'),
+          hide ? findsNothing : findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      }
+    }
+  });
+  testWidgets('restored image changed: blocks save until explicitly removed', (
+    t,
+  ) async {
+    t.view.physicalSize = const Size(820, 1180);
+    t.view.devicePixelRatio = 1;
+    addTearDown(t.view.resetPhysicalSize);
+    addTearDown(t.view.resetDevicePixelRatio);
+    final api = MediaFake()..changedMedia = true;
+    api.saved = {
+      'id': List.filled(40, 'd').join(),
+      'revision': 1,
+      'product': items[0],
+      'brief': {
+        ...map(previewMap('p1', 'featured')['brief']),
+        'references': [
+          {'id': 'catalog:p1', 'sha256': List.filled(64, 'a').join()},
+        ],
+      },
+      'state': 'private_draft',
+      'charged_credits': 0,
+    };
+    await t.pumpWidget(app(api));
+    await t.pumpAndSettle();
+    await tap(t, find.byKey(const Key('creative-library')));
+    await tap(t, find.text('Kit Ritual Aurora'));
+    await t.pumpAndSettle();
+    expect(find.text('Mudou ou indisponível'), findsOneWidget);
+    final button = t.widget<FilledButton>(
+      find.byKey(const Key('save-creative')),
+    );
+    expect(button.onPressed, isNull);
+    await tap(t, find.byTooltip('Remover referência'));
+    await tap(t, find.byKey(const Key('save-creative')));
+    expect(api.calls, 1);
+    expect((api.saved!['brief'] as Map)['references'], isNull);
   });
   test(
     'HTTP backend rejects foreign brand and late different product',

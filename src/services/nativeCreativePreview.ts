@@ -1,5 +1,7 @@
 import {createHash} from "crypto";
 import {getPool} from "../config/database";
+import {NativeGallery} from "./nativeGallery";
+import sharp from "sharp";
 type Scope={userId:string;brandId:string};
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
 export class CreativePreviewError extends Error{constructor(readonly code:string,readonly status=400){super(code);}}
@@ -31,16 +33,22 @@ function product(r:any){
  return {...p,revision:hash([p,r.updated_at])};
 }
 function brief(raw:any){
- only(raw,["section","headline","subheadline","cta","formats","variations","with_without_text","style","show_price"]);
+ only(raw,["section","headline","subheadline","cta","formats","variations","with_without_text","style","show_price","references"]);
  const section=field(raw.section,32);if(!Object.prototype.hasOwnProperty.call(sections,section))fail("invalid_section");
  if(!Array.isArray(raw.formats)||raw.formats.length<1||raw.formats.length>4||new Set(raw.formats).size!==raw.formats.length||raw.formats.some((x:any)=>!["1:1","9:16","4:5","16:9"].includes(x)))fail("invalid_format");
  if(!Number.isInteger(raw.variations)||raw.variations<1||raw.variations>4||typeof raw.with_without_text!=="boolean"||typeof raw.show_price!=="boolean"||!["editorial","bold","minimal","warm"].includes(raw.style))fail("invalid_brief");
- return {section,headline:field(raw.headline,90),subheadline:field(raw.subheadline,160,true),cta:field(raw.cta,40),formats:[...raw.formats],variations:raw.variations,with_without_text:raw.with_without_text,style:raw.style,show_price:raw.show_price};
+ let refs:{id:string;sha256:string}[]|undefined;
+ if(raw.references!==undefined){
+  if(!Array.isArray(raw.references)||raw.references.length>3)fail("invalid_reference");
+  refs=raw.references.map((r:any)=>{only(r,["id","sha256"]);if(typeof r.id!=="string"||!(/^(?:catalog:[A-Za-z0-9_-]{1,100}|private:[a-f0-9]{40})$/.test(r.id))||!hex(r.sha256,64))fail("invalid_reference");return {id:r.id,sha256:r.sha256};});
+  if(new Set(refs!.map(r=>r.id)).size!==refs!.length)fail("invalid_reference");
+ }
+ return {section,headline:field(raw.headline,90),subheadline:field(raw.subheadline,160,true),cta:field(raw.cta,40),formats:[...raw.formats],variations:raw.variations,with_without_text:raw.with_without_text,style:raw.style,show_price:raw.show_price,...(refs===undefined?{}:{references:refs})};
 }
 const asJson=(x:any)=>typeof x==="string"?JSON.parse(x):x;
 const draft=(x:any)=>({id:x.id,revision:Number(x.revision),product:asJson(x.product_snapshot),brief:asJson(x.brief),state:"private_draft",charged_credits:0});
 export class NativeCreativePreview{
- constructor(private pool=getPool){}
+ constructor(private pool=getPool,private gallery=new NativeGallery(pool)){}
  private async tx<T>(s:Scope,w:boolean,fn:(db:Db,b:any)=>Promise<T>){
   if(process.env.NATIVE_CREATIVE_PREVIEW_ENABLED!=="true")fail("preview_disabled",403);
   const db=await this.pool().getConnection();
@@ -76,6 +84,37 @@ export class NativeCreativePreview{
    return {product:p,brief:b,charged_credits:0};
   });
  }
+ // Only the selected active product cover and active private assets may be references.
+ private async media(db:Db,s:Scope,pid:string,encoded:string){
+  if(encoded.startsWith("catalog:")&&encoded!=="catalog:"+pid)fail("reference_unavailable",404);
+  if(!/^(?:catalog:[A-Za-z0-9_-]{1,100}|private:[a-f0-9]{40})$/.test(encoded))fail("reference_unavailable",404);
+  try{
+   const bytes=await this.gallery.readImageInTransaction(db,s,encoded,true,true);
+   if(!bytes.length||bytes.length>3*1024*1024)fail("reference_unavailable",404);
+   return {bytes,sha256:createHash("sha256").update(bytes).digest("hex")};
+  }catch{return fail("reference_unavailable",404);}
+ }
+ private async mediaList(db:Db,s:Scope,pid:string){
+  const [cover]=await rows(db,"SELECT id,left(name,120) AS name FROM products WHERE id=? AND user_id=? AND brand_id=? AND active=TRUE AND image_url IS NOT NULL AND image_url<>''",[pid,...scope(s)]);
+  const [t]=await rows(db,"SELECT to_regclass('native_gallery_private_assets') AS assets");
+  const gallery=t?.assets?await rows(db,"SELECT id,name,width,height FROM native_gallery_private_assets WHERE user_id=? AND brand_id=? AND archived=FALSE ORDER BY created_at DESC,id LIMIT 101",scope(s)):[];
+  return {items:[...(cover?[{id:"catalog:"+cover.id,name:cover.name,source:"catalog",width:null,height:null}]:[]),...gallery.slice(0,100).map(r=>({id:"private:"+r.id,name:r.name,source:"private",width:Number(r.width),height:Number(r.height)}))],more:gallery.length>100,private_available:!!t?.assets};
+ }
+ async references(s:Scope,raw:any){
+  only(raw,["product_id","product_revision"]);const pid=id(raw.product_id);if(!hex(raw.product_revision,64))fail("invalid_reference");
+  return this.tx(s,false,async db=>{const p=await this.lookup(db,s,pid);if(p.revision!==raw.product_revision)fail("product_changed",409);return {...await this.mediaList(db,s,pid),product_id:pid,product_revision:p.revision,charged_credits:0};});
+ }
+ async reference(s:Scope,raw:any){
+  only(raw,["product_id","product_revision","reference_id"]);const pid=id(raw.product_id),ref=field(raw.reference_id,120);if(!hex(raw.product_revision,64))fail("invalid_reference");
+  return this.tx(s,false,async db=>{
+   const p=await this.lookup(db,s,pid);if(p.revision!==raw.product_revision)fail("product_changed",409);
+   const m=await this.media(db,s,pid,ref);
+   // Normalize an authenticated byte stream only. No client-provided URL or external fetch.
+   const thumb=await sharp(m.bytes,{limitInputPixels:16*1024*1024,failOn:"error"}).resize({width:640,height:640,fit:"inside",withoutEnlargement:true}).webp({quality:78}).toBuffer();
+   if(!thumb.length||thumb.length>300000)fail("reference_unavailable",404);
+   return {product_id:pid,product_revision:p.revision,reference:{id:ref,sha256:m.sha256,base64:thumb.toString("base64")},charged_credits:0};
+  });
+ }
  async save(s:Scope,raw:any){
   only(raw,["operation_id","id","revision","product_id","product_revision","brief"]);
   if(!hex(raw.operation_id,32)||!hex(raw.product_revision,64)||(raw.id!==null&&!hex(raw.id,40))||!Number.isSafeInteger(raw.revision)||raw.revision<0||((raw.id===null)!==(raw.revision===0)))fail("invalid_brief");
@@ -85,6 +124,7 @@ export class NativeCreativePreview{
    if(receipt){if(receipt.fingerprint!==f)fail("operation_conflict",409);return asJson(receipt.result);}
    const p=await this.lookup(db,s,pid,true);if(p.revision!==raw.product_revision)fail("product_changed",409);
    if(b.show_price&&p.price_cents===null)fail("price_unavailable",409);
+   for(const ref of b.references??[]){const m=await this.media(db,s,pid,ref.id);if(m.sha256!==ref.sha256)fail("reference_changed",409);}
    let did=raw.id,revision=raw.revision+1;
    if(did===null){
     const [q]=await rows(db,"SELECT count(*)::int AS n FROM native_creative_preview_drafts WHERE user_id=? AND brand_id=?",scope(s));if(Number(q.n)>=50)fail("draft_limit",409);

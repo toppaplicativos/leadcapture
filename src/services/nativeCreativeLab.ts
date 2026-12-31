@@ -1,4 +1,5 @@
 import {createHash} from "crypto";
+import sharp from "sharp";
 import {getPool} from "../config/database";
 import {NativeCreativePreview,CreativePreviewError} from "./nativeCreativePreview";
 type Scope={userId:string;brandId:string};
@@ -72,6 +73,39 @@ export class NativeCreativeLab{
    await db.query("INSERT INTO native_creative_lab_operations(user_id,brand_id,operation_id,fingerprint,job_id) VALUES(?,?,?,?,?)",[...key(s),raw.operation_id,p.fingerprint,jid]);
    for(const x of p.snapshot.outputs)await db.query("INSERT INTO native_creative_lab_outputs(user_id,brand_id,job_id,ordinal,format,variation,with_text,status) VALUES(?,?,?,?,?,?,?,'reserved')",[...key(s),jid,x.ordinal,x.format,x.variation,x.with_text]);
    return this.view(db,s,{id:jid,operation_id:raw.operation_id,draft_id:raw.draft_id,draft_revision:raw.draft_revision,period,snapshot:p.snapshot,fingerprint:p.fingerprint,status:"queued"});
+  });
+ }
+ // Materialize one synthetic QA image from a completed, immutable receipt.
+ // Never accepts a URL, customer photo, prompt, or supplied image payload.
+ async result(s:Scope,raw:any){
+  only(raw,["id","ordinal"]);
+  if(!hex(raw.id,40)||!Number.isSafeInteger(raw.ordinal)||raw.ordinal<1||raw.ordinal>32)fail("invalid_lab_request");
+  return this.tx(s,true,async db=>{
+   const [table]=await rows(db,"SELECT to_regclass('native_creative_lab_results') AS r");
+   if(!table?.r)fail("result_storage_unavailable",503);
+   const [o]=await rows(db,"SELECT ordinal,format,variation,with_text,status,receipt FROM native_creative_lab_outputs WHERE user_id=? AND brand_id=? AND job_id=? AND ordinal=? FOR SHARE",[...key(s),raw.id,raw.ordinal]);
+   if(!o||o.status!=="completed"||!/^qa-[a-f0-9]{24}$/.test(o.receipt||""))fail("result_unavailable",404);
+   let [r]=await rows(db,"SELECT receipt,sha256,width,height,bytes FROM native_creative_lab_results WHERE user_id=? AND brand_id=? AND job_id=? AND ordinal=?",[...key(s),raw.id,raw.ordinal]);
+   const dimensions:Record<string,[number,number]>={"1:1":[960,960],"4:5":[768,960],"9:16":[540,960],"16:9":[960,540]};
+   const [width,height]=dimensions[o.format]||[0,0];
+   if(!width||!height)fail("result_invalid",409);
+   if(!r){
+    const [q]=await rows(db,"SELECT count(*)::int AS n,COALESCE(sum(octet_length(bytes)),0)::bigint AS bytes FROM native_creative_lab_results WHERE user_id=? AND brand_id=?",key(s));
+    if(Number(q.n)>=320||Number(q.bytes)+262144>24*1024*1024)fail("result_storage_limit",409);
+    const palettes=[["#163c31","#d7b98a","#e6d4af"],["#392e46","#c5a8d1","#ebe0ed"],["#24465b","#c4d9d5","#edf1dc"],["#693d31","#e8b186","#f0ddbc"]];
+    const [dark,gold,pale]=palettes[Number(o.variation)-1]||palettes[0];
+    const m=Math.min(width,height),x=width/2,y=height/2;
+    // Fixed QA artwork, not an Atlas result. Visible mark remains even for "sem texto".
+    const svg='<svg xmlns="http://www.w3.org/2000/svg" width="'+width+'" height="'+height+'" viewBox="0 0 '+width+' '+height+'"><rect width="100%" height="100%" fill="'+dark+'"/><circle cx="'+x+'" cy="'+y+'" r="'+m*.37+'" fill="'+gold+'" opacity=".9"/><circle cx="'+x+'" cy="'+y+'" r="'+m*.31+'" fill="'+dark+'"/><path d="M '+(x-m*.12)+' '+(y+m*.16)+' Q '+(x-m*.31)+' '+(y-m*.26)+' '+x+' '+(y-m*.24)+' Q '+(x+m*.28)+' '+(y-m*.17)+' '+(x+m*.12)+' '+(y+m*.16)+' Z" fill="'+pale+'"/><rect x="'+(x-m*.20)+'" y="'+(y+m*.16)+'" width="'+m*.4+'" height="'+m*.035+'" rx="8" fill="'+gold+'"/><text x="'+x+'" y="'+m*.07+'" font-family="sans-serif" font-size="'+m*.032+'" text-anchor="middle" fill="'+pale+'">ESTUDO VISUAL · QA</text>'+(o.with_text?'<text x="'+x+'" y="'+(height-m*.09)+'" font-family="sans-serif" font-size="'+m*.047+'" text-anchor="middle" font-weight="bold" fill="'+pale+'">COLEÇÃO CONCEITO</text>':'')+'</svg>';
+    const bytes=await sharp(Buffer.from(svg)).webp({quality:82}).toBuffer();
+    if(bytes.length<16||bytes.length>262144)fail("result_invalid",409);
+    const sha256=createHash("sha256").update(bytes).digest("hex");
+    await db.query("INSERT INTO native_creative_lab_results(user_id,brand_id,job_id,ordinal,receipt,sha256,width,height,bytes) VALUES(?,?,?,?,?,?,?,?,?)",[...key(s),raw.id,raw.ordinal,o.receipt,sha256,width,height,bytes]);
+    r={receipt:o.receipt,sha256,width,height,bytes};
+   }
+   const bytes=Buffer.from(r.bytes);
+   if(r.receipt!==o.receipt||Number(r.width)!==width||Number(r.height)!==height||bytes.length<16||bytes.length>262144||createHash("sha256").update(bytes).digest("hex")!==r.sha256)fail("result_integrity",409);
+   return {job_id:raw.id,ordinal:raw.ordinal,receipt:r.receipt,sha256:r.sha256,width,height,format:o.format,mime:"image/webp",size:bytes.length,base64:bytes.toString("base64"),mode:"synthetic",charged_credits:0,source:"local_qa_fixture"};
   });
  }
  private async settle(db:Db,s:Scope,period:string,release:number,consume:number){

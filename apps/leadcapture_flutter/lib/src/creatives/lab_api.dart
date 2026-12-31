@@ -1,3 +1,6 @@
+import 'dart:convert';
+import 'dart:typed_data';
+import 'package:crypto/crypto.dart' as crypto;
 import '../backend.dart';
 
 typedef LabMap = Map<String, dynamic>;
@@ -193,4 +196,63 @@ abstract interface class CreativeLabBackend {
     String operation,
   );
   Future<LabJob> labRun(Session s, String brand, String id, String scenario);
+}
+
+class LabResult {
+  LabResult.from(LabMap j, LabJob job, LabOutput output)
+    : jobId = j['job_id'] as String,
+      ordinal = j['ordinal'] as int,
+      receipt = j['receipt'] as String,
+      sha = j['sha256'] as String,
+      width = j['width'] as int,
+      height = j['height'] as int,
+      bytes = _bytes(j) {
+    synthetic(j);
+    const sizes = {
+      '1:1': (960, 960),
+      '4:5': (768, 960),
+      '9:16': (540, 960),
+      '16:9': (960, 540),
+    };
+    if (jobId != job.id ||
+        ordinal != output.ordinal ||
+        output.status != 'completed' ||
+        receipt != output.receipt ||
+        !RegExp(r"^qa-[a-f0-9]{24}$").hasMatch(receipt) ||
+        j['source'] != 'local_qa_fixture' ||
+        j['mime'] != 'image/webp' ||
+        j['format'] != output.format ||
+        sizes[output.format] != (width, height) ||
+        !hexLab(sha, 64) ||
+        j['size'] != bytes.length ||
+        crypto.sha256.convert(bytes).toString() != sha) {
+      throw badLab;
+    }
+  }
+  static Uint8List _bytes(LabMap j) {
+    final raw = j['base64'];
+    if (raw is! String || raw.length > 349528) throw badLab;
+    final bytes = base64Decode(raw);
+    if (bytes.length < 16 ||
+        bytes.length > 262144 ||
+        ascii.decode(bytes.sublist(0, 4), allowInvalid: true) != 'RIFF' ||
+        ascii.decode(bytes.sublist(8, 12), allowInvalid: true) != 'WEBP' ||
+        base64Encode(bytes) != raw) {
+      throw badLab;
+    }
+    return bytes;
+  }
+
+  final String jobId, receipt, sha;
+  final int ordinal, width, height;
+  final Uint8List bytes;
+}
+
+abstract interface class CreativeLabResultsBackend {
+  Future<LabResult> labResult(
+    Session s,
+    String brand,
+    LabJob job,
+    LabOutput output,
+  );
 }

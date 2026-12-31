@@ -4,6 +4,7 @@ import '../design.dart';
 import '../instagram/composer_api.dart' show composerOperation;
 import 'api.dart';
 import 'lab_api.dart';
+import 'lab_results.dart';
 
 const labForest = Color(0xff143c30);
 Widget labBox(Widget c, {Color background = Colors.white}) => Container(
@@ -70,6 +71,7 @@ class _CreativeLabPageState extends State<CreativeLabPage> {
   int epoch = 0;
   String scenario = 'normal';
   int mobilePane = 0;
+  bool showResults = false;
   @override
   void initState() {
     super.initState();
@@ -622,6 +624,16 @@ class _CreativeLabPageState extends State<CreativeLabPage> {
               style: TextStyle(fontSize: 12, color: muted),
             ),
           ),
+        if (j.done > 0 && widget.api is CreativeLabResultsBackend)
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              key: const Key('lab-open-results'),
+              onPressed: busy ? null : () => setState(() => showResults = true),
+              icon: const Icon(Icons.photo_library_outlined),
+              label: const Text('Abrir coleção de resultados'),
+            ),
+          ),
         const Divider(height: 24),
         const Text(
           'Peças e recibos',
@@ -689,6 +701,18 @@ class _CreativeLabPageState extends State<CreativeLabPage> {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (c, b) {
+      if (showResults &&
+          selectedJob != null &&
+          widget.api is CreativeLabResultsBackend) {
+        return CreativeResultGallery(
+          key: ValueKey('${widget.brand}:${selectedJob!.id}'),
+          api: widget.api as CreativeLabResultsBackend,
+          session: widget.session,
+          brand: widget.brand,
+          job: selectedJob!,
+          onBack: () => setState(() => showResults = false),
+        );
+      }
       final wide = b.maxWidth >= 760;
       if (loading && snapshot == null) {
         return const Center(child: CircularProgressIndicator());

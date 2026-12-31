@@ -223,7 +223,8 @@ abstract interface class CreativeBackend {
   );
 }
 
-class HttpCreativeBackend implements CreativeBackend, CreativeLabBackend {
+class HttpCreativeBackend
+    implements CreativeBackend, CreativeLabBackend, CreativeLabResultsBackend {
   HttpCreativeBackend({http.Client? client, String origin = apiOrigin})
     : client = client ?? http.Client(),
       origin = Uri.parse(origin) {
@@ -284,6 +285,11 @@ class HttpCreativeBackend implements CreativeBackend, CreativeLabBackend {
         'lab_disabled' =>
           'Laboratório ainda não habilitado para esta organização.',
         'lab_quota' => 'Saldo de laboratório insuficiente.',
+        'result_storage_limit' => 'Coleção de teste atingiu o limite.',
+        'result_integrity' => 'Integridade do arquivo não confirmada.',
+        'result_storage_unavailable' =>
+          'Armazenamento de teste ainda não habilitado.',
+        'result_unavailable' => 'Este resultado ainda não está disponível.',
         'quote_changed' =>
           'A proposta mudou. Revise novamente antes de aprovar.',
         'model_unavailable' => 'Configuração Atlas Global não confirmada.',
@@ -371,6 +377,26 @@ class HttpCreativeBackend implements CreativeBackend, CreativeLabBackend {
       throw badLab;
     }
     return j;
+  }
+
+  @override
+  Future<LabResult> labResult(
+    Session s,
+    String b,
+    LabJob job,
+    LabOutput output,
+  ) async {
+    if (output.status != 'completed') throw badLab;
+    return LabResult.from(
+      map(
+        (await labRequest(s, b, '/result', {
+          'id': job.id,
+          'ordinal': output.ordinal,
+        }))['result'],
+      ),
+      job,
+      output,
+    );
   }
 
   @override

@@ -1,3 +1,4 @@
+import {isSearchJson,readSearchFilters} from './search.mjs';
 // First-use owner pilot. Actual PostgreSQL queries; no legacy service startup.
 const P='workspace_recovery_private.';
 const encoder=new TextEncoder();
@@ -8,7 +9,7 @@ const rows=async(db,sql,args=[]) => (await db.query(sql,args)).rows;
 const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'}});
 const err=(status,code)=>json({success:false,error:code},status);
 const owner=s=>({id:s.id,name:s.name,email:s.email,role:s.role,account_kind:s.account_kind,is_super_admin:false,recovery_session:true});
-const paths=new Set(['/api/auth/me','/api/brands','/api/entitlements','/api/customers','/api/customers/filter-options','/api/leads/stats']);
+const paths=new Set(['/api/auth/me','/api/brands','/api/entitlements','/api/customers/search','/api/customers/filter-options','/api/leads/stats']);
 const detailRe=/^\/api\/customers\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const planDefaults={radar:true,crm:true};
 function parseTags(v){try {const a=JSON.parse(v);return Array.isArray(a)?a.filter(x=>typeof x==='string'):[];}catch{return [];}}
@@ -122,12 +123,18 @@ export function createWorkspaceRecovery({db,bcrypt,enabled=false,now=()=>new Dat
     await db.tx(q=>q.query('DELETE FROM '+P+'sessions WHERE token_hash=$1',[hash]));
     return json({success:true,revoked:true});
    }
-   if(request.method!=='GET')return err(405,'method_not_available');
+   if(request.method!==(p==='/api/customers/search'?'POST':'GET'))return err(405,'method_not_available');
    if(p==='/api/public/plans'&&!url.search&&!request.headers.has('authorization')&&!request.headers.has('x-brand-id'))return await db.read(async q=>json({success:true,plans:await rows(q,'SELECT * FROM '+P+'plans ORDER BY sort_order,slug')}));
    if(!paths.has(p)&&!detail)return err(404,'route_not_available');
-   if(p!=='/api/customers'&&url.search)return err(400,'bad_query');
+   if(url.search)return err(400,'bad_query');
    const auth=request.headers.get('authorization')?.match(/^Bearer ([0-9a-f]{64})$/);
    if(!auth)return err(401,'invalid_session');
+   let filters=null;
+   if(p==='/api/customers/search'){
+    if(!isSearchJson(request))return err(415,'invalid_content_type');
+    filters=await readSearchFilters(request);
+    if(filters===null)return err(400,'bad_query');
+   }
    const tokenHash=await digest(auth[1]);
    return await db.read(async q=>{
     const s=await row(q,'SELECT i.*,x.password_fingerprint FROM '+P+'sessions x JOIN '+P+'identity i ON i.id=x.owner_id AND i.brand_id=x.brand_id WHERE x.token_hash=$1 AND x.expires_at>$2',[tokenHash,now().toISOString()]);
@@ -141,11 +148,9 @@ export function createWorkspaceRecovery({db,bcrypt,enabled=false,now=()=>new Dat
     if(!entitlements.modules.prospect_radar)return err(403,'module_disabled');
     const args=[s.id,s.brand_id];
     if(detail){const customer=await row(q,crmSelect+scoped+' AND id=$3',[...args,detail[1]]);return customer?json({success:true,customer:projectCustomer(customer)}):err(404,'not_found');}
-    if(p==='/api/customers'){
-     if(url.search.length>2048)return err(400,'bad_query');
-     const page=Number(url.searchParams.get('page')),limit=url.searchParams.get('limit');
-     if(!Number.isInteger(page)||page<1||page>10000||limit!=='50'||new Set(url.searchParams.keys()).size!==Array.from(url.searchParams.keys()).length)return err(400,'bad_query');
-     let f;try{f=queryFilters(url.searchParams,s);}catch{return err(400,'bad_query');}
+    if(p==='/api/customers/search'){
+     const page=Number(filters.page);
+     let f;try{f=queryFilters(Object.entries(filters),s);}catch{return err(400,'bad_query');}
      const total=await row(q,'SELECT count(*)::int AS total FROM '+P+'crm'+f.where,f.values);
      const customers=await rows(q,crmSelect+f.where+' ORDER BY created_at DESC NULLS LAST,id LIMIT 50 OFFSET $'+(f.values.length+1),[...f.values,(page-1)*50]);
      return json({success:true,customers:customers.map(projectCustomer),total:total.total,page,limit:50,totalPages:Math.ceil(total.total/50)});

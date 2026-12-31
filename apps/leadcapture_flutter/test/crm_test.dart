@@ -164,6 +164,57 @@ class FakeCrm implements CrmBackend {
 }
 
 void main() {
+  test(
+    'recovery CRM sends private terms only in POST body, legacy query unchanged',
+    () async {
+      const marker = 'synthetic-private-search@example.invalid';
+      const q = LeadQuery(
+        search: marker,
+        page: 2,
+        filters: {
+          'tags': {'qa-only'},
+          'status': {'converted'},
+        },
+        rating: 4.5,
+        whatsapp: true,
+      );
+      final calls = <String>[];
+      final api = HttpCrmBackend(
+        origin: 'https://qa.invalid',
+        client: MockClient((r) async {
+          expect(r.followRedirects, false);
+          expect(r.headers['Authorization'], 'Bearer fixture-token');
+          expect(r.headers['x-brand-id'], 'brand-a');
+          calls.add(r.method);
+          if (r.method == 'POST') {
+            expect(r.url.path, '/api/customers/search');
+            expect(r.url.query, isEmpty);
+            expect(r.url.toString(), isNot(contains(marker)));
+            expect(jsonDecode(r.body), q.parameters);
+          } else {
+            expect(r.url.path, '/api/customers');
+            expect(r.url.queryParameters, q.parameters);
+            expect(r.body, isEmpty);
+          }
+          return http.Response(
+            '{"success":true,"customers":[{"id":"qa","brand_id":"brand-a"}],"total":51,"page":2}',
+            200,
+          );
+        }),
+      );
+      final recovery = Session(session.token, {
+        'id': 'qa',
+        'recovery_session': true,
+      });
+      final protected = await api.list(recovery, 'brand-a', q);
+      final legacy = await api.list(session, 'brand-a', q);
+      expect(protected.total, legacy.total);
+      expect(protected.items.single.id, legacy.items.single.id);
+      expect(protected.page, 2);
+      expect(calls, ['POST', 'GET']);
+    },
+  );
+
   for (final online in [true, false]) {
     testWidgets(
       'CRM recovery logout is local and remote when available: $online',

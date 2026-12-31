@@ -49,10 +49,11 @@ test('enabled only on exact allowlisted host and exact Supabase project',async()
  env.LC_EDGE_ORIGIN=api;
  const r=await handle('/api/public/plans');assert.equal(r.status,200);assert.equal(calls[0].url,api+'/functions/v1/leadcapture-recovery/api/public/plans');
 });
-test('brand header, auth and URL query preserved on API; no cookies or source secrets',async()=>{
+test('brand header and auth preserved; private search body never becomes upstream URL',async()=>{
  const {handle,calls,assets}=fixture({enabled:true});
- const r=await handle('/api/customers?page=1&limit=50',{headers:{authorization:'Bearer fake.session.signature','x-brand-id':'brand-a',cookie:'private'}});
- assert.equal(r.status,200);const call=calls[0];assert.equal(call.init.headers.get('x-brand-id'),'brand-a');assert.equal(call.init.headers.get('cookie'),null);assert.equal(call.init.headers.get('apikey'),'sb_publishable_SYNTHETIC_ONLY');assert.equal(assets.length,0);
+ const body=JSON.stringify({page:'1',limit:'50',search:'synthetic-privacy-qa@example.invalid',tags:'qa-only'});
+ const r=await handle('/api/customers/search',{method:'POST',headers:{authorization:'Bearer fake.session.signature','x-brand-id':'brand-a',cookie:'private','content-type':'application/json'},body});
+ assert.equal(r.status,200);const call=calls[0];assert.equal(call.url,api+'/functions/v1/leadcapture-recovery/api/customers/search');assert.equal(call.init.body,body);assert.equal(r.headers.get('cache-control'),'no-store');assert.equal(call.init.headers.get('x-brand-id'),'brand-a');assert.equal(call.init.headers.get('cookie'),null);assert.equal(call.init.headers.get('apikey'),'sb_publishable_SYNTHETIC_ONLY');assert.equal(assets.length,0);
 });
 test('HEAD returns no HTML body and missing build fails closed',async()=>{
  const {handle,env}=fixture();

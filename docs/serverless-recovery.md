@@ -9,7 +9,8 @@ A PWA e o aplicativo já usam caminhos absolutos de raiz. Uma troca de DNS para 
 - GET /api/auth/me
 - GET /api/brands
 - GET /api/entitlements (marca explícita)
-- GET /api/customers, /api/customers/filter-options, /api/customers/<uuid>
+- POST /api/customers/search (somente leitura, marca explícita e filtros em JSON limitado; nenhuma query na URL)
+- GET /api/customers/filter-options, /api/customers/<uuid>
 - GET /api/leads/stats (marca explícita)
 
 `serverless/recovery-gateway.mjs` está isolado, desligado por padrão e não é acionado pelo build atual. O candidato Edge `supabase/functions/leadcapture-recovery` agora existe, desligado por padrão; usa consultas PostgreSQL reais e um runtime dedicado. Não está implantado. A migração em `docs/migrations/workspace-recovery-preflight.sql` é exclusivamente um candidato revisável: não executá-la automaticamente nem sem backup e autorização. O gateway não autoriza o usuário; apenas valida transporte. A função deve autenticar independentemente, rejeitar tokens inválidos/expirados/revogados, conferir identidade e marca no banco a cada operação e limitar tentativas de login de forma durável. A chave publicável configurada no gateway não é credencial de usuário nem de Postgres.
@@ -17,7 +18,7 @@ A PWA e o aplicativo já usam caminhos absolutos de raiz. Uma troca de DNS para 
 Primeiro piloto: leitura com a organização ativa; trocar marca é um POST explícito separado e não faz parte deste gateway. Não incluir a alteração implícita da marca ativa em GETs; não incluir compras, mensagens, enriquecimento externo, automação, conexão de WhatsApp ou criação de registros. Usar erro controlado para funcionalidade ainda indisponível, jamais sucesso fictício.
 
 ## Critérios para ativação
-1. Separar rotina de migração do login e CRM. GETs não podem rodar DDL, backfill, deduplicação destrutiva ou mudar contexto global; login inválido não altera perfis/roles. Testar dados fictícios duplicados e duas abas com marcas distintas.
+1. Separar rotina de migração do login e CRM. GETs e POST de pesquisa não podem rodar DDL, backfill, deduplicação destrutiva ou mudar contexto global; login inválido não altera perfis/roles. Testar dados fictícios duplicados e duas abas com marcas distintas.
 2. Runtime com identidade de banco dedicada e privilégio mínimo, sem DELETE, sem DDL, sem acesso amplo a senhas ou a outros tenants. Verificar token e revogação, conta ativa, marca e módulo de plano. Não usar JWT padrão nem Supabase service_role no cliente.
 3. Validar as consultas reais contra PostgreSQL isolado; os testes de transporte aqui não certificam autenticação/SQL nem são provas do ambiente real. Preparar backup e revisar a migração necessária antes de qualquer ação produtiva.
 4. Verificar Edge gateway com JWT próprio do LeadCapture, rate limit, CORS, HTTPS e origem explícita. O app usa JWT próprio, não Supabase Auth; configurar esquema de autenticação do Edge explicitamente e nunca aceite entrada sem validação pela aplicação. A regra de encaminhamento não pode seguir redirecionamentos, anexar cookies ou cachear dados privados.

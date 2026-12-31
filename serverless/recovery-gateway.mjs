@@ -1,3 +1,4 @@
+import {isSearchJson,readSearchFilters} from '../supabase/functions/leadcapture-recovery/search.mjs';
 // Recovery front door, deliberately not mounted or deployed. The Edge handler
 // must independently authenticate sessions, enforce brand membership and
 // entitlement and restrict CRM to read-only statements; only authentication
@@ -9,11 +10,10 @@ const FIRST_USE = new Map([
   ['/api/auth/logout', {method:'POST', logout:true}],
   ['/api/brands', {method:'GET'}],
   ['/api/entitlements', {method:'GET', brand:true}],
-  ['/api/customers', {method:'GET', brand:true, list:true}],
+  ['/api/customers/search', {method:'POST', brand:true, search:true}],
   ['/api/customers/filter-options', {method:'GET', brand:true}],
   ['/api/leads/stats', {method:'GET', brand:true}],
 ]);
-const FILTERS = new Set(['page','limit','search','status','category','city','tags','source','state','minRating','hasWhatsapp']);
 const ID = /^[A-Za-z0-9_-]{1,100}$/;
 const TOKEN = /^Bearer [A-Za-z0-9_.-]{1,4096}$/;
 const PUBLIC_KEY = /^(?:sb_publishable_[A-Za-z0-9_-]+|eyJ[A-Za-z0-9_.-]+)$/;
@@ -22,20 +22,6 @@ const EDGE_PATH='/functions/v1/leadcapture-recovery';
 function route(path) {
   return FIRST_USE.get(path) ??
     (/^\/api\/customers\/[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i.test(path) ? {method:'GET',brand:true} : null);
-}
-function validQuery(url, entry) {
-  if (!entry.list) return url.search === '';
-  if (url.search.length > 2048) return false;
-  const seen=new Set();
-  for(const [key,value] of url.searchParams){
-    if(!FILTERS.has(key)||seen.has(key)||value.length>500||/[\u0000-\u001f\u007f]/.test(value))return false;
-    seen.add(key);
-    if(key==='page'&&(!/^\d{1,5}$/.test(value)||Number(value)<1||Number(value)>10000))return false;
-    if(key==='limit'&&value!=='50')return false;
-    if(key==='minRating'&&(!/^(?:[0-4](?:\.\d+)?|5(?:\.0+)?)$/.test(value)||Number(value)>5))return false;
-    if(key==='hasWhatsapp'&&!['true','false'].includes(value))return false;
-  }
-  return seen.has('page')&&seen.has('limit');
 }
 async function readLogin(request){
   const n=request.headers.get('content-length');
@@ -86,7 +72,7 @@ export function createRecoveryGateway({enabled=false,edgeOrigin,publishableKey,a
     if(origin&&!origins.has(origin))return reply(403,'origin_not_allowed');
     const url=new URL(request.url), entry=route(url.pathname);
     if(!enabled)return reply(503,'recovery_not_enabled',origin);
-    if(!entry||!validQuery(url,entry))return reply(404,'route_not_available',origin);
+    if(!entry||url.search)return reply(404,'route_not_available',origin);
     if(request.method==='OPTIONS'){
       const methods=request.headers.get('access-control-request-method');
       const headers=(request.headers.get('access-control-request-headers')??'').split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
@@ -110,9 +96,15 @@ export function createRecoveryGateway({enabled=false,edgeOrigin,publishableKey,a
       body=await readLogin(request);
       if(body===null)return reply(400,'invalid_credentials_payload',origin);
       headers.set('Content-Type','application/json');
+    } else if(entry.search){
+      if(!isSearchJson(request))return reply(415,'invalid_content_type',origin);
+      const filters=await readSearchFilters(request);
+      if(filters===null)return reply(400,'bad_query',origin);
+      body=JSON.stringify(filters);
+      headers.set('Content-Type','application/json');
     } else if(request.body!==null){return reply(400,'unexpected_body',origin);}
     const dest=new URL(endpoint.origin);
-    dest.pathname=EDGE_PATH+url.pathname;dest.search=url.search;
+    dest.pathname=EDGE_PATH+url.pathname;
     let upstream;
     try{
       upstream=await fetchImpl(dest,{method:entry.method,headers,body,redirect:'manual',signal:AbortSignal.timeout(timeoutMs)});

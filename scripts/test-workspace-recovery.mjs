@@ -12,10 +12,10 @@ test('recovery uses explicit per-function JWT configuration and denies private c
  const calls=[];
  const db={read:async()=>{calls.push('read');throw Error('unexpected database read');},tx:async()=>{calls.push('tx');throw Error('unexpected transaction');}};
  const h=createWorkspaceRecovery({db,bcrypt,enabled:true});
- for(const path of ['/api/auth/me','/api/brands','/api/entitlements','/api/customers?page=1&limit=50','/api/customers/filter-options','/api/leads/stats','/api/customers/00000000-0000-0000-0000-000000000001']){
+ for(const path of ['/api/auth/me','/api/brands','/api/entitlements','/api/customers/search','/api/customers/filter-options','/api/leads/stats','/api/customers/00000000-0000-0000-0000-000000000001']){
   for(const authorization of [undefined,'Bearer invalid.jwt.token']){
    const headers={'apikey':'sb_publishable_SYNTHETIC_TEST_ONLY','x-brand-id':'brand-a',...(authorization?{authorization}:{})};
-   const r=await h(new Request('https://qa.invalid/functions/v1/leadcapture-recovery'+path,{headers}));
+   const r=await h(new Request('https://qa.invalid/functions/v1/leadcapture-recovery'+path,{headers,...(path.endsWith('/search')?{method:'POST',body:'{}'}:{})}));
    assert.equal(r.status,401);
    assert.equal((await r.json()).error,'invalid_session');
   }
@@ -63,10 +63,13 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  const call=(p,{token,brand,body,method}={})=>h(new Request('https://qa.invalid/functions/v1/leadcapture-recovery'+p,{method:method??(body?'POST':'GET'),headers:{...(token?{authorization:'Bearer '+token}:{}),...(brand?{'x-brand-id':brand}:{}),'content-type':'application/json'},body:body?JSON.stringify(body):undefined}));
  const gateway=createRecoveryGateway({enabled:true,edgeOrigin:'https://abcdefghijklmnopqrst.supabase.co',publishableKey:'sb_publishable_SYNTHETIC_TEST_ONLY',fetchImpl:(dest,init)=>h(new Request(dest,init))});
  const via=(p,options={})=>gateway(new Request('https://qa.invalid'+p,options));
+ const list=(scope,filters={})=>call('/api/customers/search',{...scope,body:{page:'1',limit:'50',...filters}});
+ const gwSearch=(token,brand,filters={})=>via('/api/customers/search',{method:'POST',headers:{authorization:'Bearer '+token,'x-brand-id':brand,'content-type':'application/json'},body:JSON.stringify({page:'1',limit:'50',...filters})});
+
  const gwLogin=await via('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'a@example.invalid',password:'QA passphrase only'})});
  assert.equal(gwLogin.status,200);const gwToken=(await gwLogin.json()).token;
- const gwList=await via('/api/customers?page=1&limit=50',{headers:{authorization:'Bearer '+gwToken,'x-brand-id':'a1'}});assert.equal(gwList.status,200);assert.equal((await gwList.json()).total,2);
- const invalid=await call('/api/customers?page=1&limit=50',{token:'0'.repeat(64),brand:'a1'});assert.equal(invalid.status,401);assert.equal((await invalid.json()).error,'invalid_session');
+ const gwList=await gwSearch(gwToken,'a1');assert.equal(gwList.status,200);assert.equal((await gwList.json()).total,2);
+ const invalid=await list({token:'0'.repeat(64),brand:'a1'});assert.equal(invalid.status,401);assert.equal((await invalid.json()).error,'invalid_session');
  for(const method of ['PUT','DELETE']){
   const request=await via('/api/customers/00000000-0000-0000-0000-000000000001',{method,headers:{authorization:'Bearer '+gwToken,'x-brand-id':'a1'},...(method==='PUT'?{body:JSON.stringify({notes:'not allowed'})}:{})});
   assert.equal(request.status,405);
@@ -90,14 +93,37 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
 
  const brand=await (await call('/api/brands',{token})).json();assert.equal(brand.active_brand_id,'a1');assert.equal(brand.brands.length,1);
  const ent=await (await call('/api/entitlements',{token,brand:'a1'})).json();assert.equal(ent.entitlements.modules.prospect_radar,true);assert.equal(ent.entitlements.modules.whatsapp,false);assert.equal(ent.entitlements.features.crm,true);assert.equal(ent.entitlements.features.crm_write,false);
- const page=await (await call('/api/customers?page=1&limit=50&search=Padaria&tags=p%C3%A3o',{token,brand:'a1'})).json();assert.equal(page.total,2);assert.equal(page.customers.length,2);assert.ok(page.customers.every(x=>x.brand_id==='a1'));
- const all=await (await call('/api/customers?page=1&limit=50',{token,brand:'a1'})).json();assert.equal(all.total,2);
+ const page=await (await gwSearch(token,'a1',{search:'Padaria',tags:'pão'})).json();assert.equal(page.total,2);assert.equal(page.customers.length,2);assert.ok(page.customers.every(x=>x.brand_id==='a1'));
+ const all=await (await list({token,brand:'a1'})).json();assert.equal(all.total,2);
+ // A synthetic search term is not echoed in URLs or rejected payloads.
+ const marker='private-search-qa-7cd2@example.invalid';
+ const noMatch=await gwSearch(token,'a1',{search:marker});
+ assert.equal(noMatch.status,200);assert.equal((await noMatch.json()).total,0);
+ // Only synthetic fixture rows: identical private marker on another brand
+ // must not broaden the matched list or reveal its presence.
+ await pg.query("UPDATE customers SET email=$1 WHERE id IN ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000003')",[marker]);
+ const match=await gwSearch(token,'a1',{search:marker,tags:'pão'});
+ assert.equal(match.status,200);const matched=await match.json();
+ assert.equal(matched.total,1);assert.equal(matched.customers[0].id,'00000000-0000-0000-0000-000000000001');
+ await pg.exec("UPDATE customers SET email=NULL WHERE id IN ('00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000003')");
+
+ const stalePath='/api/customers?page=1&limit=50&search='+encodeURIComponent(marker);
+ const stale=await call(stalePath,{token,brand:'a1'});
+ assert.equal(stale.status,404);assert.equal((await stale.text()).includes(marker),false);
+ const oldQuery=await call('/api/customers/search?tags='+encodeURIComponent(marker),{token,brand:'a1',body:{page:'1',limit:'50'}});
+ assert.equal(oldQuery.status,400);assert.equal((await oldQuery.text()).includes(marker),false);
+ for(const filters of [{limit:'500'},{page:'0'},{owner:marker},{search:'x'.repeat(501)},{hasWhatsapp:'maybe'}]){
+  const bad=await list({token,brand:'a1'},filters);assert.equal(bad.status,400);assert.equal((await bad.text()).includes(marker),false);
+ }
+ assert.equal((await gwSearch(token,'a2',{search:marker})).status,403);
+ assert.equal((await gwSearch(gwToken,'a1',{search:marker})).status,401);
+
  const facets=await (await call('/api/customers/filter-options',{token,brand:'a1'})).json();assert.equal(facets.total,2);assert.deepEqual(facets.tags,['pão']);
  const stats=await (await call('/api/leads/stats',{token,brand:'a1'})).json();assert.equal(stats.stats.converted,1);assert.equal(stats.stats.total,2);
  assert.equal((await call('/api/customers/00000000-0000-0000-0000-000000000003',{token,brand:'a1'})).status,404);
- assert.equal((await call('/api/customers?page=1&limit=50',{token,brand:'a2'})).status,403);
- assert.equal((await call('/api/customers?page=1&limit=50',{token,brand:'b1'})).status,403);
- assert.equal((await call('/api/customers?page=1&limit=50',{token})).status,403);
+ assert.equal((await list({token,brand:'a2'})).status,403);
+ assert.equal((await list({token,brand:'b1'})).status,403);
+ assert.equal((await list({token})).status,403);
  assert.equal((await call('/api/customers/00000000-0000-0000-0000-000000000001',{token,brand:'a1',method:'DELETE'})).status,405);
  assert.equal((await pg.query('SELECT count(*)::int n FROM customers')).rows[0].n,4);
  // Synthetic legacy status aliases: the exact facet count used by Flutter must
@@ -120,7 +146,7 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
   const facet=normalizedFacets.statuses.find(x=>x.value===state);
   assert.equal(facet.count,count);
   assert.equal(normalizedStats.stats[stat],count);
-  const list=await via('/api/customers?page=1&limit=50&status='+state,{headers:{authorization:'Bearer '+token,'x-brand-id':'a1'}});
+  const list=await gwSearch(token,'a1',{status:state});
   assert.equal(list.status,200);
   const result=await list.json();
   assert.equal(result.total,facet.count);
@@ -133,9 +159,9 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
    assert.equal(detail.customer.status,state);
   }
  }
- const multiple=await (await call('/api/customers?page=1&limit=50&status=new,converted',{token,brand:'a1'})).json();
+ const multiple=await (await list({token,brand:'a1'},{status:'new,converted'})).json();
  assert.equal(multiple.total,4);
- const unknown=await (await call('/api/customers?page=1&limit=50&status=Custom%20state',{token,brand:'a1'})).json();
+ const unknown=await (await list({token,brand:'a1'},{status:'Custom state'})).json();
  assert.equal(unknown.total,1);
  assert.equal(unknown.customers[0].status,'Custom state');
  assert.equal((await (await call('/api/customers/'+legacyIds[4],{token,brand:'a1'})).json()).customer.status,'Custom state');
@@ -145,7 +171,7 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  for(const sql of ['SELECT * FROM public.users','DELETE FROM public.customers','UPDATE workspace_recovery_private.enrollment SET enabled=true','CREATE TABLE workspace_recovery_private.invalid(x int)'])
  await assert.rejects(db.tx(q=>q.query(sql)));
  await pg.exec("UPDATE master_settings SET value='{\"maintenance_mode\":true,\"modules\":{}}'");
- assert.equal((await call('/api/customers?page=1&limit=50',{token,brand:'a1'})).status,403);
+ assert.equal((await list({token,brand:'a1'})).status,403);
  await pg.exec("UPDATE users SET password_hash='changed' WHERE id='owner-a'");
  assert.equal((await call('/api/auth/me',{token})).status,401);
  for(let i=0;i<2;i++)assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,401);

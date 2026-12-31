@@ -35,10 +35,10 @@ test('strict origin allowlist, native without origin permitted',async()=>{
  assert.equal(r.headers.get('access-control-allow-origin'),allowed);
 });
 test('preflight does not invoke Edge; reject unapproved verbs or headers',async()=>{
- const {handle,calls}=fixture();const extra={'origin':allowed,'access-control-request-method':'GET','access-control-request-headers':'authorization, x-brand-id'};
- assert.equal((await handle(req('/api/customers?page=1&limit=50',{method:'OPTIONS',headers:extra}))).status,204);
- assert.equal((await handle(req('/api/customers?page=1&limit=50',{method:'OPTIONS',headers:{...extra,'access-control-request-method':'DELETE'}}))).status,403);
- assert.equal((await handle(req('/api/customers?page=1&limit=50',{method:'OPTIONS',headers:{...extra,'access-control-request-headers':'cookie'}}))).status,403);
+ const {handle,calls}=fixture();const extra={'origin':allowed,'access-control-request-method':'POST','access-control-request-headers':'authorization, x-brand-id, content-type'};
+ assert.equal((await handle(req('/api/customers/search',{method:'OPTIONS',headers:extra}))).status,204);
+ assert.equal((await handle(req('/api/customers/search',{method:'OPTIONS',headers:{...extra,'access-control-request-method':'DELETE'}}))).status,403);
+ assert.equal((await handle(req('/api/customers/search',{method:'OPTIONS',headers:{...extra,'access-control-request-headers':'cookie'}}))).status,403);
  assert.equal(calls.length,0);
 });
 test('login bounded and forwarded with no cookies, arbitrary headers or client API key',async()=>{
@@ -59,31 +59,44 @@ test('reject malformed or oversized login and credentials in query',async()=>{
 test('auth required; brand header required on CRM and entitlements',async()=>{
  const {handle,calls}=fixture();
  assert.equal((await handle(req('/api/auth/me'))).status,401);
- assert.equal((await handle(req('/api/customers?page=1&limit=50',{headers:{authorization:token}}))).status,403);
+ assert.equal((await handle(req('/api/customers/search',{method:'POST',headers:{authorization:token}}))).status,403);
  assert.equal((await handle(req('/api/auth/me',{headers:{authorization:token,'x-brand-id':'brand-A'}}))).status,403);
  assert.equal(calls.length,0);
 });
 test('two brands forwarded per request without a shared active brand',async()=>{
  const {handle,calls}=fixture();
  for(const brand of ['brand-A','brand-B']){
- const r=await handle(req('/api/customers?page=2&limit=50&search=padaria',{headers:{authorization:token,'x-brand-id':brand}}));
+ const r=await handle(req('/api/customers/search',{method:'POST',headers:{authorization:token,'x-brand-id':brand,'content-type':'application/json'},body:JSON.stringify({page:'2',limit:'50',search:'synthetic-marker-77@example.invalid',tags:'private-qa-tag'})}));
  assert.equal(r.status,200);
  }
  assert.equal(calls[0].init.headers.get('x-brand-id'),'brand-A');
  assert.equal(calls[1].init.headers.get('x-brand-id'),'brand-B');
- assert.equal(calls[0].url,edge+'/functions/v1/leadcapture-recovery/api/customers?page=2&limit=50&search=padaria');
+ assert.equal(calls[0].url,edge+'/functions/v1/leadcapture-recovery/api/customers/search');
+ assert.deepEqual(JSON.parse(calls[0].init.body),{page:'2',limit:'50',search:'synthetic-marker-77@example.invalid',tags:'private-qa-tag'});
 });
-test('limit, duplicate query and extra filter control',async()=>{
- const {handle,calls}=fixture();
- for(const path of ['/api/customers?limit=1000&page=1','/api/customers?page=1&limit=50&page=2','/api/customers?page=0&limit=50','/api/customers?page=1&limit=50&owner=other','/api/customers?page=1&limit=50&minRating=9','/api/customers?page=1&limit=50&hasWhatsapp=maybe'])
- assert.equal((await handle(req(path,{headers:{authorization:token,'x-brand-id':'brand-A'}}))).status,404);
+test('private search rejects URL parameters, malformed, oversized and unexpected filters',async()=>{
+ const {handle,calls}=fixture(),headers={authorization:token,'x-brand-id':'brand-A','content-type':'application/json'};
+ const marker='private-qa-marker-77@example.invalid';
+ for(const path of ['/api/customers?page=1&limit=50&search='+marker,'/api/customers/search?tags='+marker]){
+  const rejected=await handle(req(path,{method:'POST',headers,body:'{}'}));
+  assert.equal(rejected.status,404);assert.equal((await rejected.text()).includes(marker),false);
+ }
+ const valid={page:'1',limit:'50'};
+ for(const body of ['bad','[]',JSON.stringify({page:'1'}),...[
+  {page:'0'},{limit:'1000'},{owner:marker},{minRating:'9'},{hasWhatsapp:'maybe'},{tags:['private']},{search:'x'.repeat(501)},{search:'\n'+marker},{search:'x'.repeat(9000)}
+ ].map(x=>JSON.stringify({...valid,...x}))]){
+  const rejected=await handle(req('/api/customers/search',{method:'POST',headers,body}));
+  assert.equal(rejected.status,400);assert.equal((await rejected.text()).includes(marker),false);
+ }
+ assert.equal((await handle(req('/api/customers/search',{method:'POST',headers:{...headers,'content-type':'text/plain'},body:'{}'}))).status,415);
+ assert.equal((await handle(req('/api/customers/search',{headers}))).status,405);
  assert.equal(calls.length,0);
 });
 test('exclude all routes outside the read-only first-use slice',async()=>{
  const {handle,calls}=fixture();const auth={authorization:token,'x-brand-id':'brand-A'};
  for(const path of ['/api/customers/bulk-delete','/api/customers/bulk-update','/api/customers/stats','/api/whatsapp-native/send','/api/orders-native','/api/admin-agent/chat','/api/storefront-native/public/stores/shop/catalog','/api/customers/a%2fb','/api/customers/../campaigns','/api/brands/brand-A/activate'])
  assert.equal((await handle(req(path,{headers:auth}))).status,404);
- assert.equal((await handle(req('/api/customers?page=1&limit=50',{method:'POST',headers:auth,body:'{}'}))).status,405);
+ assert.equal((await handle(req('/api/customers/search',{method:'PUT',headers:auth,body:'{}'}))).status,405);
  assert.equal(calls.length,0);
 });
 test('exact UUID detail route only',async()=>{

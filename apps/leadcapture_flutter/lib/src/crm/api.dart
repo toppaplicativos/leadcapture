@@ -251,7 +251,17 @@ class HttpCrmBackend implements CrmBackend {
 
   @override
   Future<LeadResult> list(Session s, String b, LeadQuery q) async {
-    final r = await _request(s, b, '/api/customers', query: q.parameters);
+    // Recovery search terms can contain private names, phones, emails or tags.
+    // Keep them out of both hosting layers' request URLs.
+    final r = s.user['recovery_session'] == true
+        ? await _request(
+            s,
+            b,
+            '/api/customers/search',
+            method: 'POST',
+            body: q.parameters,
+          )
+        : await _request(s, b, '/api/customers', query: q.parameters);
     if (r['customers'] is! List ||
         r['total'] == null ||
         countOf(r['page']) != q.page) {

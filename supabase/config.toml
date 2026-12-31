@@ -4,3 +4,10 @@ project_id = "leadcapture-radar-pilot"
 # itself, then resolve the actual active owner/brand in the database.
 [functions.radar-pilot]
 verify_jwt = false
+
+# Recovery uses its own opaque bearer, not a Supabase Auth JWT. Only this
+# function opts out of the platform JWT check. The handler must authenticate
+# every private request, enforce enrollment/brand/entitlement and rate-limit login.
+# This is a disabled-by-default deployment candidate, not an activation.
+[functions.leadcapture-recovery]
+verify_jwt = false

@@ -6,6 +6,26 @@ import {createRecoveryGateway} from '../serverless/recovery-gateway.mjs';
 import {readFile} from 'node:fs/promises';
 import {createWorkspaceRecovery} from '../supabase/functions/leadcapture-recovery/core.mjs';
 
+test('recovery uses explicit per-function JWT configuration and denies private calls without an application token',async()=>{
+ const config=await readFile(new URL('../supabase/config.toml',import.meta.url),'utf8');
+ assert.match(config,/\[functions\.leadcapture-recovery\]\s*verify_jwt\s*=\s*false(?:\s|$)/);
+ const calls=[];
+ const db={read:async()=>{calls.push('read');throw Error('unexpected database read');},tx:async()=>{calls.push('tx');throw Error('unexpected transaction');}};
+ const h=createWorkspaceRecovery({db,bcrypt,enabled:true});
+ for(const path of ['/api/auth/me','/api/brands','/api/entitlements','/api/customers?page=1&limit=50','/api/customers/filter-options','/api/leads/stats','/api/customers/00000000-0000-0000-0000-000000000001']){
+  for(const authorization of [undefined,'Bearer invalid.jwt.token']){
+   const headers={'apikey':'sb_publishable_SYNTHETIC_TEST_ONLY','x-brand-id':'brand-a',...(authorization?{authorization}:{})};
+   const r=await h(new Request('https://qa.invalid/functions/v1/leadcapture-recovery'+path,{headers}));
+   assert.equal(r.status,401);
+   assert.equal((await r.json()).error,'invalid_session');
+  }
+ }
+ assert.deepEqual(calls,[]);
+ const disabled=createWorkspaceRecovery({db,bcrypt});
+ assert.equal((await disabled(new Request('https://qa.invalid/functions/v1/leadcapture-recovery/api/public/plans'))).status,503);
+ assert.deepEqual(calls,[]);
+});
+
 test('real isolated PostgreSQL: login, owner and brand, CRM and privilege boundary',async()=>{
  const pg=new PGlite();
  try{
@@ -45,6 +65,7 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  const gwLogin=await via('/api/auth/login',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({email:'a@example.invalid',password:'QA passphrase only'})});
  assert.equal(gwLogin.status,200);const gwToken=(await gwLogin.json()).token;
  const gwList=await via('/api/customers?page=1&limit=50',{headers:{authorization:'Bearer '+gwToken,'x-brand-id':'a1'}});assert.equal(gwList.status,200);assert.equal((await gwList.json()).total,2);
+ const invalid=await call('/api/customers?page=1&limit=50',{token:'0'.repeat(64),brand:'a1'});assert.equal(invalid.status,401);assert.equal((await invalid.json()).error,'invalid_session');
  const plans=await call('/api/public/plans');assert.equal(plans.status,200);assert.equal((await plans.json()).plans.length,1);
  assert.equal((await call('/api/auth/login',{body:{email:'b@example.invalid',password:'QA passphrase only'}})).status,401);
  assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,401);

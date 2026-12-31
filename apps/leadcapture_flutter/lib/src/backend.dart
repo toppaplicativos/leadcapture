@@ -172,6 +172,17 @@ class HttpLeadBackend implements LeadBackend {
         );
       }
       if (response.statusCode == 429) {
+        String? code;
+        try {
+          final result = jsonDecode(response.body);
+          if (result is Map) code = result['error'] as String?;
+        } catch (_) {}
+        if (code == 'session_limit_or_changed') {
+          throw const ApiFailure(
+            'Não foi possível abrir outra sessão. Confira as sessões abertas ou as permissões desta conta.',
+            status: 429,
+          );
+        }
         throw const ApiFailure(
           'Muitas tentativas. Aguarde um pouco e tente novamente.',
           status: 429,
@@ -217,15 +228,59 @@ class HttpLeadBackend implements LeadBackend {
 
   @override
   Future<Session> login(String email, String password) async {
-    final data = await _call(
-      '/api/auth/login',
-      body: {'email': email.trim(), 'password': password},
-    );
+    Map<String, dynamic> data;
+    try {
+      // Never replay the password POST after an ambiguous response.
+      data = await _call(
+        '/api/auth/login',
+        body: {'email': email.trim(), 'password': password},
+      );
+    } on ApiFailure catch (e) {
+      if (e.status == null || e.status == 408 || e.status! >= 500) {
+        throw ApiFailure(
+          'Não foi possível confirmar o resultado do login. Confira a conexão; a senha não foi reenviada.',
+          status: e.status,
+        );
+      }
+      rethrow;
+    }
     final token = data['token'];
     if (token is! String || token.isEmpty || data['success'] != true) {
       throw const ApiFailure('Credenciais não validadas.');
     }
-    return verify(token);
+    final issuedUser = data['user'];
+    if (issuedUser is! Map<String, dynamic> ||
+        issuedUser['recovery_session'] != true) {
+      return verify(token);
+    }
+    final issued = Session(token, issuedUser);
+    try {
+      Session verified;
+      try {
+        verified = await verify(token);
+      } on ApiFailure catch (e) {
+        if (e.status != null && e.status != 408 && e.status! < 500) rethrow;
+        // Retry only the read, once, using the already issued bearer.
+        verified = await verify(token);
+      }
+      if (issuedUser['id'] == null ||
+          verified.user['id'] != issuedUser['id'] ||
+          verified.user['recovery_session'] != true) {
+        throw const ApiFailure('Identidade da sessão não confirmada.');
+      }
+      return verified;
+    } catch (_) {
+      try {
+        await logoutRecovery(issued);
+      } catch (_) {
+        throw const ApiFailure(
+          'A sessão não foi confirmada. O encerramento no servidor também não foi confirmado.',
+        );
+      }
+      throw const ApiFailure(
+        'A sessão não foi confirmada e foi encerrada no servidor. Entre novamente.',
+      );
+    }
   }
 
   Future<void> logoutRecovery(Session session) async {

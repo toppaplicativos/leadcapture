@@ -22,6 +22,17 @@ class MemoryStore implements SessionStore {
   }
 }
 
+class FailedWriteStore extends MemoryStore {
+  FailedWriteStore({this.partial = true});
+  final bool partial;
+  @override
+  Future<void> write(String v) async {
+    // A storage layer can write before failing its completion callback.
+    if (partial) value = v;
+    throw StateError('synthetic secure storage error');
+  }
+}
+
 class FakeBackend implements LeadBackend {
   bool fail = false;
   int loginCalls = 0;
@@ -43,6 +54,202 @@ class FakeBackend implements LeadBackend {
 }
 
 void main() {
+  final recoveryToken = List.filled(64, 'b').join();
+  const recoveryUser = {
+    'id': 'qa',
+    'name': 'Preview QA',
+    'recovery_session': true,
+  };
+  http.Response issued() => http.Response(
+    jsonEncode({'success': true, 'token': recoveryToken, 'user': recoveryUser}),
+    200,
+  );
+  http.Response verified() =>
+      http.Response(jsonEncode({'success': true, 'user': recoveryUser}), 200);
+
+  test(
+    'recovery interruption retries only verification of the same received token',
+    () async {
+      final calls = <String>[];
+      var verifies = 0;
+      final api = HttpLeadBackend(
+        client: MockClient((r) async {
+          calls.add('${r.method} ${r.url.path}');
+          if (r.url.path.endsWith('/login')) return issued();
+          expect(r.headers['Authorization'], 'Bearer $recoveryToken');
+          expect(r.url.path, '/api/auth/me');
+          return ++verifies == 1 ? http.Response('{}', 503) : verified();
+        }),
+      );
+      final s = await api.login('qa@example.invalid', 'fixture');
+      expect(s.token, recoveryToken);
+      expect(s.user['recovery_session'], true);
+      expect(calls, [
+        'POST /api/auth/login',
+        'GET /api/auth/me',
+        'GET /api/auth/me',
+      ]);
+    },
+  );
+
+  for (final code in [401, 503]) {
+    test(
+      'unverified recovery $code is abandoned without another password exchange',
+      () async {
+        final calls = <String>[];
+        final api = HttpLeadBackend(
+          client: MockClient((r) async {
+            calls.add(r.url.path);
+            if (r.url.path.endsWith('/login')) return issued();
+            expect(r.headers['Authorization'], 'Bearer $recoveryToken');
+            if (r.url.path.endsWith('/logout')) {
+              expect(r.body, isEmpty);
+              return http.Response('{"success":true,"revoked":true}', 200);
+            }
+            return http.Response('{}', code);
+          }),
+        );
+        await expectLater(
+          api.login('qa@example.invalid', 'fixture'),
+          throwsA(
+            isA<ApiFailure>().having(
+              (e) => e.message,
+              'message',
+              contains('encerrada no servidor'),
+            ),
+          ),
+        );
+        expect(calls, [
+          '/api/auth/login',
+          '/api/auth/me',
+          if (code == 503) '/api/auth/me',
+          '/api/auth/logout',
+        ]);
+      },
+    );
+  }
+  test(
+    'uncertain password response is not automatically repeated; issuance 429 is distinct',
+    () async {
+      var calls = 0;
+      final lost = HttpLeadBackend(
+        client: MockClient((r) async {
+          calls++;
+          expect(r.url.path, '/api/auth/login');
+          throw http.ClientException('synthetic disconnected');
+        }),
+      );
+      await expectLater(
+        lost.login('qa@example.invalid', 'fixture'),
+        throwsA(
+          isA<ApiFailure>().having(
+            (e) => e.message,
+            'message',
+            contains('senha não foi reenviada'),
+          ),
+        ),
+      );
+      expect(calls, 1);
+      for (final code in ['session_limit_or_changed', 'rate_limited']) {
+        final api = HttpLeadBackend(
+          client: MockClient(
+            (_) async => http.Response(
+              jsonEncode({'success': false, 'error': code}),
+              429,
+            ),
+          ),
+        );
+        await expectLater(
+          api.login('qa@example.invalid', 'fixture'),
+          throwsA(
+            isA<ApiFailure>().having(
+              (e) => e.message,
+              'message',
+              contains(
+                code == 'session_limit_or_changed'
+                    ? 'Confira as sessões'
+                    : 'Muitas tentativas',
+              ),
+            ),
+          ),
+        );
+      }
+    },
+  );
+
+  for (final (online, existing) in [
+    (true, false),
+    (false, false),
+    (true, true),
+  ]) {
+    testWidgets(
+      'recovery storage failure preserves unrelated token and reports revocation: $online/$existing',
+      (t) async {
+        t.view.physicalSize = const Size(390, 844);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        final oldToken = List.filled(64, 'a').join();
+        final store = FailedWriteStore(partial: !existing);
+        if (existing) store.value = oldToken;
+        final calls = <String>[];
+        final api = HttpLeadBackend(
+          client: MockClient((r) async {
+            calls.add(r.url.path);
+            if (r.url.path == '/api/public/plans') {
+              return http.Response('{"plans":[]}', 200);
+            }
+            if (r.url.path.endsWith('/login')) return issued();
+            if (r.url.path == '/api/auth/me' &&
+                r.headers['Authorization'] == 'Bearer $oldToken') {
+              // Initially inaccessible unrelated saved session.
+              return http.Response('{}', 503);
+            }
+            expect(r.headers['Authorization'], 'Bearer $recoveryToken');
+            if (r.url.path.endsWith('/logout')) {
+              return online
+                  ? http.Response('{"success":true,"revoked":true}', 200)
+                  : http.Response('{}', 503);
+            }
+            expect(r.url.path, '/api/auth/me');
+            return verified();
+          }),
+        );
+        await t.pumpWidget(
+          LeadCaptureApp(
+            backend: api,
+            store: store,
+            workspace: FakeWorkspace(),
+          ),
+        );
+        await t.pumpAndSettle();
+        await t.tap(find.text('Entrar').first);
+        await t.pumpAndSettle();
+        await t.enterText(
+          find.byType(TextFormField).first,
+          'qa@example.invalid',
+        );
+        await t.enterText(find.byType(TextFormField).last, 'fixture');
+        await t.ensureVisible(find.text('Entrar na organização'));
+        await t.tap(find.text('Entrar na organização'));
+        await t.pumpAndSettle();
+        expect(store.value, existing ? oldToken : isNull);
+        expect(find.text('Entrar no painel'), findsOneWidget);
+        expect(
+          find.textContaining(
+            online
+                ? 'foi encerrada no servidor'
+                : 'encerramento no servidor não foi confirmado',
+          ),
+          findsOneWidget,
+        );
+        expect(calls.where((p) => p == '/api/auth/login'), hasLength(1));
+        expect(calls.where((p) => p == '/api/auth/logout'), hasLength(1));
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
   test(
     'plan values are taken from server; missing amounts are consultative',
     () {

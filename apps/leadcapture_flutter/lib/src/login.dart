@@ -74,19 +74,57 @@ class _LoginPageState extends State<LoginPage> {
     }
   }
 
+  // Only the newly issued recovery token may be revoked or removed; keep an
+  // unrelated saved session intact if a new attempt fails.
+  Future<bool> _abandonRecovery(
+    Session session,
+    LeadBackend backend,
+    SessionStore store,
+  ) async {
+    if (session.user['recovery_session'] != true) return false;
+    var remoteClosed = false;
+    try {
+      await (backend as HttpLeadBackend).logoutRecovery(session);
+      remoteClosed = true;
+    } catch (_) {}
+    try {
+      if (await store.read() == session.token) {
+        await store.clear();
+      }
+    } catch (_) {}
+    return remoteClosed;
+  }
+
   Future<void> _login() async {
     if (_busy || !(_form.currentState?.validate() ?? false)) return;
     final email = _email.text.trim(), password = _password.text;
+    final backend = widget.backend, store = widget.store;
     FocusScope.of(context).unfocus();
     setState(() {
       _busy = true;
       _error = null;
     });
     try {
-      final session = await widget.backend.login(email, password);
-      if (!mounted) return;
-      await widget.store.write(session.token);
-      if (!mounted) return;
+      final session = await backend.login(email, password);
+      if (!mounted) {
+        await _abandonRecovery(session, backend, store);
+        return;
+      }
+      try {
+        await store.write(session.token);
+      } catch (_) {
+        if (session.user['recovery_session'] != true) rethrow;
+        final closed = await _abandonRecovery(session, backend, store);
+        throw ApiFailure(
+          closed
+              ? 'Não foi possível salvar a sessão neste aparelho. A nova sessão foi encerrada no servidor.'
+              : 'Não foi possível salvar a sessão. O encerramento no servidor não foi confirmado.',
+        );
+      }
+      if (!mounted) {
+        await _abandonRecovery(session, backend, store);
+        return;
+      }
       TextInput.finishAutofillContext(shouldSave: true);
       _password.clear();
       _retained = null;

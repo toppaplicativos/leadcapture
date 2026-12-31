@@ -6,6 +6,7 @@ import path from "path";
 import { extractIncomingMessageData } from "../utils/whatsappMessage";
 import { WhatsAppAgentService } from "./whatsappAgent";
 import { validateReplyCandidate } from "./inboxReplyGuard";
+import { legacyAiDispatchRevision, legacyAiMayDispatch, LegacyAiTarget } from "./legacyAiDispatchGuard";
 
 type MediaDownloadResult = {
   buffer: Buffer;
@@ -414,6 +415,21 @@ export class InboxService {
       // Coluna opcional durante atualização de instalações antigas.
     }
 
+    if (!userId) {
+      logger.warn(`${ctx} GATE: whatsapp_instance sem created_by — sem userId nao da pra resolver chave de IA. Verifique o owner da instancia.`);
+      return;
+    }
+
+    // Capture the exact legacy dispatch state before model generation. Native
+    // takeover writes manual mode and a new revision; an old generation must not
+    // resume sending after that change.
+    const dispatchTarget: LegacyAiTarget = {
+      userId, brandId, conversationId: input.conversationId,
+      instanceId: input.instanceId, remoteJid: input.remoteJid, mode,
+    };
+    const dispatchRevision = await legacyAiDispatchRevision(input.pool, dispatchTarget);
+    if (dispatchRevision === null) return;
+
     if (escalation.shouldEscalate) {
       logger.info(`${ctx} GATE: escalando para humano — motivo=${escalation.reason}. Conversa vira ai_mode='manual'. Mensagem detectada: "${input.incomingBody.slice(0, 80)}"`);
       const payload = {
@@ -438,8 +454,10 @@ export class InboxService {
              ai_updated_at = NOW(),
              ai_updated_by = ?,
              updated_at = NOW()
-         WHERE id = ?`,
-        [input.incomingMessageId, JSON.stringify(payload), userId || null, input.conversationId]
+         WHERE id=? AND instance_id=? AND remote_jid=? AND ai_mode=?
+           AND COALESCE(to_jsonb(whatsapp_conversations)->>'ai_updated_at','')=?
+           AND EXISTS(SELECT 1 FROM whatsapp_instances wi WHERE wi.id=whatsapp_conversations.instance_id AND wi.created_by=? AND wi.brand_id=?)`,
+        [input.incomingMessageId, JSON.stringify(payload), userId || null, input.conversationId,input.instanceId,input.remoteJid,mode,dispatchRevision,userId,brandId]
       );
 
       await this.logAIDecision(input.pool, {
@@ -458,13 +476,15 @@ export class InboxService {
        e separa as ultimas 5 saidas nossas para anti-duplicacao.
        Filtra body vazio / mensagens muito curtas que sao midia sem caption. */
     const [messagesRows] = await input.pool.query(
-      `SELECT body, from_me, message_timestamp
-       FROM whatsapp_messages
-       WHERE conversation_id = ?
-         AND COALESCE(body, '') <> ''
-       ORDER BY message_timestamp DESC, created_at DESC, id DESC
+      `SELECT m.body,m.from_me,m.message_timestamp
+       FROM whatsapp_messages m JOIN whatsapp_conversations c ON c.id=m.conversation_id
+       JOIN whatsapp_instances i ON i.id=c.instance_id
+       WHERE c.id=? AND m.instance_id=c.instance_id AND m.remote_jid=c.remote_jid
+         AND c.instance_id=? AND c.remote_jid=? AND i.created_by=? AND i.brand_id=?
+         AND COALESCE(m.body, '') <> ''
+       ORDER BY m.message_timestamp DESC,m.created_at DESC,m.id DESC
        LIMIT 25`,
-      [input.conversationId]
+      [input.conversationId,input.instanceId,input.remoteJid,userId,brandId]
     );
     const historyAscending = [...(messagesRows || [])].reverse();
     const historyLines = historyAscending.map((item: any) =>
@@ -485,11 +505,6 @@ export class InboxService {
 
     let finalText = "";
     let cognitiveConfidence: number | null = null;
-    if (!userId) {
-      logger.warn(`${ctx} GATE: whatsapp_instance sem created_by — sem userId nao da pra resolver chave de IA. Verifique o owner da instancia.`);
-      return;
-    }
-
     logger.info(`${ctx} contexto: ${historyLines.length} msgs no historico, ${lastOutgoing.length} respostas nossas anteriores.`);
 
     try {
@@ -503,6 +518,9 @@ export class InboxService {
         lastOutgoingMessages: lastOutgoing,
         maxHistoryLines: 20,
       });
+      // A delayed model result cannot overwrite a newer native decision.
+      if (!await legacyAiMayDispatch(input.pool,dispatchTarget,dispatchRevision)) return;
+
       /* Fase 16 — agent decided not to respond (reaction / ack / etc).
        * No need to validate, persist or send anything. */
       if (reply.silenced) {
@@ -535,8 +553,10 @@ export class InboxService {
                ai_updated_at = NOW(),
                ai_updated_by = ?,
                updated_at = NOW()
-           WHERE id = ?`,
-          [input.incomingMessageId, JSON.stringify(payload), userId || null, input.conversationId],
+           WHERE id=? AND instance_id=? AND remote_jid=? AND ai_mode=?
+             AND COALESCE(to_jsonb(whatsapp_conversations)->>'ai_updated_at','')=?
+             AND EXISTS(SELECT 1 FROM whatsapp_instances wi WHERE wi.id=whatsapp_conversations.instance_id AND wi.created_by=? AND wi.brand_id=?)`,
+          [input.incomingMessageId, JSON.stringify(payload), userId || null, input.conversationId,input.instanceId,input.remoteJid,mode,dispatchRevision,userId,brandId],
         );
         await this.logAIDecision(input.pool, {
           conversationId: input.conversationId,
@@ -620,6 +640,12 @@ export class InboxService {
       if (i > 0) {
         await new Promise((r) => setTimeout(r, 450 + Math.min(i * 150, 600)));
       }
+      // Re-read after potentially slow generation and before EACH bubble. A
+      // takeover during generation or the inter-bubble wait stops later sends.
+      if (!await legacyAiMayDispatch(input.pool, dispatchTarget, dispatchRevision)) {
+        if (!sentAny) return;
+        break;
+      }
       let sent = false;
       try {
         sent = await this.messageSender(input.instanceId, input.remoteJid, part);
@@ -666,6 +692,9 @@ export class InboxService {
     }
 
     if (!sentAny) return;
+    // Keep the already-sent message history, but do not overwrite a newer
+    // operator decision or revive stale AI state.
+    if (!await legacyAiMayDispatch(input.pool, dispatchTarget, dispatchRevision)) return;
 
     logger.info(`${ctx} IA respondeu com sucesso para ${input.remoteJid} (${parts.length} bolha(s)).`);
 
@@ -690,14 +719,17 @@ export class InboxService {
            ai_updated_at = NOW(),
            ai_updated_by = ?,
            updated_at = NOW()
-       WHERE id = ?`,
+       WHERE id = ? AND instance_id=? AND remote_jid=? AND ai_mode=?
+         AND COALESCE(to_jsonb(whatsapp_conversations)->>'ai_updated_at','')=?
+         AND EXISTS (SELECT 1 FROM whatsapp_instances wi WHERE wi.id=whatsapp_conversations.instance_id
+           AND wi.created_by=? AND wi.brand_id=?)`,
       [
         finalText.slice(0, 500),
         input.incomingMessageId,
         msgId,
         JSON.stringify(payload),
         userId || null,
-        input.conversationId,
+        input.conversationId,input.instanceId,input.remoteJid,mode,dispatchRevision,userId,brandId,
       ]
     );
 

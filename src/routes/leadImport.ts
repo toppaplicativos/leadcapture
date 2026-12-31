@@ -4,13 +4,23 @@ import { CustomersService } from "../services/customers";
 import { generateImportPreview, SmartImportPayload } from "../services/smartLeadImport";
 import { logger } from "../utils/logger";
 import { safeErrorPayload } from "../utils/safeError";
+import { matchesExplicitBrand } from "../middleware/explicitBrand";
+import { markDuplicates } from "../services/smartLeadImport/dedup";
 
 const router = Router();
 const customersService = new CustomersService();
 
-/* Body grande para suportar imagens em base64 — limita em 12MB (1.33x dos 10MB do payload bruto). */
-router.use(json({ limit: "12mb" }));
+/* 10 MB of original bytes become approximately 13.34 MB in base64. */
+router.use(json({ limit: "15mb" }));
 router.use(attachBrandContext);
+router.use((req: BrandRequest, res: Response, next) => {
+  const requested = String(req.headers["x-brand-id"] || "").trim();
+  if (!matchesExplicitBrand(requested, req.brandId)) {
+    res.status(403).json({ error: "brand_context_mismatch" });
+    return;
+  }
+  next();
+});
 
 /**
  * POST /api/lead-import/parse
@@ -78,15 +88,31 @@ router.post("/confirm", async (req: BrandRequest, res: Response) => {
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
     if (!req.brandId) return res.status(400).json({ error: "brand_id is required" });
 
-    const leads = Array.isArray(req.body?.leads) ? req.body.leads : null;
+    let leads = Array.isArray(req.body?.leads) ? req.body.leads : null;
     if (!leads || !leads.length) return res.status(400).json({ error: "leads vazio" });
     const skipDuplicates = req.body?.skipDuplicates !== false; // default true
+
+    // The Flutter client opts into a fresh, scoped duplicate check after
+    // edits/merging files. This does not re-run the AI or OCR.
+    // Existing clients that do not send the flag preserve their contract.
+    if (req.body?.recheckDuplicates === true) {
+      if (leads.length > 500 || leads.some((lead: any) => !lead || typeof lead !== "object" || Array.isArray(lead))) {
+        return res.status(400).json({ error: "Revise até 500 contatos por vez." });
+      }
+      {
+        leads = await markDuplicates(
+          leads.map((lead: any, index: number) => ({ ...lead, index, duplicateOf: null })),
+          userId,
+          req.brandId
+        );
+      }
+    }
 
     let imported = 0;
     const errors: Array<{ name: string; error: string }> = [];
 
     for (const lead of leads) {
-      if (skipDuplicates && lead.duplicateOf) continue;
+      if (skipDuplicates && lead.duplicateOf && !(req.body?.recheckDuplicates === true && lead.allowDuplicate === true)) continue;
       if (!lead.name && !lead.phone && !lead.email) continue;
 
       try {
@@ -130,7 +156,13 @@ router.post("/confirm", async (req: BrandRequest, res: Response) => {
         );
         imported++;
       } catch (err: any) {
-        errors.push({ name: lead.name || "?", error: err.message });
+        logger.warn({ code: err?.code, userId, brandId: req.brandId }, "[lead-import] row not imported");
+        errors.push({
+          name: String(lead.name || "?"),
+          error: err?.code === "LGPD_OPTED_OUT"
+            ? "Contato não autorizado para recaptura (LGPD)."
+            : "Não foi possível salvar este contato.",
+        });
       }
     }
 

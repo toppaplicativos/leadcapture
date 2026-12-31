@@ -83,6 +83,7 @@ router.post("/", rawParser, async (req: Request, res: Response, _next: NextFunct
   try {
     switch (event.type) {
       case "checkout.session.completed":
+      case "checkout.session.async_payment_succeeded":
         await onCheckoutCompleted(event.data.object, stripe)
         break
       case "customer.subscription.created":
@@ -119,6 +120,13 @@ async function onCheckoutCompleted(session: any, stripe: StripeClient) {
   const planId = metadata.plan_id
   const subscriptionId = session.subscription as string | null
   const customerId = session.customer as string | null
+
+  // A public signup must not provision an organization before the gateway
+  // confirms payment. Delayed payments arrive through async_payment_succeeded.
+  if (!userId && metadata.signup_email && session.payment_status !== "paid") {
+    logger.info("signup checkout awaiting payment confirmation")
+    return
+  }
 
   if (!planId) {
     logger.warn(`checkout.session.completed without plan_id; session=${session.id}`)

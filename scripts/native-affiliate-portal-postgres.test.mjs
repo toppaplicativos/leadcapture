@@ -1,0 +1,41 @@
+// Optional real PostgreSQL concurrency QA; only disposable loopback cluster.
+import test from 'node:test';import assert from 'node:assert/strict';import {randomUUID} from 'node:crypto';
+import {readFileSync} from 'node:fs';import vm from 'node:vm';import {createRequire} from 'node:module';
+const require=createRequire(import.meta.url),ts=require('typescript');
+const uri=process.env.LC_AFFILIATE_QA_POSTGRES;
+if(!uri)test('affiliate draft concurrency needs disposable loopback PostgreSQL',{skip:true},()=>{});
+else test('real PostgreSQL independent connections recover one operation and fence stale revisions',async t=>{
+ const u=new URL(uri);assert.equal(u.hostname,'127.0.0.1');assert.equal(u.username,'qa_affiliate');assert.equal(u.port,'55446');assert.equal(u.pathname,'/postgres');
+ function load(file,modules={}){const exports={};const code=ts.transpileModule(readFileSync(new URL(file,import.meta.url),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022,esModuleInterop:true}}).outputText;vm.runInNewContext(code,{exports,URL,URLSearchParams,Buffer,process,require:p=>Object.hasOwn(modules,p)?modules[p]:require(p)});return exports;}
+ const {Pool}=require('pg'),schema='lc_affiliate_qa_'+randomUUID().replace(/-/g,'');const control=new Pool({connectionString:uri});
+ await control.query('CREATE SCHEMA '+schema);await control.query("DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='anon') THEN CREATE ROLE anon; END IF; IF NOT EXISTS(SELECT 1 FROM pg_roles WHERE rolname='authenticated') THEN CREATE ROLE authenticated; END IF; END $$;");
+ const pool=new Pool({connectionString:uri,options:'-c search_path='+schema,max:4});
+ t.after(async()=>{await pool.end();await control.query('DROP SCHEMA '+schema+' CASCADE');await control.end();});
+ await pool.query(`CREATE TABLE users(id text,is_active bool);CREATE TABLE brand_units(id text,user_id text,slug text,name text,status text);
+ CREATE TABLE affiliate_app_credentials(id text,owner_user_id text,brand_id text,affiliate_user_id text,credential_type text,is_active bool);
+ CREATE TABLE affiliates(id text,owner_user_id text,brand_id text,affiliate_user_id text,credential_id text,display_name text,status text);
+ CREATE TABLE affiliate_program_config(owner_user_id text,brand_id text,is_enabled bool);CREATE TABLE products(id text,user_id text,brand_id text,active bool);
+ INSERT INTO users VALUES('actor',true);INSERT INTO brand_units VALUES('brand','owner','aurora','QA','active');INSERT INTO affiliate_app_credentials VALUES('cred','owner','brand','actor','afiliado',true);
+ INSERT INTO affiliates VALUES('affiliate','owner','brand','actor','cred','QA','active');INSERT INTO affiliate_program_config VALUES('owner','brand',true);INSERT INTO products VALUES('p','owner','brand',true);`);
+ await pool.query(readFileSync(new URL('../docs/migrations/native-affiliate-portal-drafts.sql',import.meta.url),'utf8'));
+ await pool.query("INSERT INTO native_affiliate_portal_pilots VALUES('owner','brand',true)");
+ const push=load('../src/config/push-events.ts');
+ const m=load('../src/services/nativeAffiliatePortal.ts',{'../config/database':{},'../config/push-events':push});
+ const query=async(c,sql,args=[])=>{let n=0;return(await c.query(sql.replace(/\?/g,()=>'$'+(++n)),args)).rows};
+ const db={rows:(sql,args)=>query(pool,sql,args),transaction:async fn=>{const c=await pool.connect();try{await c.query('BEGIN');const payload=await fn({rows:(s,a)=>query(c,s,a),exec:(s,a)=>query(c,s,a)});await c.query('COMMIT');return payload;}catch(e){await c.query('ROLLBACK');throw e;}finally{c.release();}}};
+ const old=process.env.NATIVE_AFFILIATE_PORTAL_DRAFTS_ENABLED;process.env.NATIVE_AFFILIATE_PORTAL_DRAFTS_ENABLED='true';
+ t.after(()=>{if(old===undefined)delete process.env.NATIVE_AFFILIATE_PORTAL_DRAFTS_ENABLED;else process.env.NATIVE_AFFILIATE_PORTAL_DRAFTS_ENABLED=old;});
+ const service=new m.AffiliatePortalDrafts(db),scope={ownerUserId:'owner',brandId:'brand',affiliateUserId:'actor',credentialId:'cred'};
+ const order=(op,q,revision)=>({kind:'commerce_order',operation_id:op,payload:{items:[{product_id:'p',quantity:q}],payment_method:'pix'},...(revision?{revision}:{})});
+ const op='same-operation-001',first=order(op,1);
+ const [a,b]=await Promise.all([service.save(scope,first),service.save(scope,first)]);
+ assert.deepEqual(JSON.parse(JSON.stringify(a)),JSON.parse(JSON.stringify(b)));
+ assert.equal((await service.list(scope,'commerce_order')).drafts.length,1);
+ assert.equal(Number((await db.rows('SELECT count(*) AS n FROM native_affiliate_portal_receipts'))[0].n),1);
+ const revised=await Promise.allSettled([service.save(scope,order('unique-operation-002',2,a.draft.revision)),service.save(scope,order('unique-operation-003',3,a.draft.revision))]);
+ assert.equal(revised.filter(x=>x.status==='fulfilled').length,1);assert.equal(revised.filter(x=>x.status==='rejected'&&x.reason.code==='revision_conflict').length,1);
+ assert.deepEqual(JSON.parse(JSON.stringify(await service.receipt(scope,op))),JSON.parse(JSON.stringify(a)));
+ assert.equal(Number((await db.rows('SELECT count(*) AS n FROM native_affiliate_portal_receipts'))[0].n),2);
+ await pool.query("UPDATE affiliate_app_credentials SET is_active=false");
+ await assert.rejects(service.save(scope,order('unique-operation-004',1)),e=>e.code==='scope_unavailable');
+});

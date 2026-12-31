@@ -2354,8 +2354,9 @@ publicRouter.get("/stores/:slug/catalog", async (req, res) => {
       ownerIdEarly
         ? (async () => {
             try {
-              const methodConfigs = await paymentConfig.listMethodConfigs(ownerIdEarly);
-              const settings = await paymentConfig.getSettings(ownerIdEarly);
+              const paymentAccountId = catalogBrandIdEarly ? `${ownerIdEarly}::${catalogBrandIdEarly}` : ownerIdEarly;
+              const methodConfigs = await paymentConfig.listMethodConfigs(paymentAccountId);
+              const settings = await paymentConfig.getSettings(paymentAccountId);
               const methodLabels: Record<string, string> = {
                 pix: "PIX",
                 card: "Cartão",

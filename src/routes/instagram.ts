@@ -6,6 +6,7 @@ import { isInstagramAutomation, isTaskImplemented } from "../services/automation
 import { settingsService } from "../services/settings";
 import { CreativeStudioService } from "../services/creativeStudio";
 import { logger } from "../utils/logger";
+import { instagramGraphRoot } from "../services/metaGraphVersion";
 
 const creativeStudio = new CreativeStudioService();
 
@@ -41,7 +42,7 @@ router.get("/connection", async (req: BrandRequest, res: Response) => {
       connection: {
         ...conn,
         access_token: conn.access_token ? "••••••••••••" : "",
-        app_secret: conn.app_secret ? conn.app_secret.slice(0, 6) + "••••••" : "",
+        app_secret: conn.app_secret ? "••••••••••••" : "",
       },
     });
   } catch (err: any) {
@@ -61,7 +62,7 @@ router.post("/connection", async (req: BrandRequest, res: Response) => {
   try {
     // Step 1: Validate token by fetching profile from Instagram API
     const profileResp = await fetch(
-      `https://graph.instagram.com/v21.0/me?fields=user_id,username,name,profile_picture_url,followers_count,follows_count,media_count,biography,website&access_token=${encodeURIComponent(access_token)}`
+      `${instagramGraphRoot()}/me?fields=user_id,username,name,profile_picture_url,followers_count,follows_count,media_count,biography,website&access_token=${encodeURIComponent(access_token)}`
     );
 
     if (!profileResp.ok) {
@@ -966,3 +967,4 @@ router.get("/webhook-health", async (req: BrandRequest, res: Response) => {
 });
 
 export default router;
+

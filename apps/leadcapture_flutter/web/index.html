@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <!--
+    If you are serving your web app in a path other than the root, change the
+    href value below to reflect the base path you are serving from.
+
+    The path provided below has to start and end with a slash "/" in order for
+    it to work correctly.
+
+    For more details:
+    * https://developer.mozilla.org/en-US/docs/Web/HTML/Element/base
+
+    This is a placeholder for base href that will be replaced by the value of
+    the `--base-href` argument provided to `flutter build`.
+  -->
+  <base href="$FLUTTER_BASE_HREF">
+
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <link rel="stylesheet" href="lc-entry.css">
+  <!-- LC_PUBLIC_HEAD_BEGIN -->
+  <meta name="description" content="LeadCapture: captação inteligente, CRM, WhatsApp, vendas e automações para sua operação.">
+  <meta name="apple-mobile-web-app-title" content="LeadCapture">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png">
+  <title>LeadCapture · Sistema operacional de crescimento</title>
+  <meta name="theme-color" content="#0a0a0a">
+  <meta property="og:title" content="LeadCapture · Sistema operacional de crescimento">
+  <meta property="og:description" content="Captação, CRM, WhatsApp, campanhas e vendas em uma única operação.">
+  <link rel="manifest" href="manifest.json">
+  <!-- LC_PUBLIC_HEAD_END -->
+  <meta name="referrer" content="no-referrer">
+</head>
+<body>
+  <!-- LC_PUBLIC_BODY_BEGIN -->
+  <main id="lc-entry-preview" class="lc-entry-preview" role="status" aria-live="polite" aria-busy="true">
+    <section class="lc-entry-panel">
+      <img class="lc-entry-icon" src="icons/Icon-192.png" width="60" height="60" alt="">
+      <p class="lc-entry-eyebrow">LEADCAPTURE</p>
+      <h1>Seu ambiente de crescimento.</h1>
+      <p class="lc-entry-loading">Carregando sua experiência…</p>
+      <div class="lc-entry-skeleton" aria-hidden="true"></div>
+      <noscript><p>Ative o JavaScript no navegador para abrir o aplicativo.</p></noscript>
+    </section>
+  </main>
+  <!-- LC_PUBLIC_BODY_END -->
+  <script src="lc-install.js"></script>
+  <script src="flutter_bootstrap.js" async></script>
+</body>
+</html>

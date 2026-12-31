@@ -826,7 +826,7 @@ router.post("/deliveries/:id/status", async (req: AuthRequest, res: Response) =>
     const toStatus = String(req.body?.status || "").trim() as DeliveryStatus;
     if (!toStatus) return res.status(400).json({ error: "status obrigatório" });
 
-    const updated = await mobLogisticsService.transitionStatus({
+    const receipt = await mobLogisticsService.transitionStatusWithReceipt({
       deliveryId: delivery.id,
       toStatus,
       actorType: "courier",
@@ -843,7 +843,9 @@ router.post("/deliveries/:id/status", async (req: AuthRequest, res: Response) =>
       otpCode: req.body?.otp_code ? String(req.body.otp_code) : undefined,
     });
 
+    const updated = receipt.delivery;
     try {
+      if (!receipt.changed) return res.json({ success: true, delivery: updated });
       const { notifyOrgDeliveryEvent } = await import("../services/mobPush");
       if (toStatus === "delivered") {
         notifyOrgDeliveryEvent({
@@ -1214,3 +1216,4 @@ router.post("/shift/end", async (req: AuthRequest, res: Response) => {
 });
 
 export default router;
+

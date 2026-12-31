@@ -4,8 +4,9 @@
  */
 import { randomBytes, randomUUID } from "crypto";
 import bcrypt from "bcryptjs";
-import { insert, query, queryOne, update } from "../config/database";
+import { getPool, insert, query, queryOne, update } from "../config/database";
 import { logger } from "../utils/logger";
+import { createMobDeliveryReceipt, commitMobStatusEvent, mobTransaction } from "./mobDeliveryTransactions";
 
 /* ── Status machine ── */
 
@@ -1402,7 +1403,7 @@ export class MobLogisticsService {
 
   /* ── Deliveries ── */
 
-  async createDelivery(input: {
+  async createDeliveryWithReceipt(input: {
     ownerUserId: string;
     brandId: string;
     orderId?: string;
@@ -1422,7 +1423,8 @@ export class MobLogisticsService {
     notes?: string;
     priority?: number;
     status?: DeliveryStatus;
-  }): Promise<MobDelivery> {
+    nativeDispatch?: boolean;
+  }): Promise<{ delivery: MobDelivery; created: boolean; nativeManaged?:boolean }> {
     await this.ensureSchema();
     const settings = await this.getOrCreateSettings(input.ownerUserId, input.brandId);
 
@@ -1468,7 +1470,7 @@ export class MobLogisticsService {
         ? new Date(Date.now() + (slaMin + num(etaMin, 0)) * 60 * 1000).toISOString()
         : null;
 
-    await insert(
+    const receipt = await mobTransaction(getPool(), db => createMobDeliveryReceipt(db, {...input,nativeMobEnabled:settings.enabled===true&&settings.modes_json?.own!==false&&typeof settings.default_origin_address==="string"&&!!settings.default_origin_address.trim()}, id, status, (tx,native) => tx.query(
       `INSERT INTO mob_deliveries (
         id, owner_user_id, brand_id, order_id, unit_id, modality, status, priority,
         customer_name, customer_phone, customer_email,
@@ -1496,49 +1498,45 @@ export class MobLogisticsService {
         input.brandId,
         input.orderId || null,
         input.unitId || null,
-        input.modality || "own",
-        status,
+        native?.modality || input.modality || "own",
+        native?.status || status,
         input.priority || 0,
-        input.customerName || null,
-        input.customerPhone || null,
-        input.customerEmail || null,
-        pickupAddress,
-        pickupLat,
-        pickupLng,
-        input.dropoffAddress || null,
-        input.dropoffLat ?? null,
-        input.dropoffLng ?? null,
-        num(input.productsTotal),
-        quote?.delivery_fee ?? 0,
-        input.paymentMethod || null,
-        distanceKm,
-        etaMin,
-        quote ? JSON.stringify(quote) : null,
-        input.notes || null,
+        native?native.customerName:input.customerName || null,
+        native?native.customerPhone:input.customerPhone || null,
+        native?native.customerEmail:input.customerEmail || null,
+        native?settings.default_origin_address:pickupAddress,
+        native?settings.default_origin_lat:pickupLat,
+        native?settings.default_origin_lng:pickupLng,
+        native?native.address:input.dropoffAddress || null,
+        native?null:input.dropoffLat ?? null,
+        native?null:input.dropoffLng ?? null,
+        native?native.productsTotal:num(input.productsTotal),
+        native?native.deliveryFee:quote?.delivery_fee ?? 0,
+        native?native.paymentMethod:input.paymentMethod || null,
+        native?null:distanceKm,
+        native?settings.prep_time_minutes:etaMin,
+        native?null:quote ? JSON.stringify(quote) : null,
+        native?null:input.notes || null,
         generatePin(4),
         generatePin(4),
         trackingToken,
         trackingExpires,
-        codRequired,
-        codRequired ? num(input.productsTotal) + num(quote?.delivery_fee) : null,
+        native?false:codRequired,
+        native?null:codRequired ? num(input.productsTotal) + num(quote?.delivery_fee) : null,
         proofRequired,
         signatureRequired,
         otpRequired,
         slaMin,
         slaDeadline,
       ]
-    );
+    )));
+    const delivery = await this.getDeliveryById(receipt.id);
+    if (!delivery) throw new Error("mob_delivery_receipt_unavailable");
+    return { delivery, created: receipt.created, ...(receipt.nativeManaged?{nativeManaged:true}:{}) };
+  }
 
-    await this.appendEvent({
-      deliveryId: id,
-      fromStatus: null,
-      toStatus: status,
-      actorType: "system",
-      source: "create_delivery",
-      note: "Corrida criada",
-    });
-
-    return (await this.getDeliveryById(id))!;
+  async createDelivery(input: Parameters<MobLogisticsService["createDeliveryWithReceipt"]>[0]): Promise<MobDelivery> {
+    return (await this.createDeliveryWithReceipt(input)).delivery;
   }
 
   async getDeliveryById(id: string): Promise<MobDelivery | null> {
@@ -1804,6 +1802,7 @@ export class MobLogisticsService {
     await this.ensureSchema();
     const delivery = await this.getDeliveryById(deliveryId);
     if (!delivery) throw new Error("Corrida não encontrada");
+    if (delivery.modality === "pickup") return { mode: "pickup", offered_to: [], expires_at: null };
     if (delivery.courier_id && delivery.status === "accepted_by_courier") {
       return { mode: "assigned", offered_to: [delivery.courier_id], expires_at: null };
     }
@@ -2016,6 +2015,8 @@ export class MobLogisticsService {
       throw new Error("Corrida de outra organização");
     }
 
+    if (delivery.modality === "pickup") throw new Error("Retirada local não utiliza entregador");
+    if (delivery.courier_id && delivery.courier_id !== input.courierId) throw new Error("Corrida já atribuída");
     const membership = await queryOne<any>(
       `SELECT * FROM mob_courier_memberships
        WHERE courier_id = ? AND brand_id = ? AND owner_user_id = ? AND status = 'approved' LIMIT 1`,
@@ -2024,29 +2025,28 @@ export class MobLogisticsService {
     if (!membership) throw new Error("Entregador não vinculado/aprovado nesta organização");
 
     const nextStatus: DeliveryStatus = input.direct ? "accepted_by_courier" : "offered_to_courier";
+    if (delivery.status === nextStatus && delivery.courier_id !== input.courierId) {
+      throw new Error("Corrida já está em oferta; revise a distribuição");
+    }
     if (!canTransition(delivery.status as DeliveryStatus, nextStatus)) {
       throw new Error(`Transição inválida: ${delivery.status} → ${nextStatus}`);
     }
 
-    await update(
-      `UPDATE mob_deliveries
-       SET courier_id = ?, membership_id = ?, status = ?,
-           offered_at = COALESCE(offered_at, NOW()),
-           accepted_at = ${input.direct ? "NOW()" : "accepted_at"},
-           updated_at = NOW()
-       WHERE id = ?`,
-      [input.courierId, membership.id, nextStatus, input.deliveryId]
-    );
-
-    await this.appendEvent({
-      deliveryId: input.deliveryId,
-      fromStatus: delivery.status,
-      toStatus: nextStatus,
-      actorType: "org",
-      actorId: input.actorId || input.ownerUserId,
-      courierId: input.courierId,
-      source: input.direct ? "direct_assign" : "offer",
-      note: input.direct ? "Atribuição direta" : "Corrida enviada ao entregador",
+    await mobTransaction(getPool(), async db => {
+      const [memberships] = await db.query<any[]>(
+        "SELECT id FROM mob_courier_memberships WHERE id=? AND courier_id=? AND owner_user_id=? AND brand_id=? AND status='approved' FOR SHARE",
+        [membership.id, input.courierId, input.ownerUserId, input.brandId]
+      );
+      if (memberships.length !== 1) throw new Error("Entregador não vinculado/aprovado nesta organização");
+      return commitMobStatusEvent(db, delivery, {
+        deliveryId: input.deliveryId, fromStatus: delivery.status, toStatus: nextStatus,
+        actorType: "org", actorId: input.actorId || input.ownerUserId, courierId: input.courierId,
+        source: input.direct ? "direct_assign" : "offer",
+        note: input.direct ? "Atribuição direta" : "Corrida enviada ao entregador",
+      }, ["courier_id = ?", "membership_id = ?", "status = ?",
+        "offered_at = COALESCE(offered_at, NOW())",
+        input.direct ? "accepted_at = NOW()" : "accepted_at = accepted_at", "updated_at = NOW()"],
+        [input.courierId, membership.id, nextStatus]);
     });
 
     return (await this.getDeliveryById(input.deliveryId))!;
@@ -2057,6 +2057,7 @@ export class MobLogisticsService {
     const delivery = await this.getDeliveryById(deliveryId);
     if (!delivery) throw new Error("Corrida não encontrada");
 
+    if (delivery.modality === "pickup") throw new Error("Retirada local não utiliza entregador");
     if (delivery.courier_id && delivery.courier_id !== courierId) {
       throw new Error("Corrida já atribuída a outro entregador");
     }
@@ -2080,49 +2081,26 @@ export class MobLogisticsService {
       throw new Error(`Não é possível aceitar no status ${from}`);
     }
 
-    // Race-safe accept: only if still unassigned or already mine
-    const accepted = await update(
-      `UPDATE mob_deliveries
-       SET courier_id = ?, membership_id = ?, status = ?, accepted_at = NOW(), updated_at = NOW()
-       WHERE id = ? AND (courier_id IS NULL OR courier_id = ?)
-         AND status NOT IN ('delivered','cancelled')`,
-      [courierId, membership.id, to, deliveryId, courierId]
-    ).catch(() => ({ affectedRows: 0 }));
-
-    // Also claim if offered exclusively to this courier via offers table
-    await update(
-      `UPDATE mob_delivery_offers
-       SET status = 'accepted', responded_at = NOW()
-       WHERE delivery_id = ? AND courier_id = ? AND status = 'pending'`,
-      [deliveryId, courierId]
-    ).catch(() => undefined);
-
-    // Expire all other pending offers for this delivery
-    await update(
-      `UPDATE mob_delivery_offers
-       SET status = 'expired', responded_at = NOW()
-       WHERE delivery_id = ? AND status = 'pending' AND courier_id <> ?`,
-      [deliveryId, courierId]
-    ).catch(() => undefined);
-
-    const final = await this.getDeliveryById(deliveryId);
-    if (!final || final.courier_id !== courierId) {
-      throw new Error("Outro entregador aceitou primeiro");
-    }
-
-    await this.setOpsStatus(courierId, "busy");
-    await this.appendEvent({
-      deliveryId,
-      fromStatus: from,
-      toStatus: to,
-      actorType: "courier",
-      actorId: courierId,
-      courierId,
-      source: "courier_accept",
-      note: "Aceita pelo entregador",
+    const changed = await mobTransaction(getPool(), async db => {
+      const [memberships] = await db.query<any[]>(
+        "SELECT id FROM mob_courier_memberships WHERE id=? AND courier_id=? AND owner_user_id=? AND brand_id=? AND status='approved' FOR SHARE",
+        [membership.id, courierId, delivery.owner_user_id, delivery.brand_id]
+      );
+      if (memberships.length !== 1) throw new Error("Sem vínculo aprovado com esta organização");
+      const committed = await commitMobStatusEvent(db, delivery, {
+        deliveryId, fromStatus: from, toStatus: to, actorType: "courier",
+        actorId: courierId, courierId, source: "courier_accept", note: "Aceita pelo entregador",
+      }, ["courier_id = ?", "membership_id = ?", "status = ?", "accepted_at = NOW()", "updated_at = NOW()"],
+        [courierId, membership.id, to]);
+      if (committed) {
+        await db.query("UPDATE mob_delivery_offers SET status='accepted', responded_at=NOW() WHERE delivery_id=? AND courier_id=? AND status='pending'", [deliveryId, courierId]);
+        await db.query("UPDATE mob_delivery_offers SET status='expired', responded_at=NOW() WHERE delivery_id=? AND courier_id<>? AND status='pending'", [deliveryId, courierId]);
+      }
+      return committed;
     });
-
-    void accepted;
+    const final = await this.getDeliveryById(deliveryId);
+    if (!final || final.courier_id !== courierId) throw new Error("Outro entregador aceitou primeiro");
+    if (changed) await this.setOpsStatus(courierId, "busy");
     return final;
   }
 
@@ -2363,7 +2341,7 @@ export class MobLogisticsService {
     return (await this.getDeliveryById(input.deliveryId))!;
   }
 
-  async transitionStatus(input: {
+  async transitionStatusWithReceipt(input: {
     deliveryId: string;
     toStatus: DeliveryStatus;
     actorType: "org" | "courier" | "system" | "customer";
@@ -2378,13 +2356,17 @@ export class MobLogisticsService {
     deliveryPin?: string;
     signatureUrl?: string;
     otpCode?: string;
-  }): Promise<MobDelivery> {
+  }): Promise<{ delivery: MobDelivery; changed: boolean }> {
     await this.ensureSchema();
     const delivery = await this.getDeliveryById(input.deliveryId);
     if (!delivery) throw new Error("Corrida não encontrada");
 
     const from = delivery.status as DeliveryStatus;
     const to = input.toStatus;
+    if (input.actorType === "courier" && (!input.courierId || input.courierId !== delivery.courier_id)) {
+      throw new Error("mob_status_snapshot_conflict");
+    }
+    if (from === to) return { delivery, changed: false };
     if (!canTransition(from, to)) {
       throw new Error(`Transição inválida: ${from} → ${to}`);
     }
@@ -2444,8 +2426,21 @@ export class MobLogisticsService {
       extra.push("cancelled_at = NOW()");
     }
 
-    params.push(input.deliveryId);
-    await update(`UPDATE mob_deliveries SET ${extra.join(", ")} WHERE id = ?`, params);
+    const changed = await mobTransaction(getPool(), db => commitMobStatusEvent(db, delivery, {
+      deliveryId: input.deliveryId,
+      fromStatus: from,
+      toStatus: to,
+      actorType: input.actorType,
+      actorId: input.actorId,
+      courierId: input.courierId || delivery.courier_id || undefined,
+      lat: input.lat,
+      lng: input.lng,
+      source: input.source || "status_change",
+      deviceInfo: input.deviceInfo,
+      note: input.note,
+    }, extra, params));
+    if (!changed) return { delivery: (await this.getDeliveryById(input.deliveryId))!, changed: false };
+
 
     if (to === "delivered" || to === "cancelled") {
       if (delivery.courier_id) {
@@ -2460,21 +2455,11 @@ export class MobLogisticsService {
       }
     }
 
-    await this.appendEvent({
-      deliveryId: input.deliveryId,
-      fromStatus: from,
-      toStatus: to,
-      actorType: input.actorType,
-      actorId: input.actorId,
-      courierId: input.courierId || delivery.courier_id || undefined,
-      lat: input.lat,
-      lng: input.lng,
-      source: input.source || "status_change",
-      deviceInfo: input.deviceInfo,
-      note: input.note,
-    });
+    return { delivery: (await this.getDeliveryById(input.deliveryId))!, changed: true };
+  }
 
-    return (await this.getDeliveryById(input.deliveryId))!;
+  async transitionStatus(input: Parameters<MobLogisticsService["transitionStatusWithReceipt"]>[0]): Promise<MobDelivery> {
+    return (await this.transitionStatusWithReceipt(input)).delivery;
   }
 
   async appendEvent(input: {
@@ -3524,3 +3509,5 @@ export class MobLogisticsService {
 
 export const mobLogisticsService = new MobLogisticsService();
 export { canTransition, STATUS_TRANSITIONS };
+
+

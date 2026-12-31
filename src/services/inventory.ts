@@ -1,4 +1,6 @@
-import { query, queryOne, update } from "../config/database";
+import { isNativeManagedOrder } from "./nativeOrderGuard";
+import { getPool, query, queryOne, update } from "../config/database";
+import { registerScopedExpedition } from "./stockExpeditionJournal";
 import { v4 as uuidv4 } from "uuid";
 
 /* ─────────── Types ─────────── */
@@ -662,6 +664,7 @@ export class InventoryService {
     quantity: number,
     orderId: string
   ): Promise<InventoryRecord> {
+    if (await isNativeManagedOrder(orderId)) throw new Error("Pedido gerenciado pelo PDV nativo.");
     if (quantity <= 0) throw new Error("Quantidade deve ser positiva");
     await this.ensureSchema();
     const inv = await this.getOrCreateInventory(productId, userId, brandId);
@@ -715,6 +718,7 @@ export class InventoryService {
     quantity: number,
     orderId: string
   ): Promise<InventoryRecord> {
+    if (await isNativeManagedOrder(orderId)) throw new Error("Pedido gerenciado pelo PDV nativo.");
     if (quantity <= 0) throw new Error("Quantidade deve ser positiva");
     await this.ensureSchema();
     const inv = await this.getOrCreateInventory(productId, userId, brandId);
@@ -762,6 +766,7 @@ export class InventoryService {
     quantity: number,
     orderId: string
   ): Promise<InventoryRecord> {
+    if (await isNativeManagedOrder(orderId)) throw new Error("Pedido gerenciado pelo PDV nativo.");
     if (quantity <= 0) throw new Error("Quantidade deve ser positiva");
     await this.ensureSchema();
     const inv = await this.getOrCreateInventory(productId, userId, brandId);
@@ -807,56 +812,20 @@ export class InventoryService {
     brandId: string | null,
     orderId: string,
     createdBy?: string
-  ): Promise<{ movements: InventoryMovement[] }> {
-    await this.ensureSchema();
-
-    // Get order items
-    const items = await query<any[]>(
-      `SELECT product_id, quantidade FROM commerce_order_items WHERE order_id = ?`,
-      [orderId]
-    );
-
-    const movements: InventoryMovement[] = [];
-
-    for (const item of items || []) {
-      if (!item.product_id) continue;
-      const inv = await this.getOrCreateInventory(item.product_id, userId, brandId);
-      const qty = Number(item.quantidade || 1);
-      const movId = uuidv4();
-
-      await query(
-        `INSERT INTO inventory_movements
-          (id, product_id, user_id, brand_id, type, quantity, stock_before, stock_after, source, reference_id, reason, created_by)
-         VALUES (?, ?, ?, ?, 'expedicao', ?, ?, ?, 'pedido', ?, 'Expedição do pedido', ?)`,
-        [
-          movId,
-          item.product_id,
-          userId,
-          brandId || null,
-          qty,
-          inv.stock_current,
-          inv.stock_current,
-          orderId,
-          createdBy || null,
-        ]
-      );
-
-      movements.push({
-        id: movId,
-        product_id: item.product_id,
-        user_id: userId,
-        brand_id: brandId,
-        type: "expedicao",
-        quantity: qty,
-        source: "pedido",
-        reference_id: orderId,
-        reason: "Expedição do pedido",
-        created_by: createdBy || null,
-        created_at: new Date().toISOString(),
-      });
+  ): Promise<{ movements: InventoryMovement[]; replayed: boolean }> {
+    if (!brandId) throw new Error("expedition_scope_required");
+    const db = await getPool().getConnection();
+    try {
+      await db.query("BEGIN");
+      const result = await registerScopedExpedition(db, { userId, brandId, orderId, actorId: createdBy });
+      await db.query("COMMIT");
+      return result;
+    } catch (err) {
+      await db.query("ROLLBACK").catch(() => {});
+      throw err;
+    } finally {
+      db.release();
     }
-
-    return { movements };
   }
 
   /* ─────── 11. Movements List ─────── */
@@ -1320,3 +1289,4 @@ export class InventoryService {
     }
   }
 }
+

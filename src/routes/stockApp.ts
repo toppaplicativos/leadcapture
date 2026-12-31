@@ -3,6 +3,7 @@ import { randomUUID } from "crypto";
 import { AuthRequest } from "../middleware/auth";
 import { CommerceService } from "../services/commerce";
 import { InventoryService } from "../services/inventory";
+import { expeditionJournalFailure } from "../services/stockExpeditionJournal";
 import { ClientsService } from "../services/clients";
 import { query, queryOne } from "../config/database";
 import { ensureMobDeliveryForOrder, getMobTrackingForOrder } from "../services/mobOrderBridge";
@@ -787,6 +788,14 @@ router.post("/inventory/expedition/orders/:orderId/mob", async (req: AuthRequest
     if (!['pago', 'em_preparacao', 'em_entrega'].includes(String(order.business_status || ''))) {
       return res.status(409).json({ error: "Confirme o pagamento antes de enviar a entrega ao MOB" });
     }
+    const courierId = String(req.body?.courier_id || "").trim();
+    if(courierId){
+      await mobLogisticsService.ensureSchema();
+      const approved=await queryOne<any>(
+        "SELECT id FROM mob_courier_memberships WHERE courier_id=? AND owner_user_id=? AND brand_id=? AND status='approved' LIMIT 1",
+        [courierId,ctx.ownerUserId,ctx.brandId]);
+      if(!approved)return res.status(409).json({error:"Entregador não aprovado nesta organização."});
+    }
     const ensured = await ensureMobDeliveryForOrder({
       ownerUserId: ctx.ownerUserId,
       brandId: ctx.brandId,
@@ -799,11 +808,22 @@ router.post("/inventory/expedition/orders/:orderId/mob", async (req: AuthRequest
       deliveryAddress: order.delivery_address,
       businessStatus: order.business_status,
       forceCreate: true,
+      nativeDispatch: true,
     });
-    if (!ensured.delivery) return res.status(400).json({ error: "Não foi possível criar a entrega no MOB" });
-    const courierId = String(req.body?.courier_id || "").trim();
+    if (!ensured.delivery) {
+      const failures:Record<string,string>={
+        native_dispatch_pickup:"Este pedido é de retirada local. Não envie ao entregador.",
+        native_dispatch_not_ready:"Conclua a preparação e marque o pedido pronto antes de expedir.",
+        native_dispatch_disabled:"Ative a entrega própria e configure a origem no Mob.",
+        native_dispatch_address_required:"Confirme o endereço da entrega antes de expedir.",
+        native_dispatch_reconciliation_required:"Revise a configuração e os vínculos do pedido antes de expedir.",
+      };
+      const code=ensured.skipped_reason||"mob_dispatch_failed";
+      if(Object.hasOwn(failures,code))return res.status(409).json({error:failures[code],code});
+      return res.status(400).json({error:"Não foi possível criar a entrega no MOB"});
+    }
     let delivery = ensured.delivery;
-    if (courierId) {
+    if (courierId && (delivery.courier_id!==courierId || delivery.status==="offered_to_courier")) {
       delivery = await mobLogisticsService.assignCourier({
         deliveryId: delivery.id,
         courierId,
@@ -828,7 +848,8 @@ router.post("/inventory/expedition", async (req: AuthRequest, res: Response) => 
     const result = await inventoryService.registerExpedition(ctx.ownerUserId, ctx.brandId, order_id, ctx.managerUserId);
     res.json({ success: true, ...result });
   } catch (e: any) {
-    res.status(400).json({ error: e.message || "Falha ao registrar expedição" });
+    const failure = expeditionJournalFailure(e);
+    res.status(failure.status).json({ error: failure.error, code: failure.code });
   }
 });
 
@@ -1083,3 +1104,5 @@ router.delete("/clients/:id", async (req: AuthRequest, res: Response) => {
 });
 
 export default router;
+
+

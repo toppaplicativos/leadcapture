@@ -1,0 +1,3 @@
+#include "Generated.xcconfig"
+// Local, ignored release configuration. Never commit credentials.
+#include? "LeadCaptureRelease.local.xcconfig"

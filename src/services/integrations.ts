@@ -572,6 +572,29 @@ export class IntegrationService {
     await this.schemaReadyPromise;
   }
 
+  // Restricted credential lookup for future controlled Atlas creative worker.
+  // No cross-account fallback, no environment API key, no plaintext/decrypt-error fallback.
+  async getStrictGlobalAtlasCredential(): Promise<{provider:"atlas";account_id:"__global__";source:"database";key:string}|null> {
+    const row = await queryOne<IntegrationRow>(
+      "SELECT account_id,provider,key_encrypted,is_active FROM integrations WHERE account_id = ? AND provider = ? AND is_active = TRUE ORDER BY priority ASC, updated_at DESC LIMIT 1",
+      [GLOBAL_ACCOUNT_ID,"atlas"],
+    );
+    if (!row || row.account_id !== GLOBAL_ACCOUNT_ID || row.provider !== "atlas" || row.is_active !== true) return null;
+    const source = process.env.INTEGRATION_ENCRYPTION_KEY || process.env.PAYMENT_ENCRYPTION_KEY || process.env.JWT_SECRET;
+    if (!source) return null;
+    const pieces = String(row.key_encrypted || "").split(":");
+    if (pieces.length !== 3 || pieces.some(x => !/^[A-Za-z0-9+/]+={0,2}$/.test(x))) return null;
+    try {
+      const [iv,tag,encrypted] = pieces.map(x=>Buffer.from(x,"base64"));
+      if (iv.length!==12 || tag.length!==16 || encrypted.length<8 || encrypted.length>512) return null;
+      const decipher=createDecipheriv("aes-256-gcm",createHash("sha256").update(source).digest(),iv);
+      decipher.setAuthTag(tag);
+      const key=Buffer.concat([decipher.update(encrypted),decipher.final()]).toString("utf8");
+      if(!/^apikey-[A-Za-z0-9_-]{8,256}$/.test(key))return null;
+      return {provider:"atlas",account_id:"__global__",source:"database",key};
+    } catch { return null; }
+  }
+
   async getProvider(providerInput: string, scope?: IntegrationScope): Promise<IntegrationResolvedConfig> {
     const provider = normalizeProvider(providerInput);
     const accountId = this.normalizeWriteAccountId(scope);

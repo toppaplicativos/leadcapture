@@ -24,6 +24,8 @@ import { ContextEnginePayload, ContextEngineService } from "../services/contextE
 import { AgentWorkspaceService } from "../services/agentWorkspace";
 import { logger } from "../utils/logger";
 
+import nativeCreativePreview from "./nativeCreativePreview";
+
 const router = Router();
 const aiService = new AIService();
 const aiAgentProfileService = new AIAgentProfileService();
@@ -32,6 +34,7 @@ const creativeStudio = new CreativeStudioService();
 const contextEngine = new ContextEngineService();
 const agentWorkspaceService = new AgentWorkspaceService();
 
+router.use("/creatives/native", nativeCreativePreview);
 router.use(requireBrandContext);
 
 function resolveBrandCompanyId(req: BrandRequest): string | undefined {

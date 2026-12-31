@@ -1,7 +1,7 @@
 import { Router, Request, Response } from "express";
 import { createHash } from "crypto";
 import { AffiliatesService } from "../services/affiliates";
-import { queryOne } from "../config/database";
+import { query, queryOne } from "../config/database";
 import {
   affiliateTrackingDomainsService,
   normalizeTrackingHost,
@@ -30,28 +30,32 @@ router.use((req, res, next) => {
 router.post("/:code", async (req: Request, res: Response) => {
   try {
     const code = String(req.params.code || "").trim();
-    if (!code) return res.status(400).json({ error: "Código inválido" });
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(code)) return res.status(400).json({ error: "Código inválido" });
 
     await affiliatesService.ensureSchema();
     await affiliateTrackingDomainsService.ensureSchema();
 
-    const affiliate = await queryOne<any>(
-      `SELECT a.*, b.slug AS brand_slug, s.slug AS store_slug, d.domain AS primary_domain
-       FROM affiliates a
-       INNER JOIN brand_units b ON b.id = a.brand_id
-       LEFT JOIN storefront_stores s ON s.brand_id = a.brand_id AND s.status = 'active'
-       LEFT JOIN storefront_domains d
-         ON d.store_id = s.id AND d.is_primary = TRUE AND d.verification_status = 'verified'
-       WHERE LOWER(a.code) = LOWER(?) AND a.status = 'active'
-       ORDER BY s.updated_at DESC
-       LIMIT 1`,
-      [code]
-    );
-
-    if (!affiliate) return res.status(404).json({ error: "Afiliado não encontrado" });
-
-    await affiliatesService.syncAffiliateCoupon(affiliate, String(affiliate.owner_user_id));
-
+    // A code is only unique inside a brand in the legacy schema. A public
+    // code-only link cannot guess the latest store or another organization.
+    const matches = await query<any[]>(
+      `SELECT a.*,b.slug AS brand_slug,b.status AS brand_status FROM affiliates a
+       LEFT JOIN brand_units b ON b.id=a.brand_id AND b.user_id=a.owner_user_id
+       WHERE LOWER(a.code)=LOWER(?) ORDER BY a.id LIMIT 2`,[code]);
+    if (!matches.length) return res.status(404).json({ error: "Afiliado não encontrado" });
+    if (matches.length !== 1) return res.status(409).json({ error: "Vínculo de afiliado ambíguo. Solicite um link atualizado." });
+    const candidate=matches[0];
+    if(candidate.status!=="active"||candidate.brand_status!=="active")return res.status(404).json({error:"Indicação inativa."});
+    const stores=await query<any[]>(
+      `SELECT s.slug AS store_slug,d.domain AS primary_domain FROM storefront_stores s
+       LEFT JOIN storefront_domains d ON d.store_id=s.id AND d.is_primary=TRUE AND d.verification_status='verified'
+       WHERE s.brand_id=? AND s.owner_user_id=? AND s.status='active' ORDER BY s.id LIMIT 2`,
+      [candidate.brand_id,candidate.owner_user_id]);
+    if(!stores.length)return res.status(404).json({error:"Loja ativa não encontrada para esta indicação."});
+    if(stores.length!==1)return res.status(409).json({error:"Loja ambígua. Solicite um link atualizado."});
+    const affiliate={...candidate,...stores[0]};
+    const storeSlug=String(affiliate.store_slug||"").trim();
+    const refCode=String(affiliate.code||"").trim();
+    if(!/^[a-zA-Z0-9_-]{1,140}$/.test(storeSlug)||!/^[a-zA-Z0-9_-]{1,80}$/.test(refCode))return res.status(409).json({error:"Link de indicação inválido."});
     const config = await affiliatesService.getOrCreateProgramConfig(
       String(affiliate.owner_user_id),
       String(affiliate.brand_id)
@@ -59,6 +63,10 @@ router.post("/:code", async (req: Request, res: Response) => {
     if (!config.is_enabled) {
       return res.status(403).json({ error: "Programa de afiliados desativado" });
     }
+    // Do not synchronize a coupon or record a click for an ambiguous link.
+    await affiliatesService.syncAffiliateCoupon(affiliate, String(affiliate.owner_user_id));
+    const coupon = String(affiliate.coupon_code || "").trim();
+    if(coupon&&!/^[a-zA-Z0-9_-]{1,80}$/.test(coupon))return res.status(409).json({error:"Cupom da indicação precisa de revisão."});
 
     const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
     const ipHash = ip ? createHash("sha256").update(ip).digest("hex").slice(0, 16) : null;
@@ -119,10 +127,11 @@ router.post("/:code", async (req: Request, res: Response) => {
       sourceHost: sourceHost || null,
     });
 
-    const storeSlug = String(affiliate.store_slug || affiliate.brand_slug || "alhopronto").trim();
-    const primaryDomain = String(affiliate.primary_domain || "").trim();
-    const coupon = String(affiliate.coupon_code || "").trim();
-    const affiliateQuery = `ref=${encodeURIComponent(code)}${coupon ? `&cupom=${encodeURIComponent(coupon)}` : ""}`;
+    // Only a verified host name from the resolved storefront may replace its
+    // exact catalog slug; never construct a URL from an arbitrary string.
+    const rawDomain=String(affiliate.primary_domain||"").trim().toLowerCase();
+    const primaryDomain=/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(rawDomain)?rawDomain:"";
+    const affiliateQuery = new URLSearchParams({ref:refCode,...(coupon?{cupom:coupon}:{})}).toString();
     const redirectUrl = primaryDomain
       ? `https://${primaryDomain}/?${affiliateQuery}`
       : `/catalogo/${encodeURIComponent(storeSlug)}?${affiliateQuery}`;
@@ -193,18 +202,17 @@ router.post("/:code", async (req: Request, res: Response) => {
 router.get("/:code/whatsapp", async (req: Request, res: Response) => {
   try {
     const code = String(req.params.code || "").trim();
-    if (!code) return res.status(400).json({ error: "Código inválido" });
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(code)) return res.status(400).json({ error: "Código inválido" });
 
     await affiliatesService.ensureSchema();
 
-    const affiliate = await queryOne<any>(
-      `SELECT a.*
-       FROM affiliates a
-       WHERE LOWER(a.code) = LOWER(?) AND a.status = 'active'
-       LIMIT 1`,
-      [code]
-    );
-    if (!affiliate) return res.status(404).json({ error: "Afiliado não encontrado" });
+    const matches=await query<any[]>(
+      `SELECT a.*,b.status AS brand_status FROM affiliates a LEFT JOIN brand_units b ON b.id=a.brand_id AND b.user_id=a.owner_user_id
+       WHERE LOWER(a.code)=LOWER(?) ORDER BY a.id LIMIT 2`,[code]);
+    if(!matches.length)return res.status(404).json({error:"Afiliado não encontrado"});
+    if(matches.length!==1)return res.status(409).json({error:"Link de indicação ambíguo."});
+    const affiliate=matches[0];
+    if(affiliate.status!=="active"||affiliate.brand_status!=="active")return res.status(404).json({error:"Indicação inativa."});
 
     const contact = await affiliatesService.resolvePublicWhatsAppContact({
       id: String(affiliate.id),
@@ -242,3 +250,4 @@ router.get("/:code/whatsapp", async (req: Request, res: Response) => {
 });
 
 export default router;
+

@@ -2,6 +2,7 @@ import { Router, Response } from "express";
 import { AuthRequest } from "../middleware/auth";
 import { BrandUnitsService } from "../services/brandUnits";
 import { InventoryService } from "../services/inventory";
+import { expeditionJournalFailure } from "../services/stockExpeditionJournal";
 import { query } from "../config/database";
 
 const router = Router();
@@ -318,7 +319,9 @@ router.post("/expedition", async (req: AuthRequest, res: Response) => {
   try {
     const userId = req.user?.userId as string;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const requestedBrand = getRequestedBrandId(req);
     const brandId = await resolveBrandId(req);
+    if (requestedBrand && brandId !== requestedBrand) return res.status(403).json({ error: "Organização não autorizada", code: "brand_context_mismatch" });
 
     const { order_id } = req.body || {};
     if (!order_id) {
@@ -328,7 +331,8 @@ router.post("/expedition", async (req: AuthRequest, res: Response) => {
     const result = await inventoryService.registerExpedition(userId, brandId, order_id, userId);
     res.json({ success: true, ...result });
   } catch (error: any) {
-    res.status(400).json({ error: error.message || "Falha ao registrar expedição" });
+    const failure = expeditionJournalFailure(error);
+    res.status(failure.status).json({ error: failure.error, code: failure.code });
   }
 });
 
@@ -425,3 +429,4 @@ router.get("/export", async (req: AuthRequest, res: Response) => {
 
 export default router;
 export { inventoryService };
+

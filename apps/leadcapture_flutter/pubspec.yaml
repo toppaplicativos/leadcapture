@@ -1,0 +1,38 @@
+name: leadcapture_flutter
+description: LeadCapture — cliente Flutter, migração incremental.
+publish_to: none
+version: 0.1.0+1
+environment:
+  sdk: '>=3.9.0 <4.0.0'
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_web_plugins:
+    sdk: flutter
+  http: ^1.5.0
+  crypto: 3.0.8
+  video_player: 2.10.1
+  flutter_secure_storage: ^9.2.4
+  url_launcher: ^6.3.2
+  image_picker: ^1.2.2
+  file_selector: 1.1.0
+  flutter_map: 8.2.2
+  latlong2: 0.9.1
+  flutter_map_vector_tiles: 2.12.0
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^5.0.0
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/
+  fonts:
+    - family: Inter
+      fonts:
+        - asset: assets/fonts/Inter.ttf
+    # Flutter Web's CanvasKit otherwise downloads its default font from a CDN.
+    # Bundled SDK Roboto, Apache 2.0, only fallback; Inter remains our UI font.
+    - family: Roboto
+      fonts:
+        - asset: assets/fonts/Roboto-Regular.ttf

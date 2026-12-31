@@ -10,6 +10,7 @@ export type ValidationQueueItem = {
   userId: string;
   brandId: string | null;
   enqueuedAt: number;
+  strictBrand?: boolean;
 };
 
 type QueueHandlers = {
@@ -34,6 +35,7 @@ type QueueHandlers = {
     jid?: string | null;
   }>;
   resolveInstance: (userId: string) => Promise<string | null>;
+  resolveBrandInstance?: (userId: string, brandId: string) => Promise<string | null>;
 };
 
 const queue: ValidationQueueItem[] = [];
@@ -57,10 +59,11 @@ export function configureWhatsAppValidationQueue(h: QueueHandlers): void {
 export function enqueueWhatsAppValidation(
   userId: string,
   brandId: string | null | undefined,
-  leadIds: Array<string | number>
+  leadIds: Array<string | number>,
+  options: { strictBrand?: boolean } = {}
 ): number {
   const uid = String(userId || "").trim();
-  if (!uid) return 0;
+  if (!uid || (options.strictBrand && !brandId)) return 0;
   let added = 0;
   const bid = brandId ? String(brandId) : null;
   for (const raw of leadIds || []) {
@@ -73,7 +76,7 @@ export function enqueueWhatsAppValidation(
       break;
     }
     inQueue.add(key);
-    queue.push({ leadId, userId: uid, brandId: bid, enqueuedAt: Date.now() });
+    queue.push({ leadId, userId: uid, brandId: bid, enqueuedAt: Date.now(), strictBrand: options.strictBrand===true });
     added++;
   }
   if (added > 0) {
@@ -147,9 +150,11 @@ async function processOne(item: ValidationQueueItem): Promise<void> {
     const phone = normalizePhone((lead as any).phone);
     if (!phone || phone.length < 8) return;
 
-    const instanceId = await handlers.resolveInstance(item.userId);
+    const instanceId = item.strictBrand
+      ? item.brandId && handlers.resolveBrandInstance ? await handlers.resolveBrandInstance(item.userId,item.brandId) : null
+      : await handlers.resolveInstance(item.userId);
     if (!instanceId) {
-      if (queue.length < MAX_QUEUE) {
+      if (!item.strictBrand && queue.length < MAX_QUEUE) {
         queue.push({ ...item, enqueuedAt: Date.now() });
         inQueue.add(key);
       }

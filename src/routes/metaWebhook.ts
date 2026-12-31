@@ -4,16 +4,17 @@ import { logger } from "../utils/logger";
 import { settingsService } from "../services/settings";
 import { instagramService } from "../services/instagram";
 import { dispatchInstagramEvent } from "../services/instagramEventDispatcher";
+import { classifyInstagramAttachments } from "../services/instagramInboundMedia";
 
 const router = Router();
 
-const DEFAULT_VERIFY_TOKEN = "leadcapture_meta_verify_2026";
+
 
 async function getVerifyToken(): Promise<string> {
   return (
     process.env.META_WEBHOOK_VERIFY_TOKEN
     || (await settingsService.getSetting("meta_webhook_verify_token"))
-    || DEFAULT_VERIFY_TOKEN
+    || ""
   );
 }
 
@@ -45,23 +46,10 @@ async function getAppSecretCandidates(): Promise<string[]> {
 function verifyHmac(rawBody: Buffer | undefined, signature: string, appSecret: string): boolean {
   if (!appSecret.trim()) return false;
   if (!signature || !rawBody || rawBody.length === 0) return false;
-  // Meta signs the exact raw bytes (Tattoo AI: hmac.update(rawBody, 'utf8')).
-  // Try Buffer as-is and utf8 string form — both must match for valid payloads.
-  const expectedA = `sha256=${crypto.createHmac("sha256", appSecret).update(rawBody).digest("hex")}`;
-  const expectedB = `sha256=${crypto
-    .createHmac("sha256", appSecret)
-    .update(rawBody.toString("utf8"), "utf8")
-    .digest("hex")}`;
-  try {
-    const a = Buffer.from(String(signature).trim());
-    for (const exp of [expectedA, expectedB]) {
-      const b = Buffer.from(exp);
-      if (a.length === b.length && crypto.timingSafeEqual(a, b)) return true;
-    }
-    return false;
-  } catch {
-    return false;
-  }
+  // Verify the exact bytes with the configured secret. Never reinterpret parsed JSON.
+  const expected=Buffer.from(`sha256=${crypto.createHmac("sha256",appSecret).update(rawBody).digest("hex")}`);
+  const given=Buffer.from(signature.trim());
+  return given.length===expected.length&&crypto.timingSafeEqual(given,expected);
 }
 
 async function verifyHmacAny(
@@ -88,18 +76,8 @@ async function verifyHmacAny(
 /** Resolve raw body whether mounted with express.raw (preferred) or json+verify. */
 function resolveRawBody(req: Request): Buffer | undefined {
   if (Buffer.isBuffer(req.body)) return req.body;
-  const rb = (req as any).rawBody;
-  if (Buffer.isBuffer(rb)) return rb;
-  if (typeof rb === "string") return Buffer.from(rb, "utf8");
-  if (typeof req.body === "string") return Buffer.from(req.body, "utf8");
-  if (req.body && typeof req.body === "object") {
-    // Last resort — body already parsed; HMAC will likely fail but process may still log
-    try {
-      return Buffer.from(JSON.stringify(req.body), "utf8");
-    } catch {
-      return undefined;
-    }
-  }
+  const rb=(req as any).rawBody;
+  if(Buffer.isBuffer(rb))return rb;
   return undefined;
 }
 
@@ -169,7 +147,7 @@ router.get("/", async (req: Request, res: Response) => {
   const challenge = req.query["hub.challenge"];
   const verifyToken = await getVerifyToken();
 
-  if (mode === "subscribe" && token === verifyToken) {
+  if (verifyToken && mode === "subscribe" && token === verifyToken) {
     logger.info("[Meta Webhook] Verification OK");
     return res.status(200).send(challenge);
   }
@@ -177,18 +155,6 @@ router.get("/", async (req: Request, res: Response) => {
   logger.warn("[Meta Webhook] Verification FAILED — token mismatch");
   return res.status(403).json({ error: "Forbidden" });
 });
-
-async function entryIdsMatchKnownConnection(body: any): Promise<boolean> {
-  const ids = (Array.isArray(body?.entry) ? body.entry : [])
-    .map((e: any) => String(e?.id || "").trim())
-    .filter(Boolean);
-  if (!ids.length) return false;
-  for (const id of ids) {
-    const conn = await instagramService.getConnectionByIgUserId(id);
-    if (conn) return true;
-  }
-  return false;
-}
 
 // ─── POST /api/meta/webhook ── Receive events ───────────────────────
 // Mounted with express.raw BEFORE express.json (index.ts) — req.body is Buffer.
@@ -207,44 +173,8 @@ router.post("/", async (req: Request, res: Response) => {
   }
 
   if (!hmac.ok) {
-    // Soft-accept: if App Secret is wrong in DB, Meta's real signatures always fail
-    // while local smoke (signed with the same wrong secret) still works — which is
-    // exactly the failure mode we hit. Process only when payload looks like IG/Page
-    // for a known/active connection, so real DMs are not dropped until secret is fixed.
-    const { validateMetaAppCredentials } = await import("../services/metaAppCredentials");
-    const creds = await validateMetaAppCredentials();
-    const known = await entryIdsMatchKnownConnection(body);
-    const allowSoft =
-      known &&
-      (body.object === "instagram" || body.object === "page") &&
-      (!creds.ok || process.env.META_WEBHOOK_SOFT_HMAC === "1");
-
-    logger.warn(
-      `[Meta Webhook] HMAC failed reason=${hmac.reason} soft=${allowSoft} secretOk=${creds.ok} secretErr=${creds.error || ""} bodyLen=${rawBody?.length || 0} secrets=${hmac.secretCount}`,
-    );
-    await logWebhookDebug({
-      type: allowSoft ? "hmac_soft_accept" : "hmac_fail",
-      reason: hmac.reason,
-      signaturePresent: Boolean(signature),
-      bodyLength: rawBody?.length || 0,
-      secretCount: hmac.secretCount,
-      secretOk: creds.ok,
-      secretError: creds.error || null,
-      contentType: req.headers["content-type"] || null,
-      bodyPreview: rawBody ? rawBody.toString("utf8").slice(0, 400) : null,
-      entryIds: (body.entry || []).map((e: any) => e?.id),
-    });
-
-    if (!allowSoft) {
-      return res.status(401).json({
-        error: "invalid_signature",
-        reason: hmac.reason,
-        hint: !creds.ok
-          ? "App Secret invalido no LeadCapture — cole o App Secret correto do Meta Developers (mesmo app do OAuth)."
-          : undefined,
-      });
-    }
-    // fall through and process (return 200 so Meta keeps delivering)
+    logger.warn(`[Meta Webhook] HMAC rejected reason=${hmac.reason}`);
+    return res.status(401).json({error:"invalid_signature"});
   }
 
   // Respond immediately (Meta 20s timeout) — same pattern as Tattoo AI
@@ -268,36 +198,20 @@ router.post("/", async (req: Request, res: Response) => {
         const messaging = (e.messaging || []).length;
         return [...changes, ...(messaging > 0 ? ["messaging"] : [])];
       }),
-      sample: body.entry?.[0] ? JSON.stringify(body.entry[0]).slice(0, 600) : null,
+
     });
-    // Temporary debug: first entry shape (helps diagnose empty messaging)
-    if (entryCount > 0) {
-      const e0 = body.entry[0] || {};
-      logger.info(
-        `[Meta Webhook] entry0 keys=${Object.keys(e0).join(",")} sample=${JSON.stringify(e0).slice(0, 800)}`,
-      );
-    }
     if (body.object === "instagram") {
       await Promise.allSettled(
         (body.entry || []).map((entry: IgEntry) =>
-          processInstagramEntry(entry).catch((err: any) => {
+          processInstagramEntry(entry,rawBody,signature).catch((err: any) => {
             logger.error(`[Meta Webhook] processEntry error: ${err.message}`);
           }),
         ),
       );
     } else if (body.object === "page") {
-      // Page-linked Instagram messaging (some apps deliver DMs under object=page)
-      for (const entry of body.entry || []) {
-        const pageId = String(entry.id || "");
-        for (const msg of entry.messaging || []) {
-          logger.info(
-            `[Meta Webhook] Page messaging page=${pageId} from=${msg.sender?.id} text=${String(msg.message?.text || msg.postback?.payload || "").slice(0, 40)}`,
-          );
-          // Attempt IG processing: entry.id may be page id OR ig id depending on setup
-          await processInstagramEntry(entry as IgEntry).catch((err: any) => {
-            logger.warn(`[Meta Webhook] page→ig process skipped: ${err?.message || err}`);
-          });
-        }
+      // Page-linked payloads require the same verified Instagram account identity.
+      for(const entry of body.entry||[]){
+        await processInstagramEntry(entry as IgEntry,rawBody,signature).catch(()=>logger.warn("[Meta Webhook] page identity not resolved"));
       }
     } else {
       logger.info(`[Meta Webhook] ignored object=${body.object}`);
@@ -348,7 +262,7 @@ function safeIsoTimestamp(value: unknown): string {
   return new Date().toISOString();
 }
 
-async function processInstagramEntry(entry: IgEntry) {
+async function processInstagramEntry(entry: IgEntry,rawBody:Buffer|undefined,signature:string) {
   const igUserId = String(entry.id || "");
   const messagingEvents = extractMessagingEvents(entry);
   const changeFields = (entry.changes || []).map((c) => c.field).join(",");
@@ -356,24 +270,13 @@ async function processInstagramEntry(entry: IgEntry) {
     `[Meta Webhook] entry id=${igUserId} messaging=${messagingEvents.length} changes=${(entry.changes || []).length} fields=[${changeFields}] keys=${Object.keys(entry || {}).join(",")}`,
   );
 
-  let connection = await instagramService.getConnectionByIgUserId(igUserId);
-  if (!connection) {
-    // Fallback: single active connection (common when Meta sends alternate id)
-    const { queryOne } = await import("../config/database");
-    connection = await queryOne<any>(
-      `SELECT * FROM instagram_connections WHERE is_active = TRUE ORDER BY updated_at DESC NULLS LAST LIMIT 1`,
-    );
-    if (connection) {
-      logger.warn(
-        `[Meta Webhook] No exact match for entry.id=${igUserId}; fallback brand=${connection.brand_id} ig=${connection.ig_user_id || connection.account_id}`,
-      );
-    }
-  }
-  if (!connection) {
-    logger.warn(`[Meta Webhook] No connection for IG user ${igUserId}`);
-    return;
-  }
-
+  const connection=await instagramService.getConnectionByIgUserId(igUserId);
+  if(!connection){logger.warn("[Meta Webhook] exact connection not resolved");return;}
+  // A different organization's signing key must not authorize this entry.
+  const ownSecret=String(connection.app_secret||"").trim();
+  const globalAppId=String(process.env.META_APP_ID||await settingsService.getSetting("meta_app_id")||"").trim();
+  const secret=ownSecret||((globalAppId&&connection.app_id===globalAppId)?await getAppSecret():"");
+  if(!verifyHmac(rawBody,signature,secret)){logger.warn("[Meta Webhook] connection signature rejected");return;}
   for (const msg of messagingEvents) {
     await processInstagramMessage(igUserId, connection, msg);
   }
@@ -388,10 +291,12 @@ async function processInstagramEntry(entry: IgEntry) {
 
 async function processInstagramMessage(
   igUserId: string,
-  connection: { id: string; brand_id: string; user_id: string },
+  connection: { id: string; brand_id: string; user_id: string; ig_user_id?: string; account_id?:string },
   msg: IgMessagingEvent,
 ) {
-  const isOutbound = Boolean(msg.message?.is_echo || msg.sender?.id === igUserId);
+  const identities=[igUserId,connection.ig_user_id,connection.account_id].filter(Boolean).map(String);
+  if(!msg.recipient?.id||!identities.includes(String(msg.recipient.id)))return;
+  const isOutbound = Boolean(msg.message?.is_echo || identities.includes(String(msg.sender?.id||"")));
   // Allow postback-only events (button template) without message body
   if (isOutbound) {
     logger.info(`[Meta Webhook] skip outbound/echo from=${msg.sender?.id}`);
@@ -409,62 +314,34 @@ async function processInstagramMessage(
     msg.message?.text || postbackTitle || (postbackPayload ? `[btn:${postbackPayload}]` : ""),
   );
   const messageId = String(
-    msg.message?.mid || msg.postback?.mid || `dm-${Date.now()}-${senderId || "unknown"}`,
+    msg.message?.mid || msg.postback?.mid || "",
   );
   const timestamp = safeIsoTimestamp(msg.timestamp);
 
-  if (!senderId) {
+  if (!senderId || !messageId) {
     logger.warn("[Meta Webhook] skip DM without sender.id");
     return;
   }
 
-  // Meta Dashboard "Test" uses dummy ids (entry.id=0, sender 12334). Log and process
-  // orchestration, but never treat as production success if send fails on fake IGSID.
-  const isMetaDashboardTest =
-    String(igUserId) === "0" ||
-    senderId === "12334" ||
-    messageId === "random_mid" ||
-    messageText === "random_text";
-  if (isMetaDashboardTest) {
-    logger.info(
-      `[Meta Webhook] Meta dashboard TEST payload detected entry=${igUserId} from=${senderId} — pipeline will run; send may fail on fake IDs (expected)`,
-    );
-  }
-
-  const attachments = msg.message?.attachments || [];
-  const hasShare = attachments.some((a: { type: string }) =>
-    ["share", "story_mention", "ig_reel", "reel", "video"].includes(a.type),
-  );
-  if (!messageText && !hasShare && !postbackPayload) {
-    logger.info(
-      `[Meta Webhook] skip empty DM attachments=${attachments.map((a) => a.type).join(",") || "none"}`,
-    );
-    return;
-  }
-
-  logger.info(
-    `[Meta Webhook] DM brand=${connection.brand_id} from=${senderId}: "${messageText.slice(0, 50)}"${
-      postbackPayload ? ` postback=${postbackPayload.slice(0, 40)}` : ""
-    }`,
-  );
-
+  const media=classifyInstagramAttachments(msg.message?.attachments);
+  if(!messageText&&!media.hasAttachment&&!postbackPayload)return;
   // Best-effort store — never block reply orchestration for any user
   await instagramService.storeIncomingMessage({
     connectionId: connection.id,
     brandId: connection.brand_id,
     senderId,
     messageId,
-    messageText: messageText || (hasShare ? "[compartilhamento/menção]" : ""),
+    messageText: messageText || media.label || "",
     timestamp,
   }).catch((err: any) => {
     logger.warn(`[Meta Webhook] storeIncomingMessage: ${err?.message || err}`);
   });
 
-  const dedupKey = `dm:${messageId}`;
+  const dedupKey = `dm:${messageId}`; // Keep prior dedup namespace to prevent replay of already-processed messages.
   const isNew = await instagramService.recordWebhookEvent({
     brandId: connection.brand_id,
     igUserId,
-    eventType: hasShare ? "mencao_story" : postbackPayload ? "dm_keyword" : "resposta_padrao_dm",
+    eventType: media.mention ? "mencao_story" : media.hasAttachment ? "dm_attachment" : postbackPayload ? "dm_keyword" : "resposta_padrao_dm",
     field: "messaging",
     triggeredBy: senderId,
     dedupKey,
@@ -473,7 +350,8 @@ async function processInstagramMessage(
       text: messageText,
       mid: messageId,
       timestamp: msg.timestamp,
-      has_share: hasShare,
+      has_share: media.share,
+      attachment_label:media.label,
       postback: postbackPayload || undefined,
     },
   });
@@ -482,7 +360,9 @@ async function processInstagramMessage(
     return;
   }
 
-  if (hasShare) {
+  // Ordinary shared posts and attachments remain in history, never a Story mention or auto-answer.
+  if(media.hasAttachment&&!media.mention)return;
+  if (media.mention) {
     const { dispatchInstagramEvent } = await import("../services/instagramEventDispatcher");
     const dispatch = await dispatchInstagramEvent({
       brandId: connection.brand_id,

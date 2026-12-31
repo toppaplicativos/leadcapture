@@ -292,13 +292,13 @@ export class GooglePlacesService {
    */
   async searchLocations(
     location: string,
-    opts?: { limit?: number; userId?: string; brandId?: string | null }
+    opts?: { limit?: number; userId?: string; brandId?: string | null; skipPublicNominatim?: boolean }
   ): Promise<Array<{ id: string; label: string; shortLabel: string; latitude: number; longitude: number; source: string }>> {
     const q = String(location || "").trim();
     if (q.length < 2) return [];
 
     const limit = Math.max(1, Math.min(10, Math.floor(Number(opts?.limit) || 6)));
-    const cacheKey = `loc:${normalizeSearchKey(q)}|${limit}`;
+    const cacheKey = opts?.skipPublicNominatim ? `loc:native:${opts.userId || ""}:${opts.brandId || ""}:${normalizeSearchKey(q)}|${limit}` : `loc:${normalizeSearchKey(q)}|${limit}`;
     const cached = locationSearchCache.get(cacheKey);
     if (cached) return cached;
 
@@ -371,49 +371,52 @@ export class GooglePlacesService {
       }
     }
 
-    try {
-      const url =
-        `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=${limit}` +
-        `&countrycodes=br&q=${encodeURIComponent(q)}`;
-      const resp = await axios.get(url, {
-        timeout: 10000,
-        headers: {
-          "User-Agent": "LeadCapture-Panfleteiro/1.0 (app.leadcapture.online)",
-          Accept: "application/json",
-        },
-      });
-      const hits = Array.isArray(resp.data) ? resp.data : [];
-      for (const hit of hits) {
-        const latitude = Number(hit?.lat);
-        const longitude = Number(hit?.lon);
-        const display = String(hit?.display_name || q);
-        const addr = hit?.address || {};
-        const short =
-          addr.city ||
-          addr.town ||
-          addr.village ||
-          addr.municipality ||
-          addr.suburb ||
-          addr.state ||
-          display.split(",")[0] ||
-          display;
-        push({
-          id: String(hit?.place_id || hit?.osm_id || ""),
-          label: display,
-          shortLabel: String(short),
-          latitude,
-          longitude,
-          source: "nominatim",
+    if (!opts?.skipPublicNominatim) {
+      try {
+        const url =
+          `https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=${limit}` +
+          `&countrycodes=br&q=${encodeURIComponent(q)}`;
+        const resp = await axios.get(url, {
+          timeout: 10000,
+          headers: {
+            "User-Agent": "LeadCapture-Panfleteiro/1.0 (app.leadcapture.online)",
+            Accept: "application/json",
+          },
         });
-        if (out.length >= limit) break;
+        const hits = Array.isArray(resp.data) ? resp.data : [];
+        for (const hit of hits) {
+          const latitude = Number(hit?.lat);
+          const longitude = Number(hit?.lon);
+          const display = String(hit?.display_name || q);
+          const addr = hit?.address || {};
+          const short =
+            addr.city ||
+            addr.town ||
+            addr.village ||
+            addr.municipality ||
+            addr.suburb ||
+            addr.state ||
+            display.split(",")[0] ||
+            display;
+          push({
+            id: String(hit?.place_id || hit?.osm_id || ""),
+            label: display,
+            shortLabel: String(short),
+            latitude,
+            longitude,
+            source: "nominatim",
+          });
+          if (out.length >= limit) break;
+        }
+        if (out.length > 0) {
+          logger.info(`[LocationSearch] nominatim "${q}" → ${out.length} hits`);
+          locationSearchCache.set(cacheKey, out);
+          return out;
+        }
+      } catch (err: any) {
+        logger.warn(`[LocationSearch] nominatim failed for "${q}": ${err?.message || err}`);
       }
-      if (out.length > 0) {
-        logger.info(`[LocationSearch] nominatim "${q}" → ${out.length} hits`);
-        locationSearchCache.set(cacheKey, out);
-        return out;
-      }
-    } catch (err: any) {
-      logger.warn(`[LocationSearch] nominatim failed for "${q}": ${err?.message || err}`);
+
     }
 
     // Fallback: Places text search

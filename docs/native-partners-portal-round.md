@@ -1,0 +1,25 @@
+# LeadCapture Parceiros — entrada global da rede de afiliados
+
+Fonte auditada: 911bf9f4b1134c3219cebd94cee640d0db1834d1. Não é conta de organização nem a credencial de afiliado de uma marca.
+
+## Inventário real
+
+App.tsx encaminha /parceiros, /parceiros/entrar, /parceiros/painel/* e /parceiros/painel/programa/:slug/*. Componentes inspecionados:
+- PartnersLandingPage (007de20c0b2eb0859aee00538a7c133998c8e671), PartnersLoginPage (43450b3a8866077192dd05bd8f581773145e0008): entrada, cadastro, convite e login global. Landing/login nativos completos, login de conta já existente; cadastro e convite não executados.
+- PartnersAppPage (21469e0061a2742a4eb97c599687295465ebc9f2): resumo, mercado, programas, alertas, perfil; /mercado/:programRef, /onboarding/:enrollmentId.
+- PartnersProgramDetail (8ad63a70c3b6a05791ab20797e2a9b50c3f08d17), PartnersProgramOnboarding (b421682f8b470dddaff295c8bae9c74d1dadeffe): detalhe/comissão/condições, candidatura e etapas de treinamento/aceite. Consulta nativa, sem candidatura, aceite de termo, conclusão ou desbloqueio.
+- PartnersAlertsPanel (8e3cc48ab5091454e0ea1fab9c279e5dbfb9828a), PartnersProfilePanel (a90c994592faf29dc5e59a6201c897db0c9f782d): alerta e leitura, identidade global e Pix. Consulta metadados de presença (sem Pix/documento/telefone; sem texto bruto de alerta); não marca lido, não altera perfil ou replica chave.
+- PartnersProgramWorkspace (97416e2bbcb73b7d8d966e5b4b24cbe6deaad7db): legado monta AffiliateAppPage com token por marca. Nativo valida vínculo e troca credencial explicitamente, acessa shell por rota canônica; mantém a conta global separada.
+- api-partners (d3b536c225b9dc191ef9a2e4e8151be154008781), partnersApp.ts, auth.ts, affiliateGlobal.ts: GET /me cria perfil se faltar; memberships/dashboard sincronizam; marketplace GET publica ou cria programas de forma implícita; enterBrand copia Pix global; login legado cria perfil e atualiza last_login. Nenhum desses efeitos é chamado pela nova API.
+
+## Contrato nativo
+
+`/api/partners-native`, factory createNativePartnersPortalRouter. Auth global separada: login exige usuário ativo role/account_kind affiliate e perfil global ativo pré-existente; account_kind é gravado por createGlobalAccount no original e adicionado por identity.ts quando necessário. Instalação sem coluna/dados não migra nem é promovida automaticamente. Bcrypt limita tamanho, erro genérico, rate limit local por IP+identidade e IP (requer proteção distribuída antes de publicação). JWT dedicado HS256 com audience/issuer próprios, TTL 8 h, secret NATIVE_PARTNERS_JWT_SECRET mínimo 32 caracteres e distinto do JWT de marca, que também deve ter pelo menos 32. O token global nunca autentica a API de organização/afiliado. GETs em transações REPEATABLE READ READ ONLY, verificam a conta em cada pedido; cache no-store. Rotas session, dashboard, memberships, marketplace, program/:ref, onboarding/:enrollment, alerts. Marketplace somente programa já ativo/publicado com configuração habilitada; ref ambígua não é aberta. Vínculos e etapas usam as tabelas reais sem sincronização automática; resultados de vendas/comissão são registros, não dinheiro conciliado.
+
+POST enter/:slug: ação explícita em UI, consulta owner exato, brand/affiliateUser/credential ativo e tipo afiliado, programa ativo, configuração habilitada, matrícula ativa e recursos desbloqueados, vínculo approved (estado canônico do sincronizador legado) ou active. Emite JWT de marca por 1 h com role/account_kind affiliate, credential_type afiliado e IDs exatos; nenhuma escrita SQL, propagação Pix ou alteração de perfil. UI verifica marca e token diferente, armazena em store afiliado separado e abre rota /central-afiliado/:slug/painel/...; token nunca em URL. Cadastro/convite/alteração perfil, Pix, candidatura, leitura de alertas, conclusão de treinamento e termos não possuem endpoints mutáveis aqui; não presumir homologação funcional desses efeitos.
+
+Flutter: partnersPortalRoute, armazenamento seguro namespace global separado, landing/login, resumo, marketplace, programas, detalhe, onboarding, alertas, perfil, handoff. Mobile bottom navigation, tablet rail, desktop rail expandida; loading skeletons, erros e busca. PWA global sentinel ~partners; não instala a marca errada. RouteSettings canônico sem convite/query arbitrária/credencial; fragmento rejeitado; somente deep-link validado pela fábrica do afiliado. Acesso direto sem sessão mantém destino para login. Navegação no painel global mantém estado local, com deep-links externos reconhecidos pela fábrica. Capturas sintéticas de 390x844, 820x1180 e 1440x900 com telas reais Flutter, não produção.
+
+## Gates
+
+Homologar as credenciais reais em ambiente autorizado, provisionar secret independente e proteção distribuída, verificar account_kind dos registros legados, revisar texto legal e treinamento efetivo, convite e cadastro com provas, consentimento e perfil/Pix com segurança de pagamentos; nenhum dado real, escrita de banco, compra, candidatura, convite, pagamento, envio ou publicação foi feito. A integração de instalação PWA é coordenada pelo root. Não confundir este painel global com as ferramentas de cada marca.

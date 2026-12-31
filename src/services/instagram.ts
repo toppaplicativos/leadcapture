@@ -3,6 +3,7 @@ import { query, queryOne, update, insert } from "../config/database";
 import { logger } from "../utils/logger";
 import { randomUUID } from "crypto";
 import { galleryService } from "./gallery";
+import { instagramGraphRoot, facebookGraphRoot } from "./metaGraphVersion";
 
 export type InstagramConnection = {
   id: string;
@@ -244,7 +245,7 @@ export type InstagramPostAnalysis = {
   fetched_at: string;
 };
 
-const IG_GRAPH_URL = "https://graph.instagram.com/v21.0";
+
 
 const ACCOUNT_INSIGHT_METRICS = [
   "reach",
@@ -548,7 +549,7 @@ async function createIgMediaContainer(
   opts?: { retryWithoutLocation?: boolean }
 ): Promise<{ id?: string; error?: string; raw?: any; locationDropped?: boolean }> {
   const attempt = async (body: Record<string, unknown>) => {
-    const resp = await fetch(`${IG_GRAPH_URL}/me/media`, {
+    const resp = await fetch(`${instagramGraphRoot()}/me/media`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ ...body, access_token: accessToken }),
@@ -604,7 +605,7 @@ async function waitForMediaContainer(
   maxAttempts = 30
 ): Promise<{ ok: boolean; error?: string }> {
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const resp = await fetch(`${IG_GRAPH_URL}/${containerId}?fields=status_code&access_token=${accessToken}`);
+    const resp = await fetch(`${instagramGraphRoot()}/${containerId}?fields=status_code&access_token=${accessToken}`);
     const data: any = await resp.json();
     const status = String(data?.status_code || "");
     if (status === "FINISHED" || status === "PUBLISHED") return { ok: true };
@@ -620,7 +621,7 @@ async function fetchIgMediaPermalink(accessToken: string, igMediaId: string): Pr
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
       const resp = await fetch(
-        `${IG_GRAPH_URL}/${igMediaId}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`
+        `${instagramGraphRoot()}/${igMediaId}?fields=permalink&access_token=${encodeURIComponent(accessToken)}`
       );
       const data: any = await resp.json();
       if (data?.permalink) return String(data.permalink);
@@ -636,7 +637,7 @@ async function publishIgContainer(
   accessToken: string,
   containerId: string
 ): Promise<{ ok: boolean; igMediaId?: string; error?: string }> {
-  const pubResp = await fetch(`${IG_GRAPH_URL}/me/media_publish`, {
+  const pubResp = await fetch(`${instagramGraphRoot()}/me/media_publish`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ creation_id: containerId, access_token: accessToken }),
@@ -999,7 +1000,7 @@ class InstagramService {
     try {
       // Instagram Business Login API uses graph.instagram.com and "me" endpoint
       const resp = await fetch(
-        `${IG_GRAPH_URL}/me?fields=user_id,username,name,profile_picture_url,followers_count,follows_count,media_count,biography,website&access_token=${conn.access_token}`
+        `${instagramGraphRoot()}/me?fields=user_id,username,name,profile_picture_url,followers_count,follows_count,media_count,biography,website&access_token=${conn.access_token}`
       );
       if (!resp.ok) {
         const err: any = await resp.json().catch(() => ({}));
@@ -1086,7 +1087,7 @@ class InstagramService {
 
     try {
       const resp = await fetch(
-        `${IG_GRAPH_URL}/me/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=${limit}&access_token=${conn.access_token}`
+        `${instagramGraphRoot()}/me/media?fields=id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,like_count,comments_count&limit=${limit}&access_token=${conn.access_token}`
       );
       if (!resp.ok) return [];
       const data: any = await resp.json();
@@ -1108,7 +1109,7 @@ class InstagramService {
 
     try {
       const resp = await fetch(
-        `${IG_GRAPH_URL}/${mediaId}?fields=${fields}&access_token=${encodeURIComponent(conn.access_token)}`,
+        `${instagramGraphRoot()}/${mediaId}?fields=${fields}&access_token=${encodeURIComponent(conn.access_token)}`,
       );
       const data: any = await resp.json().catch(() => ({}));
       if (!resp.ok) {
@@ -1138,7 +1139,7 @@ class InstagramService {
     });
 
     try {
-      const resp = await fetch(`${IG_GRAPH_URL}/${mediaId}/insights?${params}`);
+      const resp = await fetch(`${instagramGraphRoot()}/${mediaId}/insights?${params}`);
       const raw: any = await resp.json().catch(() => ({}));
       let parsed = emptyMediaInsights();
       let error: string | undefined;
@@ -1149,7 +1150,7 @@ class InstagramService {
         error = raw?.error?.message || `HTTP ${resp.status}`;
         for (const metric of metrics) {
           const single = await fetch(
-            `${IG_GRAPH_URL}/${mediaId}/insights?metric=${metric}&period=lifetime&access_token=${encodeURIComponent(conn.access_token)}`,
+            `${instagramGraphRoot()}/${mediaId}/insights?metric=${metric}&period=lifetime&access_token=${encodeURIComponent(conn.access_token)}`,
           );
           const singleRaw: any = await single.json().catch(() => ({}));
           if (single.ok) {
@@ -1308,7 +1309,7 @@ class InstagramService {
         params.set("until", String(until));
       }
 
-      const resp = await fetch(`${IG_GRAPH_URL}/me/insights?${params}`);
+      const resp = await fetch(`${instagramGraphRoot()}/me/insights?${params}`);
       const raw: any = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         const errMsg = raw?.error?.message || `HTTP ${resp.status}`;
@@ -2432,7 +2433,7 @@ class InstagramService {
 
       logger.info(`[Instagram] Creating container for ${mediaType}: ${JSON.stringify({ ...containerPayload, access_token: "***" })}`);
 
-      const containerResp = await fetch(`${IG_GRAPH_URL}/me/media`, {
+      const containerResp = await fetch(`${instagramGraphRoot()}/me/media`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(containerPayload),
@@ -2559,7 +2560,7 @@ class InstagramService {
 
       const endpoints = (token: string) => [
         // Pages Search API (oficial para location_id do IG)
-        `https://graph.facebook.com/v21.0/pages/search?${new URLSearchParams({
+        `${facebookGraphRoot()}/pages/search?${new URLSearchParams({
           q,
           type: "place",
           fields: "id,name,location{latitude,longitude,street,city,state,country,zip}",
@@ -2567,7 +2568,7 @@ class InstagramService {
           access_token: token,
         })}`,
         // Graph place search (fallback)
-        `https://graph.facebook.com/v21.0/search?${new URLSearchParams({
+        `${facebookGraphRoot()}/search?${new URLSearchParams({
           type: "place",
           q,
           fields: "id,name,location",
@@ -2619,7 +2620,7 @@ class InstagramService {
 
   private async graphGet(path: string, token: string): Promise<{ ok: boolean; data?: any; error?: string }> {
     try {
-      const resp = await fetch(`${IG_GRAPH_URL}${path}${path.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(token)}`);
+      const resp = await fetch(`${instagramGraphRoot()}${path}${path.includes("?") ? "&" : "?"}access_token=${encodeURIComponent(token)}`);
       const data: any = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         return { ok: false, error: data?.error?.message || `HTTP ${resp.status}` };
@@ -2869,15 +2870,15 @@ class InstagramService {
     await init();
     const id = String(igUserId || "").trim();
     if (!id) return null;
-    // Meta may send entry.id as IG user_id OR app-scoped graph id (/me.id)
-    return queryOne<InstagramConnection>(
-      `SELECT * FROM instagram_connections
-       WHERE ig_user_id = ? OR account_id = ?
-          OR app_id = ?
-          OR CAST(id AS TEXT) = ?
-       LIMIT 1`,
-      [id, id, id, id],
+    // Require unique provider account identity and the exact active organization.
+    // app_id is shared by accounts and our own connection ID is not a provider ID.
+    const matches=await query<InstagramConnection[]>(
+      `SELECT c.* FROM instagram_connections c JOIN brand_units b
+       ON b.id=c.brand_id AND b.user_id=c.user_id AND b.status='active'
+       WHERE c.is_active=TRUE AND (c.ig_user_id=? OR c.account_id=?) LIMIT 2`,
+      [id,id],
     );
+    return matches?.length===1?matches[0]:null;
   }
 
   /**
@@ -2890,7 +2891,7 @@ class InstagramService {
     if (!conn?.access_token) return { ok: false, error: "not connected" };
     try {
       const resp = await fetch(
-        `${IG_GRAPH_URL}/me?fields=user_id,username,id&access_token=${encodeURIComponent(conn.access_token)}`,
+        `${instagramGraphRoot()}/me?fields=user_id,username,id&access_token=${encodeURIComponent(conn.access_token)}`,
       );
       const profile: any = await resp.json().catch(() => ({}));
       if (!resp.ok) return { ok: false, error: profile?.error?.message || `HTTP ${resp.status}` };
@@ -2966,9 +2967,7 @@ class InstagramService {
       await insert(
         `INSERT INTO instagram_messages (id, connection_id, brand_id, sender_id, message_id, message_text, direction, created_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON CONFLICT (message_id) DO UPDATE SET
-           message_text = EXCLUDED.message_text,
-           direction = EXCLUDED.direction`,
+         ON CONFLICT (message_id) DO NOTHING`,
         [
           id,
           input.connectionId,
@@ -3054,11 +3053,10 @@ class InstagramService {
     const isIgLoginToken = /^IG/i.test(token) || token.includes("|");
     // Instagram Login → only graph.instagram.com (Tattoo AI). Page tokens → also facebook.
     const hosts = isIgLoginToken
-      ? ["https://graph.instagram.com/v23.0", "https://graph.instagram.com/v21.0"]
+      ? [instagramGraphRoot()]
       : [
-          "https://graph.instagram.com/v23.0",
-          "https://graph.instagram.com/v21.0",
-          "https://graph.facebook.com/v21.0",
+          instagramGraphRoot(),
+          facebookGraphRoot(),
         ];
 
     let lastError = "send failed";
@@ -3234,7 +3232,7 @@ class InstagramService {
         message: text.slice(0, 2200),
         access_token: conn.access_token,
       });
-      const resp = await fetch(`${IG_GRAPH_URL}/${commentId}/replies?${params}`, { method: "POST" });
+      const resp = await fetch(`${instagramGraphRoot()}/${commentId}/replies?${params}`, { method: "POST" });
       const data: any = await resp.json().catch(() => ({}));
       if (!resp.ok) {
         return { ok: false, error: data?.error?.message || `HTTP ${resp.status}` };
@@ -3276,8 +3274,8 @@ class InstagramService {
     ];
 
     const hosts = [
-      "https://graph.instagram.com/v21.0",
-      "https://graph.facebook.com/v21.0",
+      instagramGraphRoot(),
+      facebookGraphRoot(),
     ];
 
     let lastError = "subscribe failed";
@@ -3308,3 +3306,4 @@ class InstagramService {
 }
 
 export const instagramService = new InstagramService();
+

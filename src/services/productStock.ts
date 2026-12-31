@@ -1,3 +1,4 @@
+import { isNativeManagedOrder } from "./nativeOrderGuard";
 /**
  * Product Stock Service (Fase 12 — OfferEntity inventory layer)
  *
@@ -183,6 +184,7 @@ class ProductStockService {
     meta?: Record<string, any>;
   }): Promise<{ balance: number | null; status: ProductStockStatus; movement_id: number | null }> {
     const { productId, variantId, delta, reason, orderId, userId, meta } = input;
+    if (orderId && await isNativeManagedOrder(orderId)) throw new Error("Pedido gerenciado pelo PDV nativo.");
 
     const pool = getPool();
     const conn = await pool.getConnection();

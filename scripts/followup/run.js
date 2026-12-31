@@ -78,10 +78,12 @@ const options = {
   activate: Boolean(flags.activate),
   instanceId: flags.instance || null,
   existingC1Id: flags.source || null,
-  connectionString: process.env.DATABASE_URL ||
-    "postgresql://postgres.pkgqdewqaonkzhzprpgq:%40Milionarios2026@aws-1-us-east-2.pooler.supabase.com:5432/postgres",
+  connectionString: process.env.DATABASE_URL,
 };
 
+if (!process.env.DATABASE_URL?.trim()) {
+  throw new Error('DATABASE_URL é obrigatória; configure o ambiente autorizado.');
+}
 buildForBrand(profile, options)
   .then((result) => {
     if (result.errors.length > 0) process.exit(2);

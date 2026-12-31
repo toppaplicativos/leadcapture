@@ -20,6 +20,7 @@ import { logger } from "./utils/logger";
 import { ProductsService } from "./services/products";
 import authRoutes from "./routes/auth";
 import customersRoutes from "./routes/customers";
+import { matchesExplicitBrand } from "./middleware/explicitBrand";
 import knowledgeBaseRoutes from "./routes/knowledgeBase";
 import aiRoutes from "./routes/ai";
 import mediaRoutes from "./routes/media";
@@ -28,6 +29,16 @@ import imageProxyRoutes from "./routes/imageProxy";
 import messagesRoutes from "./routes/messages";
 import companiesRoutes from "./routes/companies";
 import clientsRoutes from "./routes/clients";
+import nativeClientsRoutes from "./routes/nativeClients";
+import nativeOrderOperationsRoutes from "./routes/nativeOrderOperations";
+import nativeOrdersRoutes from "./routes/nativeOrders";
+import nativeCatalogRoutes from "./routes/nativeCatalog";
+import nativeInventoryRoutes from "./routes/nativeInventory";
+import nativeStoreSettingsRoutes from "./routes/nativeStoreSettings";
+import nativeBrandAssetsRoutes from "./routes/nativeBrandAssets";
+import nativeFreightSettingsRoutes from "./routes/nativeFreightSettings";
+import nativeCouponSettingsRoutes from "./routes/nativeCouponSettings";
+import nativeDashboardRoutes from "./routes/nativeDashboard";
 import { rateLimit } from "./middleware/rateLimit";
 import { lgpdPublicRoutes, lgpdAdminRoutes } from "./routes/lgpd";
 import agentSilencesRoutes from "./routes/agentSilences";
@@ -69,6 +80,10 @@ import { KnowledgeBaseService } from "./services/knowledgeBase";
 import { authMiddleware, AuthRequest, requireRole } from "./middleware/auth";
 
 import inboxRoutes from "./routes/inbox";
+import nativeInboxRoutes from "./routes/nativeInbox";
+import nativeConnectionsRoutes from "./routes/nativeConnections";
+import nativeInboxMediaRoutes from "./routes/nativeInboxMedia";
+import nativeInboxAiRoutes from "./routes/nativeInboxAi";
 import categoriesRoutes from "./routes/categories";
 import productsRoutes from "./routes/products";
 import collectionsRoutes from "./routes/collections";
@@ -85,9 +100,18 @@ import ordersRoutes from "./routes/orders";
 import commerceRoutes, { commercePublicRoutes } from "./routes/commerce";
 import paymentsRoutes, { paymentPublicRoutes } from "./routes/payments";
 import mercadoPagoRoutes, { mercadoPagoPublicRoutes } from "./routes/mercadoPago";
+import nativeStorefrontRoutes from "./routes/nativeStorefront";
 import storefrontRoutes, { storefrontPublicRoutes, reconcileNginxForVerifiedDomains } from "./routes/storefront";
 import stockAppRoutes from "./routes/stockApp";
 import affiliateAppRoutes from "./routes/affiliateApp";
+import {createNativePartnersPortalRouter} from "./routes/nativePartnersPortal";
+import {createAffiliatePortalPublicRouter,createAffiliatePortalSessionRouter,createAffiliatePortalResolver} from "./routes/nativeAffiliatePortal";
+import {createAffiliatePortalCommerceRouter} from "./routes/nativeAffiliatePortalCommerce";
+import {createAffiliatePortalOpportunitiesRouter} from "./routes/nativeAffiliatePortalOpportunities";
+import {createAffiliatePortalAttendanceRouter} from "./routes/nativeAffiliateAttendance";
+import {createAffiliatePortalPromotionRouter} from "./routes/nativeAffiliatePortalPromotion";
+import {createAffiliatePortalGrowthRouter} from "./routes/nativeAffiliatePortalGrowth";
+import {createAffiliatePortalIdentityRouter} from "./routes/nativeAffiliateIdentity";
 import partnersAppRoutes from "./routes/partnersApp";
 import mobPublicRoutes from "./routes/mobPublic";
 import mobAppRoutes from "./routes/mobApp";
@@ -97,13 +121,17 @@ import affiliatesRoutes from "./routes/affiliates";
 import affiliateProgramsRoutes from "./routes/affiliatePrograms";
 import inventoryRoutes from "./routes/inventory";
 import publicOnboardingRoutes from "./routes/publicOnboarding";
+import nativeBrandOnboardingRoutes from "./routes/nativeBrandOnboarding";
+import nativeSignupTestRoutes from "./routes/nativeSignupTest";
 import publicPwaRoutes from "./routes/publicPwa";
+import {nativeFlutterWebFromEnv} from "./routes/nativeFlutterWeb";
 import publicAffiliateRoutes from "./routes/publicAffiliate";
 import landingChatRoutes from "./routes/landingChat";
 import adminAgentRoutes from "./routes/adminAgent";
 import masterRoutes from "./routes/master";
 import pushRoutes from "./routes/push";
 import stripeWebhookRoutes from "./routes/stripeWebhook";
+import nativeGatewayTestWebhookRoutes from "./routes/nativeGatewayTestWebhook";
 import publicSignupRoutes from "./routes/publicSignup";
 import adminEmailsRoutes from "./routes/adminEmails";
 import entitlementsRoutes from "./routes/entitlements";
@@ -140,6 +168,28 @@ import leadCategoriesRoutes from "./routes/leadCategories";
 import flowBuilderRoutes from "./routes/flowBuilder";
 import { FlowExecutorService } from "./services/flowExecutor";
 import notificationsRoutes from "./routes/notifications";
+import nativeNotificationsRoutes from "./routes/nativeNotifications";
+import nativePlatformActionsRoutes from "./routes/nativePlatformActions";
+import nativePrivacyIntakeRoutes from "./routes/nativePrivacyIntake";
+import nativeGalleryRoutes from "./routes/nativeGallery";
+import nativeAccountSettingsRoutes from "./routes/nativeAccountSettings";
+import nativeAffiliateConsoleRoutes from "./routes/nativeAffiliateConsole";
+import nativeInstagramStudioRoutes from "./routes/nativeInstagramStudio";
+import nativeFlowPlanningRoutes from "./routes/nativeFlowPlanning";
+import nativeAutomationConsoleRoutes from "./routes/nativeAutomationConsole";
+import nativeAutomationDraftsRoutes from "./routes/nativeAutomationDrafts";
+import nativeCampaignPlanningRoutes from "./routes/nativeCampaignPlanning";
+import nativeOperationalReadinessRoutes from "./routes/nativeOperationalReadiness";
+import nativeNotificationPreferencesRoutes from "./routes/nativeNotificationPreferences";
+import nativeOrgAgentToolsRoutes from "./routes/nativeOrgAgentTools";
+import nativeOrgSocialRoutes from "./routes/nativeOrgSocial";
+import nativeOrgClubReviewsRoutes from "./routes/nativeClubReviews";
+import nativeOrgOperationsRoutes from "./routes/nativeOrgOperations";
+import nativeOrgInfraRoutes from "./routes/nativeOrgInfra";
+import nativeGeneratorStudioRoutes from "./routes/nativeGeneratorStudio";
+import nativeOrgAccountManagementRoutes from "./routes/nativeOrgAccountManagement";
+import nativeOrgAffiliateManagementRoutes from "./routes/nativeOrgAffiliateManagement";
+import nativeOrgStoreExperienceRoutes from "./routes/nativeOrgStoreExperience";
 import actionsRoutes from "./routes/actions";
 import videoStudioRoutes from "./routes/videoStudio";
 import supportRoutes from "./routes/support";
@@ -173,6 +223,7 @@ app.use(requestContextMiddleware);
 // so HMAC/signature verification uses the exact raw body bytes (same pattern
 // as Tattoo AI `req.text()` and Stripe constructEvent).
 app.use("/api/stripe/webhook", stripeWebhookRoutes);
+app.use("/api/native-gateway-test/webhook", nativeGatewayTestWebhookRoutes);
 
 // Instagram/Meta webhooks — public, raw body, BEFORE json/auth/platformGuard.
 // Aliases: /api/meta/webhook (leadcapture), /api/instagram/webhook (Tattoo AI),
@@ -455,6 +506,11 @@ const CUSTOM_DOMAIN_PAGES: Record<string, string> = {
   "/historico": "catalogo-historico.html",
 };
 
+// Dedicated, opt-in native preview host only: do not change the React/public
+// domain routing or old PWA worker while native store parity is being validated.
+const nativeFlutterWeb=nativeFlutterWebFromEnv();
+if(nativeFlutterWeb)app.use(nativeFlutterWeb);
+
 app.use(async (req: express.Request, res: express.Response, next: express.NextFunction) => {
   const host = extractHostname(req);
   if (!isCustomDomainHost(host)) return next();
@@ -551,8 +607,13 @@ app.use("/api/auth", authRoutes);
 app.use("/api/commerce/public", commercePublicRoutes);
 app.use("/api/payments/public", paymentPublicRoutes);
 app.use("/api/integrations/mercado-pago", mercadoPagoPublicRoutes);
+app.use("/api/storefront-native/public/brand-assets",rateLimit({name:"native_brand_asset",max:120,windowMs:60_000}),nativeBrandAssetsRoutes);
+app.use("/api/storefront-native/public", nativeStorefrontRoutes);
 app.use("/api/storefront/public", storefrontPublicRoutes);
+app.use("/api/public/native-signup",rateLimit({name:"native_signup_test",max:20,windowMs:60_000}),nativeSignupTestRoutes);
+app.use("/api/public/native-brand-onboarding",rateLimit({name:"native_brand_onboarding",max:12,windowMs:60_000}),nativeBrandOnboardingRoutes);
 app.use("/api/public", publicOnboardingRoutes);
+app.use("/api/public/signup",rateLimit({name:"public_signup",max:20,windowMs:60_000}));
 app.use("/api/public", publicSignupRoutes);
 app.use("/api/landing", landingChatRoutes);
 app.use("/api/master", masterRoutes);
@@ -768,6 +829,24 @@ app.use("/api/admin-agent", authMiddleware, requireModuleAndPlan("agent_workspac
 app.use("/api/media", authMiddleware, mediaRoutes);
 app.use("/api/gallery", authMiddleware, galleryRoutes);
 app.use("/api/companies", authMiddleware, companiesRoutes);
+app.use("/api/ai/native-agent-tools",rateLimit({name:"nativeorgagenttoolsroutes",max:100,windowMs:60_000}),nativeOrgAgentToolsRoutes);
+app.use("/api/org-social-native",rateLimit({name:"nativeorgsocialroutes",max:100,windowMs:60_000}),nativeOrgSocialRoutes);
+app.use("/api/club-reviews-native",rateLimit({name:"nativeorgclubreviewsroutes",max:100,windowMs:60_000}),nativeOrgClubReviewsRoutes);
+app.use("/api/org-operations-native",rateLimit({name:"nativeorgoperationsroutes",max:100,windowMs:60_000}),nativeOrgOperationsRoutes);
+app.use("/api/org-infra-native",rateLimit({name:"nativeorginfraroutes",max:100,windowMs:60_000}),nativeOrgInfraRoutes);
+app.use("/api/generator-studio-native",rateLimit({name:"nativegeneratorstudioroutes",max:100,windowMs:60_000}),nativeGeneratorStudioRoutes);
+app.use("/api/org-account-management-native",rateLimit({name:"native_org_account_management",max:100,windowMs:60_000}),nativeOrgAccountManagementRoutes);
+app.use("/api/affiliate-management-native",rateLimit({name:"native_org_affiliate_management",max:100,windowMs:60_000}),nativeOrgAffiliateManagementRoutes);
+app.use("/api/org-store-experience-native",rateLimit({name:"native_org_store_experience",max:100,windowMs:60_000}),nativeOrgStoreExperienceRoutes);
+app.use("/api/native-order-ops", rateLimit({name:"native_order_ops",max:120,windowMs:60_000}),nativeOrderOperationsRoutes);
+app.use("/api/orders-native", rateLimit({name:"orders_native",max:100,windowMs:60_000}),nativeOrdersRoutes);
+app.use("/api/catalog-native", rateLimit({name:"catalog_native",max:100,windowMs:60_000}),nativeCatalogRoutes);
+app.use("/api/store-settings-native",rateLimit({name:"store_settings_native",max:100,windowMs:60_000}),nativeStoreSettingsRoutes);
+app.use("/api/freight-settings-native",rateLimit({name:"freight_settings_native",max:100,windowMs:60_000}),nativeFreightSettingsRoutes);
+app.use("/api/coupon-settings-native",rateLimit({name:"coupon_settings_native",max:100,windowMs:60_000}),nativeCouponSettingsRoutes);
+app.use("/api/inventory-native", rateLimit({name:"inventory_native",max:100,windowMs:60_000}),nativeInventoryRoutes);
+app.use("/api/dashboard-native", rateLimit({name:"dashboard_native",max:60,windowMs:60_000}),nativeDashboardRoutes);
+app.use("/api/clients-native", rateLimit({ name: "clients_native", max: 120, windowMs: 60_000 }), nativeClientsRoutes);
 app.use("/api/clients", authMiddleware, rateLimit({ name: "clients", max: 200, windowMs: 60_000 }), clientsRoutes);
 app.use(
   "/api/lead-import",
@@ -806,6 +885,10 @@ app.use("/api/client-types", authMiddleware, clientTypesRoutes);
 app.use("/api/sessions", authMiddleware, sessionsRoutes);
 app.use("/api/automations", authMiddleware, requireModuleAndPlan("automations"), automationsRoutes);
 app.use("/api/brands", authMiddleware, brandsRoutes);
+app.use("/api/whatsapp-native", rateLimit({ name: "whatsapp_native", max: 120, windowMs: 60_000 }), nativeConnectionsRoutes);
+app.use("/api/inbox-native-media", rateLimit({ name: "inbox_native_media", max: 30, windowMs: 60_000 }), nativeInboxMediaRoutes);
+app.use("/api/inbox-native-ai", rateLimit({ name: "inbox_native_ai", max: 60, windowMs: 60_000 }), nativeInboxAiRoutes);
+app.use("/api/inbox-native", rateLimit({ name: "inbox_native", max: 120, windowMs: 60_000 }), nativeInboxRoutes);
 app.use("/api/inbox", authMiddleware, inboxRoutes);
 app.use("/api/messages", authMiddleware, messagesRoutes);
 app.use("/api/categories", authMiddleware, categoriesRoutes);
@@ -831,6 +914,17 @@ app.use("/api/payments", authMiddleware, paymentsRoutes);
 app.use("/api/payments", authMiddleware, mercadoPagoRoutes);
 app.use("/api/storefront", authMiddleware, storefrontRoutes);
 app.use("/api/stock-app", authMiddleware, stockAppRoutes);
+// Native affiliate portal uses its own exact credential scope, never an org token.
+const nativeAffiliateScope=createAffiliatePortalResolver();
+app.use("/api/partners-native",rateLimit({name:"native_partners_portal",max:60,windowMs:60_000}),createNativePartnersPortalRouter());
+app.use("/api/affiliate-native",rateLimit({name:"native_affiliate_public",max:24,windowMs:60_000}),createAffiliatePortalPublicRouter());
+app.use("/api/affiliate-app/native-commerce",rateLimit({name:"native_affiliate_commerce",max:100,windowMs:60_000}),authMiddleware,createAffiliatePortalCommerceRouter(nativeAffiliateScope));
+app.use("/api/affiliate-app/native-opportunities",rateLimit({name:"native_affiliate_opportunities",max:100,windowMs:60_000}),authMiddleware,createAffiliatePortalOpportunitiesRouter(nativeAffiliateScope));
+app.use("/api/affiliate-app/attendance-native",rateLimit({name:"native_affiliate_attendance",max:100,windowMs:60_000}),authMiddleware,createAffiliatePortalAttendanceRouter(nativeAffiliateScope));
+app.use("/api/affiliate-app/native-promotion",rateLimit({name:"native_affiliate_promotion",max:100,windowMs:60_000}),authMiddleware,createAffiliatePortalPromotionRouter(nativeAffiliateScope));
+app.use("/api/affiliate-app/growth-native",rateLimit({name:"native_affiliate_growth",max:100,windowMs:60_000}),authMiddleware,createAffiliatePortalGrowthRouter(nativeAffiliateScope));
+app.use("/api/affiliate-app/native-identity",rateLimit({name:"native_affiliate_identity",max:100,windowMs:60_000}),authMiddleware,createAffiliatePortalIdentityRouter(nativeAffiliateScope));
+app.use("/api/affiliate-app",createAffiliatePortalSessionRouter());
 app.use("/api/affiliate-app", authMiddleware, affiliateAppRoutes);
 app.use("/api/partners-app", authMiddleware, partnersAppRoutes);
 /* Lead Capture Mob — deliveries (public + courier + org admin) */
@@ -847,6 +941,19 @@ app.use("/api/lead-categories", leadCategoriesRoutes);
 // guard e preserve acesso para contratos Pro anteriores ao flag flow_builder.
 app.use("/api/flows", authMiddleware, requireModuleAndPlan("automations"), flowBuilderRoutes);
 app.use("/api/notifications", notificationsRoutes);
+app.use("/api/notifications-native", nativeNotificationsRoutes);
+app.use("/api/platform-actions-native", nativePlatformActionsRoutes);
+app.use("/api/notification-preferences-native", nativeNotificationPreferencesRoutes);
+app.use("/api/campaigns-native", nativeCampaignPlanningRoutes);
+app.use("/api/operations-native", nativeOperationalReadinessRoutes);
+app.use("/api/automations-native/drafts", nativeAutomationDraftsRoutes);
+app.use("/api/automations-native", nativeAutomationConsoleRoutes);
+app.use("/api/flows-native", nativeFlowPlanningRoutes);
+app.use("/api/affiliates-native", nativeAffiliateConsoleRoutes);
+app.use("/api/instagram-studio-native", nativeInstagramStudioRoutes);
+app.use("/api/privacy-requests-native",rateLimit({name:"native_privacy_intake",max:50,windowMs:60_000}),nativePrivacyIntakeRoutes);
+app.use("/api/gallery-native",rateLimit({name:"native_gallery",max:160,windowMs:60_000}),nativeGalleryRoutes);
+app.use("/api/account-settings-native",rateLimit({name:"native_account_settings",max:60,windowMs:60_000}),nativeAccountSettingsRoutes);
 app.use("/api/actions", actionsRoutes);
 app.use("/api/support", supportRoutes);
 app.use("/api/integrations", authMiddleware, integrationsRoutes);
@@ -1948,15 +2055,134 @@ app.get("/api/instances/:id", authMiddleware, async (req: any, res) => {
 
 // ==================== LEADS ROUTES (protected) ====================
 
-// Place/location autocomplete for panfleteiro city field (real coords)
-app.get("/api/leads/location-search", authMiddleware, async (req: any, res) => {
+// Flutter Radar: explicit tenant and permission checks, with no implicit activation.
+async function resolveRadarBrand(req: any, res: any, userId: string, writing = false): Promise<string | null> {
+  const requested = String(req.headers?.["x-brand-id"] || "").trim();
+  if (!requested || (await brandUnitsService.getActiveBrandId(userId)) !== requested) {
+    res.status(403).json({ error: "brand_context_mismatch" });
+    return null;
+  }
+  const owned = await brandUnitsService.getById(userId, requested);
+  const member = owned ? null : await queryOne<{ brand_id: string }>(
+    `SELECT brand_id FROM user_brand_roles WHERE user_id = ? AND brand_id = ?
+      AND COALESCE(is_blocked, FALSE) = FALSE LIMIT 1`,
+    [userId, requested]
+  ).catch(() => null);
+  if (!owned && !member) {
+    res.status(403).json({ error: "brand_context_mismatch" });
+    return null;
+  }
+  if (!owned) {
+    const { permissionsService } = await import("./services/permissions");
+    if (!(await permissionsService.hasPermission(userId, requested, writing ? "leads:write" : "leads:read"))) {
+      res.status(403).json({ error: "radar_permission_denied" });
+      return null;
+    }
+  }
+  const { getEntitlements } = await import("./services/planEntitlements");
+  const ent = await getEntitlements(userId, requested);
+  if (!ent.brand.active || ent.maintenance_mode || ent.modules.prospect_radar !== true) {
+    res.status(403).json({ error: "radar_unavailable" });
+    return null;
+  }
+  if (!(await getCustomersColumnNames()).has("brand_id")) {
+    res.status(503).json({ error: "radar_brand_schema_unavailable" });
+    return null;
+  }
+  return requested;
+}
+
+// Operation-backed Flutter Radar. Manual and automatic captures share the
+// same durable reservation/receipt. The legacy endpoint remains unchanged.
+async function resolveRadarValidationInstanceId(userId: string, brandId: string): Promise<string | null> {
+  const connected = await query<{ id: string }[]>(
+    "SELECT id FROM whatsapp_instances WHERE created_by = ? AND brand_id = ? AND status = 'connected'",
+    [userId, brandId]
+  );
+  const live = instanceManager.getAllInstances(userId);
+  return connected.find(row => live.some(i => i.id === row.id && i.status === "connected"))?.id || null;
+}
+app.get("/api/leads/radar-operations", authMiddleware, async (req: any, res) => {
   try {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const brandId = await resolveRadarBrand(req, res, userId);
+    if (!brandId) return;
+    const { radarOperations, publicRadarOperation, validRadarId } = await import("./services/radarOperations");
+    const operationId = req.query?.operationId;
+    if (operationId !== undefined && !validRadarId(operationId)) return res.status(400).json({error:"invalid_operation_id"});
+    const scope = {userId,brandId};
+    const operation = operationId ? await radarOperations.get(scope,operationId) : null;
+    const unresolved = await radarOperations.unresolved(scope);
+    const recent = await radarOperations.recent(scope);
+    return res.json({success:true,brand_id:brandId,operation:publicRadarOperation(operation),unresolved:publicRadarOperation(unresolved),recent:recent.map(publicRadarOperation)});
+  } catch(e) {
+    return res.status(503).json({error:"radar_operations_unavailable"});
+  }
+});
+app.post("/api/leads/radar-operations/close", authMiddleware, async (req: any,res) => {
+  try {
+    const userId = req.user?.userId as string | undefined;
+    if (!userId) return res.status(401).json({error:"Unauthorized"});
+    const brandId=await resolveRadarBrand(req,res,userId,true);
+    if (!brandId) return;
+    const {radarOperations,publicRadarOperation,validRadarId}=await import("./services/radarOperations");
+    if(!validRadarId(req.body?.operationId)||typeof req.body?.acknowledge!=="boolean")
+      return res.status(400).json({error:"invalid_operation_id"});
+    const operation=await radarOperations.close({userId,brandId},req.body.operationId,req.body.acknowledge);
+    return res.json({success:true,brand_id:brandId,operation:publicRadarOperation(operation)});
+  }catch(e){return res.status(503).json({error:"radar_operations_unavailable"});}
+});
+app.post("/api/leads/radar-capture-v2", authMiddleware, async (req:any,res)=>{
+  try {
+    const userId=req.user?.userId as string|undefined;
+    if(!userId)return res.status(401).json({error:"Unauthorized"});
+    const brandId=await resolveRadarBrand(req,res,userId,true);
+    if(!brandId)return;
+    const {radarOperations,publicRadarOperation,RadarOperationError}=await import("./services/radarOperations");
+    const {parseRadarCapture,performRadarCapture}=await import("./services/radarCaptureV2");
+    const input=parseRadarCapture(req.body);
+    const scope={userId,brandId};
+    const operation=await performRadarCapture(scope,input,{
+      get:(s,id)=>radarOperations.get(s,id),
+      claim:(s,c)=>radarOperations.claim(s,c),
+      finish:(s,o,r,v)=>radarOperations.finish(s,o,r,v),
+      authorize:async(s,count,validate)=>{
+        const {getEntitlements}=await import("./services/planEntitlements");
+        const ent=await getEntitlements(s.userId,s.brandId);
+        if(!ent.brand.active||ent.maintenance_mode||ent.modules.prospect_radar!==true)
+          throw new RadarOperationError("radar_unavailable",403);
+        if ((ent.limits.leads_per_day>=0&&ent.usage.leads_today+count>ent.limits.leads_per_day)||
+            (ent.limits.leads_per_month>=0&&ent.usage.leads_month+count>ent.limits.leads_per_month))
+          throw new RadarOperationError("capture_plan_limit",429);
+        if(validate&&(ent.modules.whatsapp!==true||!(await resolveRadarValidationInstanceId(s.userId,s.brandId))))
+          throw new RadarOperationError("validation_unavailable",403);
+      },
+      persist:(s,places,context)=>customersService.bulkCreateFromPlaces(places,s.userId,context,s.brandId,{skipMetadataUpdate:true,crmOnly:true}),
+      validate:async(s,ids)=>enqueueWhatsAppValidation(s.userId,s.brandId,ids,{strictBrand:true}),
+    });
+    return res.json({success:true,brand_id:brandId,operation:publicRadarOperation(operation)});
+  }catch(e:any){
+    const {RadarOperationError}=await import("./services/radarOperations");
+    if(e instanceof RadarOperationError)return res.status(e.status).json({error:e.code});
+    logger.error("Radar capture operation failed");
+    return res.status(503).json({error:"radar_capture_unconfirmed"});
+  }
+});
+
+// Place/location autocomplete for panfleteiro city field (real coords)
+app.get(["/api/leads/location-search", "/api/leads/radar-location"], authMiddleware, async (req: any, res) => {
+  const nativeRadar = String(req.path).replace(/\/+$/, "").toLowerCase() === "/api/leads/radar-location";
+  try {
+    const userId = req.user?.userId as string | undefined;
+    if (!userId) return res.status(401).json({ error: "Unauthorized" });
+    const brandId = nativeRadar
+      ? await resolveRadarBrand(req, res, userId)
+      : await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    if (nativeRadar && !brandId) return;
     const q = sanitizeLeadSearchText(String(req.query.q || ""), 160);
     if (!q || q.length < 2) {
-      return res.json({ locations: [] });
+      return res.json({ locations: [], ...(nativeRadar ? { brand_id: brandId } : {}) });
     }
     const rateKey = `${userId}:location-search`;
     if (!locationSearchRateLimiter.canSend(rateKey)) {
@@ -1968,10 +2194,12 @@ app.get("/api/leads/location-search", authMiddleware, async (req: any, res) => {
       limit,
       userId,
       brandId: brandId || undefined,
+      skipPublicNominatim: nativeRadar,
     });
-    return res.json({ locations });
+    return res.json({ locations, ...(nativeRadar ? { brand_id: brandId } : {}) });
   } catch (err: any) {
     logger.error(`location-search error: ${err?.message || err}`);
+    if (nativeRadar) return res.status(503).json({ error: "radar_location_unavailable", locations: [] });
     return res.status(500).json({ error: err?.message || "Location search failed", locations: [] });
   }
 });
@@ -2407,11 +2635,15 @@ app.post("/api/leads/capture-manual", authMiddleware, async (req: any, res) => {
  * Substitui N× capture-manual (cada um 5–17s com WA validation).
  * Sem validação WA síncrona; automação enfileirada só para leads novos.
  */
-app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
+app.post(["/api/leads/capture-batch", "/api/leads/radar-capture"], authMiddleware, async (req: any, res) => {
+  const nativeRadar = String(req.path).replace(/\/+$/, "").toLowerCase() === "/api/leads/radar-capture";
   try {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const brandId = nativeRadar
+      ? await resolveRadarBrand(req, res, userId, true)
+      : await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    if (nativeRadar && !brandId) return;
 
     const rawLeads = Array.isArray(req.body?.leads) ? req.body.leads : [];
     if (rawLeads.length === 0) {
@@ -2424,8 +2656,21 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
     const captureQuery = String(req.body?.query || "captacao_manual").trim() || "captacao_manual";
     const captureLocation = String(req.body?.location || "mapa").trim() || "mapa";
     const captureRadiusRaw = Number(req.body?.radius);
-    const automationState = await resolvePrimaryOutboundAutomationState(userId, req.body?.executeAutomation);
-    const shouldExecuteAutomation = automationState.enabled;
+    // Dedicated endpoint: never inherit or synchronize the Hub rule.
+    if (nativeRadar && (req.body?.mode !== "crm_only" || typeof req.body?.validateWhatsApp !== "boolean")) {
+      return res.status(400).json({ error: "capture_mode_required" });
+    }
+    if (nativeRadar) {
+      const { getEntitlements } = await import("./services/planEntitlements");
+      const ent = await getEntitlements(userId, brandId);
+      if ((ent.limits.leads_per_day >= 0 && ent.usage.leads_today + rawLeads.length > ent.limits.leads_per_day) ||
+          (ent.limits.leads_per_month >= 0 && ent.usage.leads_month + rawLeads.length > ent.limits.leads_per_month)) {
+        return res.status(429).json({ error: "capture_plan_limit" });
+      }
+      if (req.body.validateWhatsApp && ent.modules.whatsapp !== true) return res.status(403).json({ error: "validation_unavailable" });
+    }
+    const shouldExecuteAutomation = nativeRadar ? false
+      : (await resolvePrimaryOutboundAutomationState(userId, req.body?.executeAutomation)).enabled;
 
     const mappedPlaces = rawLeads
       .map((leadInput: any) => {
@@ -2463,13 +2708,17 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
           : undefined,
     };
 
+    if (nativeRadar && (mappedPlaces.length !== rawLeads.length ||
+        new Set(mappedPlaces.map((p: any) => p.id)).size !== mappedPlaces.length)) {
+      return res.status(400).json({ error: "invalid_capture_selection" });
+    }
     const t0 = Date.now();
     const persisted = await customersService.bulkCreateFromPlaces(
       mappedPlaces,
       userId,
       captureContext,
       brandId,
-      { skipMetadataUpdate: true }
+      { skipMetadataUpdate: true, crmOnly: nativeRadar }
     );
 
     // Distribuição em lote: novos + re-captura (só quem tem telefone entra no pool)
@@ -2479,7 +2728,7 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
         ...((persisted.existingLeadIds || []).map(String)),
       ].filter(Boolean)),
     );
-    if (brandId && distProspectIds.length > 0) {
+    if (!nativeRadar && brandId && distProspectIds.length > 0) {
       void (async () => {
         try {
           const { affiliateDistributionService } = await import("./services/affiliateDistribution");
@@ -2536,11 +2785,11 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
     const existingSet = new Set(persisted.existingPlaceIds || []);
     const results = mappedPlaces.map((p: any) => ({
       place_id: p.id,
-      status: createdSet.has(p.id) ? "created" : existingSet.has(p.id) ? "existing" : "captured",
+      status: createdSet.has(p.id) ? "created" : existingSet.has(p.id) ? "existing" : nativeRadar ? "unconfirmed" : "captured",
     }));
 
     // Enfileira validação WA só dos NOVOS (não bloqueia resposta)
-    const validationQueued = enqueueWhatsAppValidation(
+    const validationQueued = nativeRadar && !req.body.validateWhatsApp ? 0 : enqueueWhatsAppValidation(
       userId,
       brandId,
       persisted.createdLeadIds || []
@@ -2552,6 +2801,7 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
 
     return res.json({
       success: true,
+      ...(nativeRadar ? { brand_id: brandId, mode: "crm_only", distribution_queued: 0 } : {}),
       total: mappedPlaces.length,
       created: persisted.created,
       skipped: persisted.skipped,
@@ -2568,6 +2818,7 @@ app.post("/api/leads/capture-batch", authMiddleware, async (req: any, res) => {
     });
   } catch (error: any) {
     logger.error(`Batch lead capture error: ${error.message}`);
+    if (nativeRadar) return res.status(500).json({ error: "radar_capture_unconfirmed" });
     return res.status(500).json({ error: error.message });
   }
 });
@@ -2586,11 +2837,15 @@ function radarCacheKey(opts: {
   return `${opts.userId}:${opts.brandId || "default"}:${geoCell(opts.lat, opts.lng)}:r${radiusBucket(opts.radius)}:${normalizeSearchKey(opts.query)}:${opts.filters}`;
 }
 
-app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
+app.post(["/api/leads/radar-search", "/api/leads/radar-explore"], authMiddleware, async (req: any, res) => {
+  const nativeRadar = String(req.path).replace(/\/+$/, "").toLowerCase() === "/api/leads/radar-explore";
   try {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const brandId = nativeRadar
+      ? await resolveRadarBrand(req, res, userId)
+      : await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    if (nativeRadar && !brandId) return;
 
     const { query: rawQuery, latitude, longitude, radius, maxResults,
             minRating, minReviews, onlyUncaptured, hasPhone, hasWebsite } = req.body;
@@ -2609,7 +2864,7 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
     if (searchQuery.length < 2) {
       return res.status(400).json({ error: "Query must have at least 2 characters" });
     }
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+    if ((nativeRadar && (typeof latitude !== "number" || typeof longitude !== "number")) || !Number.isFinite(lat) || !Number.isFinite(lng)) {
       return res.status(400).json({ error: "Valid latitude and longitude are required" });
     }
     if (lat < -90 || lat > 90 || lng < -180 || lng > 180) {
@@ -2625,14 +2880,16 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
     const filterSig = `${filterMinRating}|${filterMinReviews}|${filterOnlyUncaptured ? 1 : 0}|${filterHasPhone ? 1 : 0}|${filterHasWebsite ? 1 : 0}`;
 
     /* Cache + dedup em flight (por usuário — captureStatus) */
-    const cacheKey = radarCacheKey({ userId, brandId, lat, lng, radius: searchRadius, query: searchQuery, filters: filterSig });
+    const cacheKey = nativeRadar
+      ? `native:${userId}:${brandId}:${lat}:${lng}:${searchRadius}:${requested}:${JSON.stringify([searchQuery, filterSig])}`
+      : radarCacheKey({ userId, brandId, lat, lng, radius: searchRadius, query: searchQuery, filters: filterSig });
     const cached = radarResponseCache.get(cacheKey);
-    if (cached) {
+    if (cached && !nativeRadar) {
       return res.json({ ...cached, cached: true });
     }
     // Stale: se RapidAPI está no limite, devolve resultado antigo em vez de 502
     const staleCached = radarResponseCache.getStale(cacheKey);
-    if (staleCached) {
+    if (staleCached && !nativeRadar) {
       return res.json({ ...staleCached, cached: true, stale: true });
     }
     const flying = radarInFlight.get(cacheKey);
@@ -2644,7 +2901,7 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
     const rateKey = `${userId}:${brandId || "default"}:radar-search`;
     if (!leadRadarRateLimiter.canSend(rateKey)) {
       // Tenta devolver qualquer cache da área antes de 429
-      if (staleCached) {
+      if (staleCached && !nativeRadar) {
         return res.json({ ...staleCached, cached: true, stale: true, throttled: true });
       }
       return res.status(429).json({
@@ -2659,7 +2916,7 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
     logger.info(`Radar search: "${searchQuery}" at [${lat.toFixed(4)}, ${lng.toFixed(4)}] r=${searchRadius}m (max: ${requested}) filters=${filterSig}`);
 
     const workPromise = (async () => {
-      const places = await googlePlaces.searchText({
+      const providerPlaces = await googlePlaces.searchText({
         query: searchQuery,
         latitude: lat,
         longitude: lng,
@@ -2674,6 +2931,19 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
         userId,
         brandId: brandId || undefined,
       });
+
+      // Provider cache can be a neighboring cell. Enforce the displayed radius
+      // for this request, including cached hits, rather than the legacy 15% margin.
+      const places = nativeRadar
+        ? providerPlaces.filter((p: any) => {
+            const a = p?.location?.latitude, b = p?.location?.longitude;
+            if (typeof a !== "number" || typeof b !== "number" ||
+                !Number.isFinite(a) || !Number.isFinite(b) || Math.abs(a) > 90 || Math.abs(b) > 180) return false;
+            const rad = Math.PI / 180;
+            const h = Math.sin((a-lat)*rad/2)**2 + Math.cos(lat*rad)*Math.cos(a*rad)*Math.sin((b-lng)*rad/2)**2;
+            return 2 * 6371000 * Math.asin(Math.sqrt(Math.min(1, Math.max(0,h)))) <= searchRadius;
+          }).slice(0, requested)
+        : providerPlaces;
 
       // Check which places are already captured across schema variants.
       const placeIds = places.map((p: any) => String(p.id || "")).filter(Boolean);
@@ -2747,6 +3017,12 @@ app.post("/api/leads/radar-search", authMiddleware, async (req: any, res) => {
       error?.code === "PLACES_RATE_LIMIT" ||
       error?.code === "RAPID_COOLDOWN" ||
       /429|rate.?limit|limite do provedor|cooldown/i.test(String(error?.message || ""));
+
+    // Native exploration must not switch the active brand or return an
+    // unscoped legacy cache when a provider/database request fails.
+    if (nativeRadar) return res.status(isRate ? 429 : 503).json({
+      success: false, error: isRate ? "radar_rate_limit" : "radar_unavailable", leads: [],
+    });
 
     // Última chance: cache stale da mesma key (pode ter sido populado por outro request)
     try {
@@ -2847,7 +3123,11 @@ app.get("/api/leads/stats", authMiddleware, async (req: any, res) => {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const requestedBrandId = getRequestedBrandId(req);
+    const brandId = await brandUnitsService.resolveActiveBrandId(userId, requestedBrandId);
+    if (!matchesExplicitBrand(requestedBrandId, brandId)) {
+      return res.status(403).json({ error: "brand_context_mismatch" });
+    }
     const stats = await customersService.getLeadStats(userId, brandId);
     res.json({ success: true, stats, brand_id: brandId });
   } catch (error: any) {
@@ -2860,7 +3140,11 @@ app.post("/api/leads/:id/validate-whatsapp", authMiddleware, async (req: any, re
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
 
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const requestedBrandId = getRequestedBrandId(req);
+    const brandId = await brandUnitsService.resolveActiveBrandId(userId, requestedBrandId);
+    if (!matchesExplicitBrand(requestedBrandId, brandId)) {
+      return res.status(403).json({ error: "brand_context_mismatch" });
+    }
 
     const id = req.params.id;
     const preferredInstanceId = String(req.body?.instanceId || "").trim() || undefined;
@@ -2928,7 +3212,11 @@ app.post("/api/leads/validate-whatsapp-batch", authMiddleware, async (req: any, 
   try {
     const userId = req.user?.userId as string | undefined;
     if (!userId) return res.status(401).json({ error: "Unauthorized" });
-    const brandId = await brandUnitsService.resolveActiveBrandId(userId, getRequestedBrandId(req));
+    const requestedBrandId = getRequestedBrandId(req);
+    const brandId = await brandUnitsService.resolveActiveBrandId(userId, requestedBrandId);
+    if (!matchesExplicitBrand(requestedBrandId, brandId)) {
+      return res.status(403).json({ error: "brand_context_mismatch" });
+    }
 
     const preferredInstanceId = String(req.body?.instanceId || "").trim() || undefined;
     const search = String(req.body?.search || "").trim() || undefined;
@@ -3840,6 +4128,7 @@ httpServer.listen(config.port, "0.0.0.0", () => {
         customersService.ensureValidatedTag(leadId, userId, brandId),
       checkNumber: (instanceId, phone) => instanceManager.checkWhatsAppNumber(instanceId, phone),
       resolveInstance: (userId) => resolveValidationInstanceId(userId),
+      resolveBrandInstance: (userId, brandId) => resolveRadarValidationInstanceId(userId,brandId),
     });
     startWhatsAppValidationQueue();
   } catch (err: any) {

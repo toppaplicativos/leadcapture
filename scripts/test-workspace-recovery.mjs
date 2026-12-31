@@ -51,7 +51,7 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  INSERT INTO customers(id,owner_user_id,brand_id,name,city,category,tags,status,google_rating,has_whatsapp,whatsapp_validated_at,google_place_id,created_at) VALUES
  ('00000000-0000-0000-0000-000000000001','owner-a','a1','Padaria A','Fortaleza','food','["pão"]','new',4.5,true,now(),'duplicate',now()),
  ('00000000-0000-0000-0000-000000000002','owner-a','a1','Padaria B','Fortaleza','food','["pão"]','converted',4.5,false,now(),'duplicate',now()),
- ('00000000-0000-0000-0000-000000000003','owner-a','a2','Other brand','Fortaleza','food','[]','new',5,true,now(),'duplicate',now()),
+ ('00000000-0000-0000-0000-000000000003','owner-a','a2','Other brand','Fortaleza','food','[]','convertido',5,true,now(),'duplicate',now()),
  ('00000000-0000-0000-0000-000000000004','owner-b','b1','Other owner','Fortaleza','food','[]','new',5,true,now(),'duplicate',now());
  `);
  await pg.exec(await readFile(new URL('../docs/migrations/workspace-recovery-preflight.sql',import.meta.url),'utf8'));
@@ -87,6 +87,47 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  assert.equal((await call('/api/customers?page=1&limit=50',{token})).status,403);
  assert.equal((await call('/api/customers/00000000-0000-0000-0000-000000000001',{token,brand:'a1',method:'DELETE'})).status,405);
  assert.equal((await pg.query('SELECT count(*)::int n FROM customers')).rows[0].n,4);
+ // Synthetic legacy status aliases: the exact facet count used by Flutter must
+ // agree with the filtered list and the detail, not merely the stats endpoint.
+ const legacyStatuses=[' NOVO ','negociando','em negociação','convertido','Custom state'];
+ const legacyIds=legacyStatuses.map((_,i)=>'00000000-0000-0000-0000-00000000000'+(5+i));
+ for(let i=0;i<legacyStatuses.length;i++)await pg.query(
+  "INSERT INTO customers(id,owner_user_id,brand_id,name,status,created_at) VALUES ($1,'owner-a','a1',$2,$3,now())",
+  [legacyIds[i],'Legacy '+i,legacyStatuses[i]]);
+ // Rare known states cannot disappear from the capped facet list.
+ for(let i=0;i<35;i++)await pg.query(
+  "INSERT INTO customers(id,owner_user_id,brand_id,name,status,created_at) VALUES ($1,'owner-a','a1',$2,$2,now())",
+  ['00000000-0000-0000-0000-000000000'+String(100+i),'Unknown '+i]);
+ const normalizedFacets=await (await call('/api/customers/filter-options',{token,brand:'a1'})).json();
+ const normalizedStats=await (await call('/api/leads/stats',{token,brand:'a1'})).json();
+ assert.equal(normalizedFacets.total,42);
+ assert.equal(normalizedStats.stats.total,42);
+ assert.equal(normalizedFacets.statuses.length,30);
+ for(const [state,stat,count] of [['new','new_count',2],['negotiating','negotiating',2],['converted','converted',2]]){
+  const facet=normalizedFacets.statuses.find(x=>x.value===state);
+  assert.equal(facet.count,count);
+  assert.equal(normalizedStats.stats[stat],count);
+  const list=await via('/api/customers?page=1&limit=50&status='+state,{headers:{authorization:'Bearer '+gwToken,'x-brand-id':'a1'}});
+  assert.equal(list.status,200);
+  const result=await list.json();
+  assert.equal(result.total,facet.count);
+  assert.equal(result.customers.length,facet.count);
+  for(const customer of result.customers){
+   assert.equal(customer.status,state);
+   assert.equal(customer.brand_id,'a1');
+   assert.equal('recovery_status' in customer,false);
+   const detail=await (await call('/api/customers/'+customer.id,{token,brand:'a1'})).json();
+   assert.equal(detail.customer.status,state);
+  }
+ }
+ const multiple=await (await call('/api/customers?page=1&limit=50&status=new,converted',{token,brand:'a1'})).json();
+ assert.equal(multiple.total,4);
+ const unknown=await (await call('/api/customers?page=1&limit=50&status=Custom%20state',{token,brand:'a1'})).json();
+ assert.equal(unknown.total,1);
+ assert.equal(unknown.customers[0].status,'Custom state');
+ assert.equal((await (await call('/api/customers/'+legacyIds[4],{token,brand:'a1'})).json()).customer.status,'Custom state');
+ for(let i=0;i<legacyStatuses.length;i++)assert.equal((await pg.query('SELECT status FROM customers WHERE id=$1',[legacyIds[i]])).rows[0].status,legacyStatuses[i]);
+
  assert.equal((await pg.query("SELECT active_brand_id FROM user_brand_context WHERE user_id='owner-a'")).rows[0].active_brand_id,'a1');
  for(const sql of ['SELECT * FROM public.users','DELETE FROM public.customers','UPDATE workspace_recovery_private.enrollment SET enabled=true','CREATE TABLE workspace_recovery_private.invalid(x int)'])
  await assert.rejects(db.tx(q=>q.query(sql)));

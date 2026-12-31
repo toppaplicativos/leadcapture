@@ -30,7 +30,26 @@ async function access(db,s){
  return {brand:{id:s.brand_id,active:true,status:s.brand_status},maintenance_mode:maintenance,modules,features:{radar:allowed,crm:allowed,crm_write:false,agent_workspace:false},subscription:{id:sub?.id??null,status:sub?.status??'none',plan_id:sub?.plan_id??null,plan_slug:sub?.plan_slug??null,plan_name:sub?.plan_name??null,brand_id:s.brand_id},is_super_admin:false};
 }
 const scoped=' WHERE owner_user_id=$1 AND brand_id=$2';
-const filterCols={status:'status',category:'category',city:'city',source:'source',state:'state'};
+// Known read aliases from legacy customer statistics and campaign status variants.
+// One expression serves the row projection, facet groups, filtering and statistics.
+// Unknown states remain verbatim; no customer record or legacy workflow is changed.
+const statusAliases={
+ new:['new','novo','new lead','lead novo','novo lead'],
+ contacted:['contacted','contatado','contatados','contato iniciado','em contato'],
+ qualified:['qualified','qualificado','interested','interessado'],
+ replied:['replied','respondeu','respondido','engajado'],
+ negotiating:['negotiating','negociando','em negociacao','em negociação'],
+ converted:['converted','convertido','cliente','won','fechado'],
+ lost:['lost','perdido','descartado','nao interessado','não interessado'],
+ inactive:['inactive','inativo'],
+ assigned:['assigned'],contact_attempted:['contact_attempted'],phone_only:['phone_only']
+};
+// Only static strings from the allowlist above enter SQL, never request parameters.
+const sqlStrings=items=>items.map(v=>"'"+v.replaceAll("'","''")+"'").join(',');
+const statusExpr='(CASE '+Object.entries(statusAliases).map(([key,aliases])=>'WHEN lower(trim(status)) IN ('+sqlStrings(aliases)+') THEN '+sqlStrings([key])).join(' ')+' ELSE status END)';
+const crmSelect='SELECT *, '+statusExpr+' AS recovery_status FROM '+P+'crm';
+const projectCustomer=({recovery_status,...customer})=>({...customer,status:recovery_status});
+const filterCols={status:statusExpr,category:'category',city:'city',source:'source',state:'state'};
 function queryFilters(params,s){
  const values=[s.id,s.brand_id];const clauses=[];
  const put=v=>{values.push(v);return '$'+values.length;};
@@ -111,27 +130,31 @@ export function createWorkspaceRecovery({db,bcrypt,enabled=false,now=()=>new Dat
     if(p==='/api/entitlements')return json({success:true,entitlements});
     if(!entitlements.modules.prospect_radar)return err(403,'module_disabled');
     const args=[s.id,s.brand_id];
-    if(detail){const customer=await row(q,'SELECT * FROM '+P+'crm'+scoped+' AND id=$3',[...args,detail[1]]);return customer?json({success:true,customer}):err(404,'not_found');}
+    if(detail){const customer=await row(q,crmSelect+scoped+' AND id=$3',[...args,detail[1]]);return customer?json({success:true,customer:projectCustomer(customer)}):err(404,'not_found');}
     if(p==='/api/customers'){
      if(url.search.length>2048)return err(400,'bad_query');
      const page=Number(url.searchParams.get('page')),limit=url.searchParams.get('limit');
      if(!Number.isInteger(page)||page<1||page>10000||limit!=='50'||new Set(url.searchParams.keys()).size!==Array.from(url.searchParams.keys()).length)return err(400,'bad_query');
      let f;try{f=queryFilters(url.searchParams,s);}catch{return err(400,'bad_query');}
      const total=await row(q,'SELECT count(*)::int AS total FROM '+P+'crm'+f.where,f.values);
-     const customers=await rows(q,'SELECT * FROM '+P+'crm'+f.where+' ORDER BY created_at DESC NULLS LAST,id LIMIT 50 OFFSET $'+(f.values.length+1),[...f.values,(page-1)*50]);
-     return json({success:true,customers,total:total.total,page,limit:50,totalPages:Math.ceil(total.total/50)});
+     const customers=await rows(q,crmSelect+f.where+' ORDER BY created_at DESC NULLS LAST,id LIMIT 50 OFFSET $'+(f.values.length+1),[...f.values,(page-1)*50]);
+     return json({success:true,customers:customers.map(projectCustomer),total:total.total,page,limit:50,totalPages:Math.ceil(total.total/50)});
     }
     if(p==='/api/customers/filter-options'){
      const result={};
-     for(const [key,col] of Object.entries({categories:'category',cities:'city',statuses:'status',sources:'source',states:'state'}))result[key]=await rows(q,'SELECT '+col+' AS value,count(*)::int AS count FROM '+P+'crm'+scoped+' AND '+col+' IS NOT NULL GROUP BY '+col+' ORDER BY count DESC,value LIMIT 30',args);
+     for(const [key,col] of Object.entries({categories:'category',cities:'city',statuses:statusExpr,sources:'source',states:'state'})){
+      // Keep known states in the capped facets even when many unknown states exist.
+      const order=key==='statuses'?'CASE WHEN value IN ('+sqlStrings(Object.keys(statusAliases))+') THEN 0 ELSE 1 END,':'';
+      result[key]=await rows(q,'SELECT value,count(*)::int AS count FROM (SELECT '+col+' AS value FROM '+P+'crm'+scoped+') scoped_values WHERE value IS NOT NULL GROUP BY value ORDER BY '+order+'count DESC,value LIMIT 30',args);
+     }
      result.tags=[...new Set((await rows(q,'SELECT tags FROM '+P+'crm'+scoped+' AND tags IS NOT NULL LIMIT 200',args)).flatMap(x=>parseTags(x.tags)))].sort();
      result.total=(await row(q,'SELECT count(*)::int AS total FROM '+P+'crm'+scoped,args)).total;
      return json({success:true,...result});
     }
     if(p==='/api/leads/stats'){
-     const grouped=await rows(q,'SELECT lower(trim(status)) AS status,count(*)::int AS n FROM '+P+'crm'+scoped+' GROUP BY 1',args);
-     const stats={total:grouped.reduce((n,x)=>n+x.n,0)};const groups={new_count:['new','novo','lead novo','novo lead'],contacted:['contacted','contatado','contatados','contato iniciado','em contato'],qualified:['qualified','qualificado','interested','interessado'],replied:['replied','respondeu','respondido','engajado'],negotiating:['negotiating','negociando','em negociacao'],converted:['converted','convertido','cliente','won','fechado'],lost:['lost','perdido','descartado','nao interessado']};
-     for(const [k,vals] of Object.entries(groups))stats[k]=grouped.filter(g=>vals.includes(g.status)).reduce((n,x)=>n+x.n,0);
+     const grouped=await rows(q,'SELECT '+statusExpr+' AS status,count(*)::int AS n FROM '+P+'crm'+scoped+' GROUP BY 1',args);
+     const stats={total:grouped.reduce((n,x)=>n+x.n,0)};
+     for(const key of ['new','contacted','qualified','replied','negotiating','converted','lost'])stats[key==='new'?'new_count':key]=grouped.find(g=>g.status===key)?.n??0;
      return json({success:true,stats});
     }
     return err(404,'route_not_available');

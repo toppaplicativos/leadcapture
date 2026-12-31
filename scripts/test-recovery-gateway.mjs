@@ -103,3 +103,18 @@ test('reject non-JSON, keep rate-limit semantics without cookies',async()=>{
  const b=await fixture(()=>new Response('{"error":"rate_limited"}',{status:429,headers:{'content-type':'application/json','retry-after':'30','set-cookie':'secret=1'}})).handle(req('/api/auth/me',{headers:{authorization:token}}));
  assert.equal(b.status,429);assert.equal(b.headers.get('retry-after'),'30');assert.equal(b.headers.get('set-cookie'),null);
 });
+
+test('logout accepts only the presented opaque bearer; no body, brand, query or redirect',async()=>{
+ const {handle,calls}=fixture();const auth={authorization:'Bearer '+'a'.repeat(64)};
+ for(const headers of [{},{authorization:token}])assert.equal((await handle(req('/api/auth/logout',{method:'POST',headers}))).status,401);
+ assert.equal((await handle(req('/api/auth/logout',{method:'GET',headers:auth}))).status,405);
+ assert.equal((await handle(req('/api/auth/logout?token=other',{method:'POST',headers:auth}))).status,404);
+ assert.equal((await handle(req('/api/auth/logout',{method:'POST',headers:{...auth,'x-brand-id':'other'}}))).status,403);
+ assert.equal((await handle(req('/api/auth/logout',{method:'POST',headers:auth,body:'{}'}))).status,400);
+ assert.equal(calls.length,0);
+ const r=await handle(req('/api/auth/logout',{method:'POST',headers:auth}));assert.equal(r.status,200);
+ assert.equal(calls[0].init.headers.get('authorization'),auth.authorization);
+ assert.equal(calls[0].init.body,undefined);
+ assert.equal(calls[0].init.redirect,'manual');
+ assert.equal(r.headers.get('cache-control'),'no-store');
+});

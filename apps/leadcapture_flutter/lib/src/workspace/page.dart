@@ -134,6 +134,7 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   Session? _session;
   String? _error;
   bool _checking = true;
+  bool _loggingOut = false;
   @override
   void initState() {
     super.initState();
@@ -258,6 +259,8 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   }
 
   Future<void> _logout() async {
+    if (_loggingOut) return;
+    _loggingOut = true;
     try {
       var warning = false;
       final current = _session;
@@ -267,9 +270,27 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
         } catch (_) {
           warning = true;
         }
+      } else if (current?.user['recovery_session'] == true) {
+        try {
+          await (widget.auth as HttpLeadBackend).logoutRecovery(current!);
+        } catch (_) {
+          warning = true;
+        }
       }
       await widget.store.clear();
-      if (mounted) _login(radarWarning: warning);
+      if (mounted) {
+        final messenger = ScaffoldMessenger.of(context);
+        _login(radarWarning: warning);
+        if (warning && !_radarLogin) {
+          messenger.showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Sessão removida deste aparelho. Encerramento no servidor não confirmado.',
+              ),
+            ),
+          );
+        }
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -278,6 +299,8 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
           ),
         );
       }
+    } finally {
+      _loggingOut = false;
     }
   }
 

@@ -164,6 +164,76 @@ class FakeCrm implements CrmBackend {
 }
 
 void main() {
+  for (final online in [true, false]) {
+    testWidgets(
+      'CRM recovery logout is local and remote when available: $online',
+      (t) async {
+        t.view.physicalSize = const Size(390, 844);
+        t.view.devicePixelRatio = 1;
+        addTearDown(t.view.resetPhysicalSize);
+        addTearDown(t.view.resetDevicePixelRatio);
+        t.binding.platformDispatcher.defaultRouteNameTestValue = '/leads';
+        addTearDown(
+          t.binding.platformDispatcher.clearDefaultRouteNameTestValue,
+        );
+        final token = List.filled(64, 'a').join();
+        final store = MemoryStore()..value = token;
+        final calls = <String>[];
+        final api = HttpLeadBackend(
+          origin: 'https://qa.invalid',
+          client: MockClient((r) async {
+            calls.add(r.url.path);
+            expect(r.headers['Authorization'], 'Bearer $token');
+            expect(r.followRedirects, false);
+            if (r.url.path == '/api/auth/logout') {
+              expect(r.method, 'POST');
+              expect(r.body, isEmpty);
+              expect(r.headers['x-brand-id'], isNull);
+              return http.Response(
+                online
+                    ? '{"success":true,"revoked":true}'
+                    : '{"success":false}',
+                online ? 200 : 503,
+              );
+            }
+            expect(r.url.path, '/api/auth/me');
+            return http.Response(
+              '{"success":true,"user":{"id":"qa","recovery_session":true}}',
+              200,
+            );
+          }),
+        );
+        final crm = FakeCrm();
+        await t.pumpWidget(
+          LeadCaptureApp(
+            backend: api,
+            store: store,
+            workspace: CrmWorkspace()..readOnly = true,
+            crm: crm,
+          ),
+        );
+        await t.pumpAndSettle();
+        expect(find.text('Somente consulta'), findsOneWidget);
+        await t.tap(find.byTooltip('Sair da sessão'));
+        await t.pumpAndSettle();
+        expect(store.value, isNull);
+        expect(find.text('Entrar no painel'), findsOneWidget);
+        expect(calls.where((path) => path == '/api/auth/logout'), hasLength(1));
+        expect(
+          find.textContaining('Encerramento no servidor não confirmado'),
+          online ? findsNothing : findsOneWidget,
+        );
+        expect(
+          crm.calls.where(
+            (c) => c.startsWith('save') || c.startsWith('remove'),
+          ),
+          isEmpty,
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
+
   test('query exact names, statuses, tags and legacy normalizations', () {
     final q = LeadQuery(
       search: '  Café ',

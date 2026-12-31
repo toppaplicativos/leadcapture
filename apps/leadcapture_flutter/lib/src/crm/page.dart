@@ -419,6 +419,12 @@ class _CrmPageState extends State<CrmPage> {
                         icon: const Icon(Icons.chat_bubble_outline, size: 18),
                         label: const Text('Assistente'),
                       ),
+                    if (widget.session.user['recovery_session'] == true)
+                      IconButton(
+                        tooltip: 'Sair da sessão',
+                        onPressed: widget.onLogout,
+                        icon: const Icon(Icons.logout),
+                      ),
                   ],
                 ),
               ),

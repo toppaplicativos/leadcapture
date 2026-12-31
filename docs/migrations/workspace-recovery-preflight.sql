@@ -47,6 +47,7 @@ CREATE VIEW workspace_recovery_private.crm AS
 REVOKE ALL ON ALL TABLES IN SCHEMA workspace_recovery_private FROM PUBLIC,anon,authenticated;
 GRANT SELECT ON workspace_recovery_private.identity,workspace_recovery_private.platform,workspace_recovery_private.plans,workspace_recovery_private.subscriptions,workspace_recovery_private.crm TO leadcapture_recovery_runtime;
 GRANT SELECT,INSERT,UPDATE ON workspace_recovery_private.attempts TO leadcapture_recovery_runtime;
-GRANT SELECT,INSERT ON workspace_recovery_private.sessions TO leadcapture_recovery_runtime;
+-- Own-session revocation by opaque token hash only in the handler.
+GRANT SELECT,INSERT,DELETE ON workspace_recovery_private.sessions TO leadcapture_recovery_runtime;
 -- Do not grant enrollment writes or base table access; bind LOGIN separately.
 COMMIT;

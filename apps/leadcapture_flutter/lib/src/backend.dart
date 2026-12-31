@@ -144,6 +144,7 @@ class HttpLeadBackend implements LeadBackend {
     String path, {
     Map<String, dynamic>? body,
     String? token,
+    String? method,
   }) async {
     final uri = _origin.resolve(path);
     final headers = {
@@ -153,9 +154,10 @@ class HttpLeadBackend implements LeadBackend {
     };
     try {
       // Do not follow a redirect carrying credentials or authorization across origins.
-      final request = http.Request(body == null ? 'GET' : 'POST', uri)
-        ..headers.addAll(headers)
-        ..followRedirects = false;
+      final request =
+          http.Request(method ?? (body == null ? 'GET' : 'POST'), uri)
+            ..headers.addAll(headers)
+            ..followRedirects = false;
       if (body != null) request.body = jsonEncode(body);
       final streamed = await _client
           .send(request)
@@ -224,6 +226,21 @@ class HttpLeadBackend implements LeadBackend {
       throw const ApiFailure('Credenciais não validadas.');
     }
     return verify(token);
+  }
+
+  Future<void> logoutRecovery(Session session) async {
+    if (session.user['recovery_session'] != true ||
+        !RegExp(r'^[0-9a-f]{64}$').hasMatch(session.token)) {
+      throw const ApiFailure('Sessão de recuperação inválida.');
+    }
+    final data = await _call(
+      '/api/auth/logout',
+      token: session.token,
+      method: 'POST',
+    );
+    if (data['success'] != true || data['revoked'] != true) {
+      throw const ApiFailure('Encerramento remoto não confirmado.');
+    }
   }
 
   @override

@@ -1,10 +1,12 @@
 // Recovery front door, deliberately not mounted or deployed. The Edge handler
 // must independently authenticate sessions, enforce brand membership and
-// entitlement and select only the reviewed read-only statements.
+// entitlement and restrict CRM to read-only statements; only authentication
+// creates or revokes the private recovery session.
 const FIRST_USE = new Map([
   ['/api/public/plans', {method:'GET', public:true}],
   ['/api/auth/login', {method:'POST', public:true, login:true}],
   ['/api/auth/me', {method:'GET'}],
+  ['/api/auth/logout', {method:'POST', logout:true}],
   ['/api/brands', {method:'GET'}],
   ['/api/entitlements', {method:'GET', brand:true}],
   ['/api/customers', {method:'GET', brand:true, list:true}],
@@ -97,6 +99,7 @@ export function createRecoveryGateway({enabled=false,edgeOrigin,publishableKey,a
     const auth=request.headers.get('authorization');
     const brand=request.headers.get('x-brand-id');
     if(entry.public?(auth!==null||brand!==null):!TOKEN.test(auth??''))return reply(401,'invalid_session',origin);
+    if(entry.logout&&!/^Bearer [0-9a-f]{64}$/.test(auth??''))return reply(401,'invalid_session',origin);
     if(entry.brand?!ID.test(brand??''):brand!==null)return reply(403,'brand_context_required',origin);
     const headers=new Headers({'Accept':'application/json','apikey':publishableKey});
     if(!entry.public)headers.set('Authorization',auth);

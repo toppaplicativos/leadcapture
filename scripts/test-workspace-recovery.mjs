@@ -58,7 +58,8 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  await pg.exec("INSERT INTO workspace_recovery_private.enrollment VALUES ('owner-a','a1',true)");
  const run=(fn,read)=>pg.transaction(async tx=>{if(read)await tx.exec('SET TRANSACTION READ ONLY');await tx.exec('SET LOCAL ROLE leadcapture_recovery_runtime');return fn(tx);});
  const db={read:fn=>run(fn,true),tx:fn=>run(fn,false)};
- let h=createWorkspaceRecovery({db,bcrypt,enabled:true,now:()=>new Date('2026-12-30T13:00:00Z')});
+ let clock=new Date('2026-12-30T13:00:00Z');
+ let h=createWorkspaceRecovery({db,bcrypt,enabled:true,now:()=>clock});
  const call=(p,{token,brand,body,method}={})=>h(new Request('https://qa.invalid/functions/v1/leadcapture-recovery'+p,{method:method??(body?'POST':'GET'),headers:{...(token?{authorization:'Bearer '+token}:{}),...(brand?{'x-brand-id':brand}:{}),'content-type':'application/json'},body:body?JSON.stringify(body):undefined}));
  const gateway=createRecoveryGateway({enabled:true,edgeOrigin:'https://abcdefghijklmnopqrst.supabase.co',publishableKey:'sb_publishable_SYNTHETIC_TEST_ONLY',fetchImpl:(dest,init)=>h(new Request(dest,init))});
  const via=(p,options={})=>gateway(new Request('https://qa.invalid'+p,options));
@@ -73,8 +74,20 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  const plans=await call('/api/public/plans');assert.equal(plans.status,200);assert.equal((await plans.json()).plans.length,1);
  assert.equal((await call('/api/auth/login',{body:{email:'b@example.invalid',password:'QA passphrase only'}})).status,401);
  assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,401);
- const auth=await call('/api/auth/login',{body:{email:'a@example.invalid',password:'QA passphrase only'}});assert.equal(auth.status,200);const logged=await auth.json();assert.equal(logged.user.id,'owner-a');assert.equal('password_hash' in logged.user,false);const token=logged.token;
+ const auth=await call('/api/auth/login',{body:{email:'a@example.invalid',password:'QA passphrase only'}});assert.equal(auth.status,200);const logged=await auth.json();assert.equal(logged.user.id,'owner-a');assert.equal('password_hash' in logged.user,false);assert.equal(logged.user.recovery_session,true);const token=logged.token;
+ assert.equal((await (await call('/api/auth/me',{token})).json()).user.recovery_session,true);
+ const logout=token=>via('/api/auth/logout',{method:'POST',headers:{authorization:'Bearer '+token}});
+ for(let i=0;i<2;i++){
+  const revoked=await logout(gwToken);assert.equal(revoked.status,200);
+  assert.deepEqual(await revoked.json(),{success:true,revoked:true});
+ }
+ assert.equal((await call('/api/auth/me',{token:gwToken})).status,401);
  assert.equal((await call('/api/auth/me',{token})).status,200);
+ assert.equal((await call('/api/auth/logout',{method:'POST'})).status,401);
+ assert.equal((await call('/api/auth/logout',{method:'POST',token,brand:'a1'})).status,400);
+ assert.equal((await call('/api/auth/logout',{method:'POST',token,body:{target:gwToken}})).status,400);
+ assert.equal((await call('/api/auth/me',{token})).status,200);
+
  const brand=await (await call('/api/brands',{token})).json();assert.equal(brand.active_brand_id,'a1');assert.equal(brand.brands.length,1);
  const ent=await (await call('/api/entitlements',{token,brand:'a1'})).json();assert.equal(ent.entitlements.modules.prospect_radar,true);assert.equal(ent.entitlements.modules.whatsapp,false);assert.equal(ent.entitlements.features.crm,true);assert.equal(ent.entitlements.features.crm_write,false);
  const page=await (await call('/api/customers?page=1&limit=50&search=Padaria&tags=p%C3%A3o',{token,brand:'a1'})).json();assert.equal(page.total,2);assert.equal(page.customers.length,2);assert.ok(page.customers.every(x=>x.brand_id==='a1'));
@@ -107,7 +120,7 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
   const facet=normalizedFacets.statuses.find(x=>x.value===state);
   assert.equal(facet.count,count);
   assert.equal(normalizedStats.stats[stat],count);
-  const list=await via('/api/customers?page=1&limit=50&status='+state,{headers:{authorization:'Bearer '+gwToken,'x-brand-id':'a1'}});
+  const list=await via('/api/customers?page=1&limit=50&status='+state,{headers:{authorization:'Bearer '+token,'x-brand-id':'a1'}});
   assert.equal(list.status,200);
   const result=await list.json();
   assert.equal(result.total,facet.count);
@@ -137,5 +150,34 @@ test('real isolated PostgreSQL: login, owner and brand, CRM and privilege bounda
  assert.equal((await call('/api/auth/me',{token})).status,401);
  for(let i=0;i<2;i++)assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,401);
  assert.equal((await call('/api/auth/login',{body:{email:'a@example.invalid',password:'wrong'}})).status,429);
+ // Repeated explicit sign-out frees a slot without changing the five-session cap
+ // or the per-bucket rate limiter. Keep one session alive through all cycles.
+ await pg.query("UPDATE users SET password_hash=$1 WHERE id='owner-a'",[hash]);
+ await pg.exec("UPDATE master_settings SET value='{\"maintenance_mode\":false,\"modules\":{\"prospect_radar\":true}}'");
+ clock=new Date('2026-12-30T13:16:00Z');
+ for(let i=0;i<6;i++){
+  if(i===5)clock=new Date('2026-12-30T13:32:00Z');
+  const signIn=await call('/api/auth/login',{body:{email:'a@example.invalid',password:'QA passphrase only'}});
+  assert.equal(signIn.status,200);
+  const nextToken=(await signIn.json()).token;
+  assert.equal((await logout(nextToken)).status,200);
+  assert.equal((await call('/api/auth/me',{token:nextToken})).status,401);
+  assert.equal((await call('/api/auth/me',{token})).status,200);
+ }
+ assert.equal((await pg.query('SELECT count(*)::int n FROM workspace_recovery_private.sessions')).rows[0].n,1);
+ clock=new Date('2026-12-30T13:48:00Z');
+ const others=[];
+ for(let i=0;i<4;i++){
+  const signed=await call('/api/auth/login',{body:{email:'a@example.invalid',password:'QA passphrase only'}});
+  assert.equal(signed.status,200);others.push((await signed.json()).token);
+ }
+ const atCapacity=await call('/api/auth/login',{body:{email:'a@example.invalid',password:'QA passphrase only'}});
+ assert.equal(atCapacity.status,429);
+ assert.equal((await atCapacity.json()).error,'session_limit_or_changed');
+ for(const other of others)assert.equal((await logout(other)).status,200);
+ assert.equal((await pg.query('SELECT count(*)::int n FROM workspace_recovery_private.sessions')).rows[0].n,1);
+
+ assert.equal((await pg.query('SELECT count(*)::int n FROM customers')).rows[0].n,44);
+
  }finally{await pg.close();}
 });

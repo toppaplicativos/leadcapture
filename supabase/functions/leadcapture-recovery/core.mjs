@@ -7,7 +7,7 @@ const row=async(db,sql,args=[]) => (await db.query(sql,args)).rows[0]??null;
 const rows=async(db,sql,args=[]) => (await db.query(sql,args)).rows;
 const json=(obj,status=200)=>new Response(JSON.stringify(obj),{status,headers:{'content-type':'application/json','cache-control':'no-store','x-content-type-options':'nosniff'}});
 const err=(status,code)=>json({success:false,error:code},status);
-const owner=s=>({id:s.id,name:s.name,email:s.email,role:s.role,account_kind:s.account_kind,is_super_admin:false});
+const owner=s=>({id:s.id,name:s.name,email:s.email,role:s.role,account_kind:s.account_kind,is_super_admin:false,recovery_session:true});
 const paths=new Set(['/api/auth/me','/api/brands','/api/entitlements','/api/customers','/api/customers/filter-options','/api/leads/stats']);
 const detailRe=/^\/api\/customers\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i;
 const planDefaults={radar:true,crm:true};
@@ -112,6 +112,16 @@ export function createWorkspaceRecovery({db,bcrypt,enabled=false,now=()=>new Dat
    const url=new URL(request.url);const p=url.pathname.startsWith(realPrefix+'/')?url.pathname.slice(realPrefix.length):url.pathname.startsWith(prefix+'/')?url.pathname.slice(prefix.length):'';
    const detail=p.match(detailRe);
    if(p==='/api/auth/login'&&request.method==='POST'&&!url.search)return await login(request);
+   // Revocation of the presented session only, even if now expired or
+   // unenrolled. A repeated request is indistinguishable from an absent hash.
+   if(p==='/api/auth/logout'&&request.method==='POST'){
+    if(url.search||request.body!==null||request.headers.has('x-brand-id'))return err(400,'invalid_request');
+    const auth=request.headers.get('authorization')?.match(/^Bearer ([0-9a-f]{64})$/);
+    if(!auth)return err(401,'invalid_session');
+    const hash=await digest(auth[1]);
+    await db.tx(q=>q.query('DELETE FROM '+P+'sessions WHERE token_hash=$1',[hash]));
+    return json({success:true,revoked:true});
+   }
    if(request.method!=='GET')return err(405,'method_not_available');
    if(p==='/api/public/plans'&&!url.search&&!request.headers.has('authorization')&&!request.headers.has('x-brand-id'))return await db.read(async q=>json({success:true,plans:await rows(q,'SELECT * FROM '+P+'plans ORDER BY sort_order,slug')}));
    if(!paths.has(p)&&!detail)return err(404,'route_not_available');

@@ -391,7 +391,7 @@ export class NativeCheckout extends NativeOrderOperations{
     tracking_expires_at:new Date(row.expires_at).toISOString(),reservation_expires_at:current.reservation_expires_at??null,
     reservation_state:current.reservation_state??null,reservation_release_reason:current.reservation_release_reason??null,
     ...(current.gateway_state?{gateway_state:current.gateway_state}:{}),
-    milestones:events.filter(e=>e.timestamp!=null&&Number.isFinite(new Date(e.timestamp).getTime())).map(e=>({stage:milestones[e.event_key],at:new Date(e.timestamp).toISOString()}))};
+    milestones:events.filter(e=>e.timestamp!=null&&Number.isFinite(new Date(e.timestamp).getTime())&&!(fulfillment[0].method==="pickup"&&e.event_key==="native.order.in_transit")).map(e=>({stage:milestones[e.event_key],at:new Date(e.timestamp).toISOString()}))};
   });
  }
  private async gatewayIntent(db:Db,s:{id:string;userId:string;brandId:string},orderId:string,lock=false){

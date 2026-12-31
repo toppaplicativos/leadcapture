@@ -234,3 +234,24 @@ test('explicit stock-to-Mob dispatch uses canonical ready checkout, address, fre
  assert.equal((await query("SELECT count(*)::int AS n FROM mob_deliveries"))[0].n,1);assert.equal(pushes,0);
  assert.deepEqual(await query("SELECT stock_current,stock_reserved,stock_available FROM inventory"),[{stock_current:8,stock_reserved:0,stock_available:8}]);
 });
+
+test('paid counter pickup completes directly, replay preserves the same buyer code and never dispatches',async t=>{
+ const {pg,track,query,admin}=await fixture(t);
+ await pg.exec("DELETE FROM mob_deliveries; UPDATE native_checkout_fulfillment SET method='pickup',shipping_cents=0,address_json='{}'");
+ const before=await query("SELECT * FROM inventory"),money=await query("SELECT status_pedido,data_pagamento,valor_total FROM commerce_orders");
+ const ready=await admin.state(scope,oid);
+ assert.equal(ready.fulfillment,'pickup');assert.deepEqual(Array.from(ready.actions),['confirm_pickup']);
+ assert.equal((await track()).stage,'ready');
+ await assert.rejects(admin.transition(scope,oid,{operation_id:'5'.repeat(32),revision:4,action:'dispatch',confirm:true}),e=>e.code==='invalid_transition');
+ const action={operation_id:'6'.repeat(32),revision:4,action:'confirm_pickup',confirm:true};
+ await assert.rejects(admin.transition({userId:'owner',brandId:'other'},oid,action));
+ const receipt=await admin.transition(scope,oid,action);
+ assert.equal(receipt.stage,'delivered');assert.equal(receipt.revision,5);
+ assert.equal((await admin.transition(scope,oid,action)).revision,5);
+ const buyer=await track();assert.equal(buyer.fulfillment,'pickup');assert.equal(buyer.stage,'delivered');
+ assert.ok(!buyer.milestones.some(m=>m.stage==='in_transit'));
+ assert.equal(buyer.milestones.filter(m=>m.stage==='delivered').length,1);
+ assert.equal((await query("SELECT count(*)::int AS n FROM mob_deliveries"))[0].n,0);
+ assert.equal((await query("SELECT logistic_status FROM order_dispatch_status"))[0].logistic_status,'entregue');
+ assert.deepEqual(await query("SELECT * FROM inventory"),before);assert.deepEqual(await query("SELECT status_pedido,data_pagamento,valor_total FROM commerce_orders"),money);
+});

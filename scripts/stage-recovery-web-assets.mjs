@@ -10,7 +10,7 @@ export async function stageRecoveryAssets(input,output){
  const src=await realpath(input),out=path.resolve(output);
  if(out===src||out.startsWith(src+path.sep)||src.startsWith(out+path.sep))throw Error('staging_must_be_separate');
  const bootstrap=await readFile(path.join(src,'flutter_bootstrap.js'),'utf8');
- if(!bootstrap.includes("navigator.serviceWorker.register('lc-shell-worker.js?v=")||!/_flutter\.loader\.load\(\s*\)\s*;?\s*$/.test(bootstrap))
+ if(!bootstrap.includes("navigator.serviceWorker.register('lc-shell-worker.js?v=")||!(/_flutter\.loader\.load\(\s*\)\s*;?\s*$/.test(bootstrap)||bootstrap.trimEnd().endsWith('_flutter.loader.load({config: {canvasKitBaseUrl: new URL("canvaskit/", document.baseURI).href}});')))
    throw Error('unknown_service_worker_bootstrap');
  // Exclusive creation; don't recursively remove an existing target.
  await mkdir(out,{recursive:false});let excluded=0;

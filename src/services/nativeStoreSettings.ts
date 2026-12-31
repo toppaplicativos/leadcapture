@@ -1,7 +1,7 @@
 import {createHash,randomUUID} from "crypto";
 import {getPool} from "../config/database";
 import {normalizeDraftPhoto} from "./nativeCatalogPresentation";
-import {publicImage} from "./nativeStorefront";
+import {publicImage,publicBrandImages} from "./nativeStorefront";
 import type {OrderScope} from "./nativeOrders";
 type Db=Awaited<ReturnType<ReturnType<typeof getPool>["getConnection"]>>;
 export class StoreSettingsError extends Error {constructor(public code:string,public status=400){super(code);}}
@@ -30,7 +30,7 @@ const methodAllowed=(r:any,t:Method)=>r?bool(r["allow_"+t]):t==="pix"||t==="card
 function identity(row:any){
  const b=obj(row.brand_json),t=obj(row.theme_json);
  return {brand_name:str(row.brand_name,120),store_name:str(row.name,180),slogan:str(row.slogan||b.slogan,255),description:str(b.description,500),
- logo_url:publicImage(b.logo_url||row.logo_url||t.logo_url)||"",cover_image:publicImage(b.cover_image||row.cover_image||t.cover_image)||"",
+ logo_url:publicBrandImages(row).logo||"",cover_image:publicBrandImages(row).cover||"",
  primary_color:hex(b.primary_color||row.primary_color||t.primary_color,"#111827"),secondary_color:hex(b.secondary_color||row.secondary_color||t.secondary_color,"#3B82F6"),
  whatsapp_phone:str(row.whatsapp_phone||b.whatsapp_phone,40)};
 }

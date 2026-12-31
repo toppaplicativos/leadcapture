@@ -14,6 +14,18 @@ test('public route identifiers and public image allowlist',()=>{
  assert.equal(publicImage('https://images.example.invalid/catalog/a.jpg'),'https://images.example.invalid/catalog/a.jpg');
  for(const s of ['https://a.invalid/private/photo.jpg','https://a.invalid/file?token=secret','/uploads/private/x.png','/uploads/%2e%2e/x.png','http://x.invalid/x.jpg','https://user:pass@x.invalid/x.jpg','https://127.0.0.1/x.jpg','data:image/png;base64,123'])assert.equal(publicImage(s),null);
 });
+test('legacy public media aliases, explicit clearing and bounded safe projection',()=>{
+ const {product,publicStore}=load({});
+ const gallery=product({images_json:'["/uploads/base.webp",{"url":"/uploads/object.png"}]',metadata_json:{galleryImages:["/uploads/base.webp","/uploads/legacy.jpg","/uploads/private/draft.png"],media:{gallery:["/uploads/nested.png"]}}});
+ assert.deepEqual(Array.from(gallery.images),["/uploads/base.webp","/uploads/object.png","/uploads/legacy.jpg","/uploads/nested.png"]);
+ assert.deepEqual(Array.from(product({images_json:"/uploads/a.png,/uploads/b.png",metadata_json:{gallery_images:[],galleryImages:["/uploads/stale.png"]}}).images),["/uploads/a.png","/uploads/b.png"]);
+ const legacy={brand_json:{cover_image_url:"/uploads/cover.jpg"},theme_json:{logo:"/uploads/logo.png",hero_image:"/uploads/hero.jpg"}};
+ assert.equal(publicStore(legacy).logo,"/uploads/logo.png");assert.equal(publicStore(legacy).cover,"/uploads/cover.jpg");
+ assert.equal(publicStore({...legacy,brand_json:{...legacy.brand_json,logo_url:null,cover_image:null},logo_url:"/uploads/stale.png"}).logo,null);
+ assert.equal(publicStore({...legacy,brand_json:{...legacy.brand_json,cover_image:null}}).cover,null);
+ assert.equal(publicStore({...legacy,brand_json:{...legacy.brand_json,logo_url:"/uploads/private/x.png"}}).logo,null);
+ assert.equal(publicStore({...legacy,brand_json:{},theme_json:{hero_image:"/uploads/hero.jpg"}}).cover,"/uploads/hero.jpg");
+});
 if(process.env.RADAR_PGLITE_MODULE){
 const {PGlite}=await import(process.env.RADAR_PGLITE_MODULE);const pg=new PGlite();await pg.waitReady;
 const calls=[];

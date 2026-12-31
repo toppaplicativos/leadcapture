@@ -25,6 +25,14 @@ const _stage = {
   'cancelled': 'Cancelado',
   'retired': 'Tentativa encerrada',
 };
+String _methodStage(String stage, dynamic method) => method == 'pickup'
+    ? switch (stage) {
+        'ready' => 'Pronto para retirada',
+        'delivered' => 'Retirado',
+        'in_transit' => 'Retirada em revisão',
+        _ => _stage[stage] ?? stage,
+      }
+    : _stage[stage] ?? stage;
 const _actions = {
   'record_payment': 'Registrar recebimento externo',
   'confirm_address': 'Confirmar endereço revisado',
@@ -32,6 +40,7 @@ const _actions = {
   'ready': 'Concluir separação',
   'dispatch': 'Registrar saída para entrega',
   'deliver': 'Confirmar entrega',
+  'confirm_pickup': 'Confirmar retirada',
   'cancel': 'Cancelar pedido não pago',
 };
 
@@ -234,6 +243,8 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
       'dispatch' =>
         'Registra que a mercadoria saiu para entrega. Não contrata transportadora nem envia WhatsApp.',
       'deliver' => 'Confirme somente após verificar a entrega real.',
+      'confirm_pickup' =>
+        'Confirme que o cliente retirou o pedido no balcão. Não haverá nova cobrança, baixa de estoque ou envio ao Mob.',
       'prepare' => 'Registra início da separação no fluxo de expedição.',
       'ready' => 'Confirma que a separação terminou.',
       _ => 'Confirme o avanço operacional.',
@@ -943,7 +954,7 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
                     ),
                     const SizedBox(height: 7),
                     Text(
-                      _stage[stage] ?? stage,
+                      _methodStage(stage, o['fulfillment']),
                       style: const TextStyle(
                         color: Colors.white,
                         fontWeight: FontWeight.bold,
@@ -952,6 +963,13 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
                   ],
                 ),
               ),
+              if (o['fulfillment_review'] == true)
+                const Padding(
+                  padding: EdgeInsets.all(12),
+                  child: Text(
+                    'Modalidade do pedido em revisão. Não avance até confirmar.',
+                  ),
+                ),
               if (o['address_status'] != null) ...[
                 const SizedBox(height: 13),
                 box(
@@ -1072,6 +1090,7 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
                       (e) => ![
                         'cancelled',
                         'retired',
+                        if (o['fulfillment'] == 'pickup') 'in_transit',
                         if (o['gateway_test'] == true)
                           'paid_manual'
                         else
@@ -1092,7 +1111,7 @@ class _OrderOperationsPageState extends State<OrderOperationsPage> {
                             const SizedBox(width: 10),
                             Expanded(
                               child: Text(
-                                entry.value,
+                                _methodStage(entry.key, o['fulfillment']),
                                 style: TextStyle(
                                   fontWeight: entry.key == stage
                                       ? FontWeight.bold

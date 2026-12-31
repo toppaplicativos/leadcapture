@@ -83,7 +83,7 @@ export function createAffiliatePortalPromotionRouter(resolve:Resolver, db:Db=def
   const c=await context(req,res,s,a);if(!c)return;const st=await store(s);const l=linkContext(st,a,c.chosen);
   res.json({success:true,brand_name:text(st?.name,180),store_state:st?"available":"unavailable",
     programs:c.enroll.map(e=>({id:String(e.program_id),name:text(e.name,160)})), program_id:c.pid,
-    code:l.code,coupon_code:l.coupon_code,links_status:c.chosen?"preview_only":"legacy_reference",links:{catalog_url:l.catalog_url,short_url:l.short_url}});
+    code:l.code,coupon_code:l.coupon_code,links_status:c.chosen?"preview_only":"legacy_reference",short_link_shareable:false,links:{catalog_url:l.catalog_url,short_url:l.short_url}});
  }));
  router.get("/materials",gate(async(req,res,s,a)=>{
   const c=await context(req,res,s,a);if(!c)return;
@@ -123,7 +123,7 @@ export function createAffiliatePortalPromotionRouter(resolve:Resolver, db:Db=def
   let url:string|null=null;
   if(kind==="catalog"||kind==="short"){const st=await store(s);const l=linkContext(st,a,c.chosen);url=kind==="catalog"?l.catalog_url:l.short_url;}
   else if(kind==="product"&&id(req.query.product_id)){const cat=await catalog(s,a,c.chosen);const p=cat.rows.find(r=>String(r.id)===req.query.product_id);if(p)url=cat.l.productUrl(p.slug);}
-  if(c.chosen||!url||url.length>500)return res.status(404).json({error:"Destino não disponível"});
+  if(c.chosen||kind==="short"||!url||url.length>500)return res.status(404).json({error:"Destino não disponível"});
   // Local bundled QR encoder; no request to a QR service or storage.
   const m=QRCode.create(url,{errorCorrectionLevel:"M"}).modules;
   const matrix=Array.from({length:m.size},(_,y)=>Array.from({length:m.size},(_,x)=>m.get(y,x)?1:0).join(""));

@@ -16,6 +16,28 @@ export function publicImage(v:any):string|null{
  try{const u=new URL(v);if(u.protocol==="https:"&&!u.username&&!u.password&&!u.hash&&!u.search&&!/localhost|\.local$|^127\.|^10\.|^192\.168\.|^169\.254\.|^172\.(?:1[6-9]|2\d|3[01])\.|^\[|^0\./i.test(u.hostname)&&!/(?:private|draft|token|signed|auth)/i.test(u.pathname))return u.href;}catch{}
  return null;
 }
+// Compatibility is restricted to the known historical, already-public fields.
+function legacyImageList(v:any):any[]{
+ let list:any=v;
+ if(typeof list==="string"){
+  try{list=JSON.parse(list)}catch{list=v.trim().startsWith("[")||v.trim().startsWith("{")?[]:v.split(",");}
+ }
+ if(!Array.isArray(list))return [];
+ return list.slice(0,24).map(x=>typeof x==="string"?x.trim():str(object(x).url||object(x).src,2048));
+}
+function projectedBrandImage(b:Record<string,any>,row:any,t:Record<string,any>,field:string,legacyBrand:string|null,legacyTheme:string){
+ // The native editor writes explicit null to brand_json and theme_json on removal.
+ // Do not resurrect stale aliases in that case or when a configured value is unsafe.
+ if(Object.hasOwn(b,field))return publicImage(b[field]);
+ if(row[field]!=null&&row[field]!=="")return publicImage(row[field]);
+ if(Object.hasOwn(t,field))return publicImage(t[field]);
+ if(legacyBrand&&Object.hasOwn(b,legacyBrand))return publicImage(b[legacyBrand]);
+ return publicImage(t[legacyTheme]);
+}
+export function publicBrandImages(r:any){
+ const b=object(r.brand_json),t=object(r.theme_json);
+ return {logo:projectedBrandImage(b,r,t,"logo_url",null,"logo"),cover:projectedBrandImage(b,r,t,"cover_image","cover_image_url","hero_image")};
+}
 export const storeSql=`SELECT s.id,s.slug,s.name,s.brand_json,s.theme_json,b.name AS brand_name,b.logo_url,b.cover_image,b.slogan,b.primary_color,
  s.owner_user_id,s.brand_id,to_jsonb(s)->'settings_json' AS settings_json
  FROM storefront_stores s JOIN brand_units b ON b.id=s.brand_id AND b.user_id=s.owner_user_id AND b.status='active'
@@ -57,7 +79,8 @@ export const listingSql=`SELECT l.id,l.slug,l.name,l.description,l.price,l.compa
  ORDER BY l.position,l.id LIMIT 501`;
 export function product(r:any){
  const m=object(r.metadata_json),source=object(r.source_metadata);
- const images=[...new Set([...array(r.images_json),...array(m.gallery_images),...array(object(m.media).gallery)].map(publicImage).filter(Boolean))].slice(0,8);
+ const gallery=Object.hasOwn(m,"gallery_images")?array(m.gallery_images):array(m.galleryImages);
+ const images=[...new Set([...legacyImageList(r.images_json),...gallery.slice(0,24),...array(object(m.media).gallery).slice(0,24)].map(publicImage).filter(Boolean))].slice(0,8);
  const type=str(r.source_type||m.offer_type||"product",40),cta=str(r.source_cta||m.cta_type||"buy",40);
  const currency=["BRL","EUR","USD"].includes(r.currency)?r.currency:null;
  const price=amount(r.price),compare=amount(r.compare_at_price);
@@ -80,7 +103,7 @@ export function publicStore(r:any){
  const b=object(r.brand_json),t=object(r.theme_json),settings=object(r.settings_json),marketing=object(settings.marketing),
   announcement=object(marketing.announcement_bar),categories=object(object(settings.design).categories_carousel),pwa=object(marketing.pwa_install||settings.pwa_install);
  return {id:String(r.id),slug:r.slug,name:str(r.name||r.brand_name,180),description:str(b.description||b.slogan||r.slogan,500),
-  logo:publicImage(b.logo_url||r.logo_url||t.logo_url),cover:publicImage(b.cover_image||r.cover_image||t.cover_image),primary:color(b.primary_color||r.primary_color||t.primary_color),
+  ...publicBrandImages(r),primary:color(b.primary_color||r.primary_color||t.primary_color),
   open:b.status!=="fechado",announcement:announcement.enabled===true?str(announcement.text,160):"",
   category_carousel:categories.enabled!==false,category_shape:["circle","round","rounded","square"].includes(categories.shape)?categories.shape:"rounded",
   pwa_enabled:pwa.enabled!==false,pwa_title:str(pwa.title,80),pwa_subtitle:str(pwa.subtitle,240)};

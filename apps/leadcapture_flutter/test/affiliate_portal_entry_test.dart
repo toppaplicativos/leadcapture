@@ -101,6 +101,7 @@ class FixtureAuth implements AffiliatePortalAuth {
   Future<Map<String, dynamic>> referral(String code) async => {
     'store_slug': 'aurora',
     'ref': code,
+    'cupom': 'QA10',
     'tracking_recorded': false,
   };
 }
@@ -216,6 +217,21 @@ void main() {
       );
     },
   );
+  testWidgets('short referral forwards only server-owned code and coupon', (
+    t,
+  ) async {
+    await t.pumpWidget(
+      MaterialApp(
+        home: AffiliateReferralEntry(code: 'QA-code', auth: FixtureAuth()),
+        onGenerateRoute: (settings) => MaterialPageRoute<void>(
+          settings: settings,
+          builder: (_) => Scaffold(body: Text(settings.name ?? '')),
+        ),
+      ),
+    );
+    await t.pumpAndSettle();
+    expect(find.text('/vitrine/aurora?ref=QA-code&cupom=QA10'), findsOneWidget);
+  });
   test('HTTP brand scope exact, no org session, unsupported path rejected', () async {
     final requests = <http.Request>[];
     final auth = HttpAffiliatePortalAuth(

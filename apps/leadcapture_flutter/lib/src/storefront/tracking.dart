@@ -165,7 +165,18 @@ class TrackingReceipt {
       ? 'Endereço em revisão'
       : stage == 'cancelled' && releaseReason == 'expired'
       ? _stages['expired']!
-      : _stages[stage]!;
+      : stageLabel(stage);
+
+  String stageLabel(String key) => method == 'pickup'
+      ? switch (key) {
+          'ready' => 'Pronto para retirada',
+          'delivered' => 'Retirado',
+          'in_transit' => 'Retirada em revisão',
+          _ => _stages[key]!,
+        }
+      : key == 'ready'
+      ? 'Pronto para envio'
+      : _stages[key]!;
 }
 
 class PublicTrackingPage extends StatefulWidget {
@@ -570,7 +581,7 @@ class _PublicTrackingPageState extends State<PublicTrackingPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          _stages[e.stage]!,
+                          r.stageLabel(e.stage),
                           style: const TextStyle(fontWeight: FontWeight.w700),
                         ),
                         Text(

@@ -641,16 +641,27 @@ class _AffiliateReferralEntryState extends State<AffiliateReferralEntry> {
     try {
       final result = await widget.auth.referral(widget.code);
       final slug = result['store_slug'], ref = result['ref'];
+      final coupon = result['cupom'];
       if (slug is! String ||
           ref is! String ||
           !AffiliatePortalDestination.validSlug(slug) ||
-          !AffiliatePortalDestination.validRef(ref)) {
+          !AffiliatePortalDestination.validRef(ref) ||
+          (coupon != null &&
+              (coupon is! String ||
+                  !AffiliatePortalDestination.validRef(coupon) ||
+                  coupon.length > 60))) {
         throw const ApiFailure('Link inválido.');
       }
       if (mounted) {
         Navigator.pushReplacementNamed(
           context,
-          Uri(path: '/vitrine/$slug', queryParameters: {'ref': ref}).toString(),
+          Uri(
+            path: '/vitrine/$slug',
+            queryParameters: {
+              'ref': ref,
+              if (coupon is String) 'cupom': coupon,
+            },
+          ).toString(),
         );
       }
     } catch (e) {

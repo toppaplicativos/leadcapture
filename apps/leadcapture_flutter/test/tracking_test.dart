@@ -216,7 +216,7 @@ void main() {
       await t.ensureVisible(update);
       await t.tap(update);
       await t.pumpAndSettle();
-      expect(find.text('Entregue'), findsWidgets);
+      expect(find.text('Retirado'), findsWidgets);
       expect(api.calls.length, 2);
       expect(t.takeException(), isNull);
     });

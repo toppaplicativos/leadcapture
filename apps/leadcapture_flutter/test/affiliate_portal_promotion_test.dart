@@ -280,7 +280,18 @@ void main() {
   ) async {
     final f = Fake();
     await mount(t, f, 'links', 820);
-    await tapVisible(t, find.text('Ver QR'));
+    final qrButtons = t
+        .widgetList<OutlinedButton>(
+          find.ancestor(
+            of: find.text('Ver QR'),
+            matching: find.byWidgetPredicate((w) => w is OutlinedButton),
+          ),
+        )
+        .toList();
+    expect(qrButtons.length, 2);
+    expect(qrButtons.first.onPressed, isNotNull);
+    expect(qrButtons.last.onPressed, isNull);
+    await tapVisible(t, find.text('Ver QR').first);
     expect(find.text('QR rastreável'), findsOneWidget);
     await cap(t, 'qr-820');
     await tapVisible(t, find.text('Fechar'));

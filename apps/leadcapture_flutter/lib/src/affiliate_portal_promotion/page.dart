@@ -341,7 +341,7 @@ class _AffiliatePromotionPageState extends State<AffiliatePromotionPage> {
       return _link(_selectedProduct?['product_url']);
     }
     if (_kit == 'short') {
-      return _link(_map(_context['links'])['short_url']);
+      return null; // Short-link sharing remains a preview until buyer attribution is proven.
     }
     return _link(_map(_context['links'])['catalog_url']);
   }
@@ -1039,6 +1039,7 @@ class _AffiliatePromotionPageState extends State<AffiliatePromotionPage> {
 
   Widget _linkCard(String title, dynamic raw, String kind) {
     final url = _link(raw);
+    final canShare = url != null && _program.isEmpty && kind != 'short';
     return _card(
       Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1059,23 +1060,29 @@ class _AffiliatePromotionPageState extends State<AffiliatePromotionPage> {
             ],
           ),
           const SizedBox(height: 10),
-          SelectableText(url ?? 'Não há link público verificado.'),
+          if (kind == 'short')
+            Text(url ?? 'Não há link público verificado.')
+          else
+            SelectableText(url ?? 'Não há link público verificado.'),
+          if (kind == 'short')
+            const Padding(
+              padding: EdgeInsets.only(top: 8),
+              child: Text(
+                'Prévia: compartilhamento e QR aguardam validação da atribuição e do cupom.',
+              ),
+            ),
           const SizedBox(height: 12),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
               FilledButton.tonalIcon(
-                onPressed: url == null || _program.isNotEmpty
-                    ? null
-                    : () => _clipboard(url),
+                onPressed: !canShare ? null : () => _clipboard(url),
                 icon: const Icon(Icons.copy_outlined),
                 label: const Text('Copiar link'),
               ),
               OutlinedButton.icon(
-                onPressed: url == null || _program.isNotEmpty
-                    ? null
-                    : () => _qr(kind, url),
+                onPressed: !canShare ? null : () => _qr(kind, url),
                 icon: const Icon(Icons.qr_code_2),
                 label: const Text('Ver QR'),
               ),

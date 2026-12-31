@@ -48,3 +48,12 @@ test('reject legacy bootstrap or unexpected file and clean just new staging',asy
  await writeFile(path.join(dir,'.env'),'synthetic only');
  await assert.rejects(stageRecoveryAssets(dir,target));await assert.rejects(validateRecoveryAssets(target));
 });
+
+ test('current same-origin CanvasKit loader stages but unknown remote override is rejected',async t=>{
+ const dir=await fixture(t);const target=dir+'-stage';t.after(()=>rm(target,{recursive:true,force:true}));
+ const prefix="navigator.serviceWorker.register('lc-shell-worker.js?v='+version);\n";
+ await writeFile(path.join(dir,'flutter_bootstrap.js'),prefix+'_flutter.loader.load({config: {canvasKitBaseUrl: "https://unapproved.invalid/"}});');
+ await assert.rejects(stageRecoveryAssets(dir,target),/unknown_service_worker_bootstrap/);
+ await writeFile(path.join(dir,'flutter_bootstrap.js'),prefix+'_flutter.loader.load({config: {canvasKitBaseUrl: new URL("canvaskit/", document.baseURI).href}});');
+ assert.equal((await stageRecoveryAssets(dir,target)).files,9);
+ });

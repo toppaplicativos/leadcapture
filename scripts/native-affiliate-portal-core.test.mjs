@@ -30,6 +30,7 @@ await pg.exec(`CREATE ROLE anon; CREATE ROLE authenticated;
  INSERT INTO products VALUES('prod-a','owner','brand-a',true),('prod-b','owner','brand-b',true),('prod-z','other','brand-a',true);
  `);
 await pg.exec(`
+ ALTER TABLE affiliates ADD COLUMN coupon_code text; UPDATE affiliates SET coupon_code='QA10' WHERE id='a';
  ALTER TABLE products ADD COLUMN metadata_json jsonb DEFAULT '{}'::jsonb;
  ALTER TABLE storefront_stores ADD COLUMN id text;
  UPDATE storefront_stores SET id=slug;
@@ -96,7 +97,7 @@ test('separate affiliate login, exact brand/credential and no password or Pix re
  await rows("UPDATE affiliate_app_credentials SET is_active=true WHERE id='cred-a'");
 });
 test('public referral resolves exact code without click side effects and rejects ambiguous inactive duplicate',async()=>{
- const x=await call('/public/referral?code=QA-CODE');assert.equal(x.status,200);assert.equal(x.data.store_slug,'aurora-store');assert.equal(x.data.tracking_recorded,false);
+ const x=await call('/public/referral?code=QA-CODE');assert.equal(x.status,200);assert.equal(x.data.store_slug,'aurora-store');assert.equal(x.data.tracking_recorded,false);assert.equal(x.data.cupom,'QA10');
  await rows("UPDATE affiliates SET code='QA-CODE',status='inactive' WHERE id='b'");assert.equal((await call('/public/referral?code=QA-CODE')).status,409);
  await rows("UPDATE affiliates SET code='B-CODE',status='active' WHERE id='b'");
  assert.equal((await call('/public/referral?code=missing')).status,404);

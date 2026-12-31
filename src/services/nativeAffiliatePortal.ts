@@ -57,8 +57,8 @@ export async function loginCandidate(db:PortalDb,slug:any,email:any){
 }
 export async function resolveReferral(db:PortalDb,code:any){
  if(!id(code))throw new PortalError(400,"invalid_referral");
- // No click recording, no cookie/coupon synchronization and no external navigation.
- const matches=await db.rows(`SELECT a.code,a.brand_id,a.owner_user_id,a.status,c.is_active,c.credential_type,b.status AS brand_status,p.is_enabled
+ // No click recording, no coupon synchronization and no external navigation.
+ const matches=await db.rows(`SELECT a.code,a.coupon_code,a.brand_id,a.owner_user_id,a.status,c.is_active,c.credential_type,b.status AS brand_status,p.is_enabled
  FROM affiliates a LEFT JOIN affiliate_app_credentials c ON c.id=a.credential_id
  AND c.owner_user_id=a.owner_user_id AND c.brand_id=a.brand_id AND c.affiliate_user_id=a.affiliate_user_id
  LEFT JOIN brand_units b ON b.id=a.brand_id AND b.user_id=a.owner_user_id
@@ -67,7 +67,9 @@ export async function resolveReferral(db:PortalDb,code:any){
  if(matches.length!==1)throw new PortalError(matches.length?409:404,"referral_unavailable");
  const a=matches[0];if(a.status!=='active'||a.is_active!==true||a.credential_type!=='afiliado'||a.brand_status!=='active'||a.is_enabled!==true)throw new PortalError(404,'referral_unavailable');const stores=await db.rows("SELECT slug FROM storefront_stores WHERE owner_user_id=? AND brand_id=? AND status='active' LIMIT 2",[a.owner_user_id,a.brand_id]);
  if(stores.length!==1||!slugOk(stores[0].slug)||!id(a.code))throw new PortalError(409,"referral_unavailable");
- return {store_slug:stores[0].slug,ref:a.code,tracking_recorded:false};
+ const coupon=a.coupon_code;
+ if(coupon!=null&&coupon!==""&&(!id(coupon)||coupon.length>60))throw new PortalError(409,"referral_unavailable");
+ return {store_slug:stores[0].slug,ref:a.code,...(coupon?{cupom:coupon}:{}),tracking_recorded:false};
 }
 const kinds=["commerce_order","opportunity_review","contact_progress","attendance_task_review","attendance_assist","attendance_automation","promotion","growth_application","growth_learning","growth_challenge","growth_onboarding","identity_preferences"] as const;
 type Kind=typeof kinds[number];

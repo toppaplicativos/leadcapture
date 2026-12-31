@@ -198,6 +198,17 @@ export class NativeOrderOperations {
     FROM native_order_control c JOIN commerce_orders o ON o.id=c.order_id AND o.user_id=c.user_id AND o.brand_id=c.brand_id
     WHERE c.user_id=? AND c.brand_id=? AND c.order_id=?`,[...scope(s),oid]);if(!row)return null;
   let actions=Object.keys(transitions[row.stage]??{}),reservation:any={};
+  let fulfillment:any={};
+  if(row.order_origin==="checkout_web"){
+   const table=await this.one<any>("SELECT to_regclass('native_checkout_fulfillment') AS present");
+   const rows=table?.present?await this.many<any[]>("SELECT user_id,brand_id,method FROM native_checkout_fulfillment WHERE order_id=? LIMIT 2",[oid]):[];
+   const method=rows.length===1&&rows[0].user_id===s.userId&&rows[0].brand_id===s.brandId&&["pickup","delivery"].includes(rows[0].method)?rows[0].method:null;
+   fulfillment=method?{fulfillment:method}:{fulfillment_review:true};
+   if(["ready","in_transit"].includes(row.stage)){
+    if(method==="pickup")actions=["confirm_pickup"];
+    else if(!method)actions=[];
+   }
+  }
   const table=await this.one<any>("SELECT to_regclass('native_checkout_holds') AS present");
   if(table?.present){
    const h=await this.one<any>("SELECT expires_at,state,release_reason,to_jsonb(native_checkout_holds)->>'kind' AS kind,expires_at<=clock_timestamp() AS due FROM native_checkout_holds WHERE order_id=? AND user_id=? AND brand_id=?",[oid,...scope(s)]);
@@ -232,11 +243,11 @@ export class NativeOrderOperations {
     if(opt?.enabled===true){
      const linked=await this.many<any[]>("SELECT id,owner_user_id,brand_id,modality FROM mob_deliveries WHERE order_id=?",[oid]);
      mobManaged=linked.length>0;
-     if(mobManaged)actions=actions.filter(x=>x!=="dispatch"&&x!=="deliver");
+     if(mobManaged)actions=actions.filter(x=>x!=="dispatch"&&x!=="deliver"&&x!=="confirm_pickup");
     }
    }
   }
-  return {...row,...reservation,...address,actions,...(mobManaged?{mob_managed_delivery:true}:{})};
+  return {...row,...reservation,...address,...fulfillment,actions,...(mobManaged?{mob_managed_delivery:true}:{})};
  }
  async notices(s:OrderScope){if(!await this.capability(s))fail("pilot_disabled",403);return this.many<any[]>("SELECT order_id,event,created_at FROM native_order_notices WHERE user_id=? AND brand_id=? ORDER BY created_at DESC,id LIMIT 30",scope(s));}
  async transition(s:OrderScope,oid:string,raw:any){
@@ -261,8 +272,23 @@ export class NativeOrderOperations {
     WHERE c.user_id=? AND c.brand_id=? AND c.order_id=? FOR UPDATE OF c,o,m`,[...scope(s),oid]);
    const cur=rows[0];if(!cur)fail("order_not_managed",404);
    if(Number(cur.revision)!==raw.revision)fail("revision_conflict",409);
-   if(reason==="admin"&&cur.origem==="checkout_web"&&["dispatch","deliver"].includes(raw.action)){
+   let pickup=false;
+   if(reason==="admin"&&["dispatch","deliver","confirm_pickup"].includes(raw.action)){
+    if(cur.origem==="checkout_web"){
+     const [table]=await db.query<any[]>("SELECT to_regclass('native_checkout_fulfillment') AS present");
+     if(!table[0]?.present)fail("order_reconciliation_required",409);
+     const [rows]=await db.query<any[]>("SELECT user_id,brand_id,method FROM native_checkout_fulfillment WHERE order_id=? LIMIT 2 FOR SHARE",[oid]);
+     if(rows.length!==1||rows[0].user_id!==s.userId||rows[0].brand_id!==s.brandId||!["pickup","delivery"].includes(rows[0].method))fail("order_reconciliation_required",409);
+     pickup=rows[0].method==="pickup";
+     if(pickup!==(raw.action==="confirm_pickup"))fail("invalid_transition",409);
+    }else if(raw.action==="confirm_pickup")fail("invalid_transition",409);
+   }
+   if(reason==="admin"&&cur.origem==="checkout_web"&&["dispatch","deliver","confirm_pickup"].includes(raw.action)){
     const [tables]=await db.query<any[]>("SELECT to_regclass('native_mob_projection_pilot_brands') AS pilot,to_regclass('mob_deliveries') AS mob");
+    if(pickup&&tables[0]?.mob){
+     const [linked]=await db.query<any[]>("SELECT id FROM mob_deliveries WHERE order_id=? LIMIT 2",[oid]);
+     if(linked.length)fail("order_reconciliation_required",409);
+    }
     if(tables[0]?.pilot&&tables[0]?.mob){
      const [opt]=await db.query<any[]>("SELECT enabled FROM native_mob_projection_pilot_brands WHERE user_id=? AND brand_id=? FOR SHARE",scope(s));
      if(opt[0]?.enabled===true){
@@ -273,7 +299,7 @@ export class NativeOrderOperations {
     }
    }
    const addressConfirmation=raw.action==="confirm_address"&&reason==="admin"&&cur.stage==="awaiting_payment";
-   const next=addressConfirmation?"awaiting_payment":reason==="gateway_paid"&&cur.stage==="awaiting_payment"&&raw.action==="record_payment"?"paid_gateway_test":transitions[cur.stage]?.[raw.action];if(!next)fail("invalid_transition",409);
+   const next=addressConfirmation?"awaiting_payment":reason==="gateway_paid"&&cur.stage==="awaiting_payment"&&raw.action==="record_payment"?"paid_gateway_test":pickup&&raw.action==="confirm_pickup"&&["ready","in_transit"].includes(cur.stage)?"delivered":transitions[cur.stage]?.[raw.action];if(!next)fail("invalid_transition",409);
    const pending=cur.stage==="awaiting_payment";
    if(cur.business!==labels[cur.stage]||cur.delivery_status!==delivery[cur.stage]||cur.canonical!==(pending?"aguardando_pagamento":"pago")||cur.payment_status!==(pending?"pending":"paid")||Boolean(cur.data_pagamento)===pending)fail("order_reconciliation_required",409);
    if(raw.action==="record_payment"&&raw.amount_cents!==Number(cur.total_cents))fail("amount_mismatch",409);

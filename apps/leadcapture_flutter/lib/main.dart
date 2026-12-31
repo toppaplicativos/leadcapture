@@ -26,6 +26,7 @@ import 'src/affiliates/api.dart';
 import 'src/account_settings/api.dart';
 import 'src/gallery/api.dart';
 import 'src/instagram/api.dart';
+import 'src/creatives/api.dart';
 import 'src/privacy/api.dart';
 import 'src/privacy/page.dart';
 import 'src/notifications/bell.dart';
@@ -80,6 +81,7 @@ class LeadCaptureApp extends StatelessWidget {
     this.accountSettings,
     this.gallery,
     this.instagramStudio,
+    this.creatives,
     this.privacy,
     this.privacyMarker = const SecurePrivacyMarker(),
     this.galleryMarker = const SecureGalleryMarker(),
@@ -113,6 +115,7 @@ class LeadCaptureApp extends StatelessWidget {
   final AccountSettingsBackend? accountSettings;
   final GalleryBackend? gallery;
   final InstagramStudioBackend? instagramStudio;
+  final CreativeBackend? creatives;
   final PrivacyBackend? privacy;
   final PrivacyMarker privacyMarker;
   final GalleryMarker galleryMarker;
@@ -417,6 +420,16 @@ class LeadCaptureApp extends StatelessWidget {
             backend: workspace,
             accountSettings: accountSettings ?? HttpAccountSettingsBackend(),
             accountPasswordMarker: accountPasswordMarker,
+            verified: args is Session ? args : null,
+          );
+        },
+        '/criativos': (c) {
+          final args = ModalRoute.of(c)?.settings.arguments;
+          return WorkspaceEntry(
+            auth: backend,
+            store: store,
+            backend: workspace,
+            creatives: creatives ?? HttpCreativeBackend(),
             verified: args is Session ? args : null,
           );
         },

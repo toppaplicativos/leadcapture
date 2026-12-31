@@ -1,0 +1,236 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
+import '../backend.dart';
+import '../instagram/composer_api.dart' show composerOperation;
+
+typedef CreativeMap = Map<String, dynamic>;
+CreativeMap map(dynamic v) => Map<String, dynamic>.from(v as Map);
+
+class CreativeProduct {
+  CreativeProduct.from(CreativeMap j)
+    : id = j['id'] as String,
+      name = j['name'] as String,
+      description = j['description'] as String,
+      revision = j['revision'] as String,
+      price = j['price_cents'] as int?,
+      promo = j['promo_cents'] as int? {
+    if (id.isEmpty || !RegExp(r'^[a-f0-9]{64}$').hasMatch(revision))
+      throw const ApiFailure('Produto não confirmado.');
+  }
+  final String id, name, description, revision;
+  final int? price, promo;
+}
+
+class CreativeBrief {
+  CreativeBrief.from(CreativeMap j)
+    : section = j['section'] as String,
+      headline = j['headline'] as String,
+      subheadline = j['subheadline'] as String,
+      cta = j['cta'] as String,
+      formats = List<String>.from(j['formats'] as List),
+      variations = j['variations'] as int,
+      withoutText = j['with_without_text'] as bool,
+      style = j['style'] as String,
+      showPrice = j['show_price'] as bool;
+  final String section, headline, subheadline, cta, style;
+  final List<String> formats;
+  final int variations;
+  final bool withoutText, showPrice;
+  int get outputs => formats.length * variations * (withoutText ? 2 : 1);
+  CreativeMap toJson() => {
+    'section': section,
+    'headline': headline,
+    'subheadline': subheadline,
+    'cta': cta,
+    'formats': formats,
+    'variations': variations,
+    'with_without_text': withoutText,
+    'style': style,
+    'show_price': showPrice,
+  };
+}
+
+class CreativePreview {
+  CreativePreview.from(CreativeMap j)
+    : product = CreativeProduct.from(map(j['product'])),
+      brief = CreativeBrief.from(map(j['brief'])) {
+    if (j['charged_credits'] != 0)
+      throw const ApiFailure('Prévia não confirmada.');
+  }
+  final CreativeProduct product;
+  final CreativeBrief brief;
+}
+
+class CreativeDraft extends CreativePreview {
+  CreativeDraft.from(CreativeMap j)
+    : id = j['id'] as String,
+      revision = j['revision'] as int,
+      super.from(j) {
+    if (j['state'] != 'private_draft' ||
+        revision < 1 ||
+        !RegExp(r'^[a-f0-9]{40}$').hasMatch(id))
+      throw const ApiFailure('Rascunho não confirmado.');
+  }
+  final String id;
+  final int revision;
+}
+
+class CreativeSnapshot {
+  CreativeSnapshot.from(CreativeMap j)
+    : name = map(j['brand'])['name'] as String,
+      primary = map(j['brand'])['primary'] as String?,
+      secondary = map(j['brand'])['secondary'] as String?,
+      products = (j['products'] as List)
+          .map((v) => CreativeProduct.from(map(v)))
+          .toList(),
+      drafts = (j['drafts'] as List)
+          .map((v) => CreativeDraft.from(map(v)))
+          .toList(),
+      algorithm = j['algorithm'] == null ? null : map(j['algorithm']),
+      more = j['more_products'] == true {
+    if (j['charged_credits'] != 0 ||
+        products.length > 80 ||
+        drafts.length > 50 ||
+        products.map((p) => p.id).toSet().length != products.length)
+      throw const ApiFailure('Catálogo não confirmado.');
+  }
+  CreativeSnapshot._(
+    this.name,
+    this.primary,
+    this.secondary,
+    this.products,
+    this.drafts,
+    this.algorithm,
+    this.more,
+  );
+  CreativeSnapshot withDraft(CreativeDraft d) => CreativeSnapshot._(
+    name,
+    primary,
+    secondary,
+    products,
+    [d, ...drafts.where((x) => x.id != d.id)],
+    algorithm,
+    more,
+  );
+  final String name;
+  final String? primary, secondary;
+  final List<CreativeProduct> products;
+  final List<CreativeDraft> drafts;
+  final CreativeMap? algorithm;
+  final bool more;
+}
+
+abstract interface class CreativeBackend {
+  Future<CreativeSnapshot> list(Session s, String brand);
+  Future<CreativePreview> preview(
+    Session s,
+    String brand,
+    String product,
+    String section,
+  );
+  Future<CreativeDraft> save(Session s, String brand, CreativeMap payload);
+}
+
+class HttpCreativeBackend implements CreativeBackend {
+  HttpCreativeBackend({http.Client? client, String origin = apiOrigin})
+    : client = client ?? http.Client(),
+      origin = Uri.parse(origin) {
+    if (this.origin.userInfo.isNotEmpty ||
+        this.origin.hasQuery ||
+        this.origin.hasFragment ||
+        !['', '/'].contains(this.origin.path) ||
+        !(this.origin.scheme == 'https' ||
+            this.origin.scheme == 'http' &&
+                ['127.0.0.1', 'localhost'].contains(this.origin.host)))
+      throw ArgumentError('Origem inválida');
+  }
+  final http.Client client;
+  final Uri origin;
+  Future<CreativeMap> request(
+    Session s,
+    String b,
+    String path, [
+    CreativeMap? payload,
+  ]) async {
+    final req =
+        http.Request(
+            payload == null ? 'GET' : 'POST',
+            origin.resolve('/api/ai/creatives/native$path'),
+          )
+          ..followRedirects = false
+          ..headers.addAll({
+            'Authorization': 'Bearer ${s.token}',
+            'X-Brand-Id': b,
+            'Content-Type': 'application/json',
+            'Accept': 'application/json',
+            'Cache-Control': 'no-store',
+          });
+    if (payload != null) req.body = jsonEncode(payload);
+    final resp = await http.Response.fromStream(
+      await client.send(req).timeout(const Duration(seconds: 15)),
+    ).timeout(const Duration(seconds: 15));
+    if (resp.bodyBytes.length > 500000)
+      throw const ApiFailure('Resposta inválida.');
+    CreativeMap j;
+    try {
+      j = map(jsonDecode(utf8.decode(resp.bodyBytes)));
+    } catch (_) {
+      throw const ApiFailure("Resposta inválida.");
+    }
+    if (resp.statusCode != 200 || j['success'] != true || j['brand_id'] != b)
+      throw ApiFailure(switch (j['error']) {
+        'product_unavailable' => 'Produto não disponível nesta organização.',
+        'product_changed' =>
+          'O produto mudou. Atualize a prévia antes de salvar.',
+        'revision_conflict' => 'O rascunho mudou. Atualize a biblioteca.',
+        'preview_disabled' => 'Piloto de criativos não habilitado.',
+        'draft_limit' => 'Limite de rascunhos alcançado.',
+        _ => 'Não foi possível confirmar a operação.',
+      }, status: resp.statusCode);
+    return j;
+  }
+
+  @override
+  Future<CreativeSnapshot> list(Session s, String b) async =>
+      CreativeSnapshot.from(await request(s, b, ''));
+  @override
+  Future<CreativePreview> preview(
+    Session s,
+    String b,
+    String p,
+    String section,
+  ) async {
+    final v = CreativePreview.from(
+      await request(s, b, '/preview', {'product_id': p, 'section': section}),
+    );
+    if (v.product.id != p || v.brief.section != section)
+      throw const ApiFailure('Prévia de outro produto ou objetivo.');
+    return v;
+  }
+
+  @override
+  Future<CreativeDraft> save(Session s, String b, CreativeMap payload) async {
+    final j = await request(s, b, '/save', payload);
+    final d = CreativeDraft.from(map(j['draft']));
+    if (j['operation_id'] != payload['operation_id'] ||
+        d.product.id != payload['product_id'] ||
+        d.product.revision != payload['product_revision'] ||
+        d.revision != (payload['revision'] as int) + 1 ||
+        payload['id'] != null && payload['id'] != d.id)
+      throw const ApiFailure('Recibo não confirmado.');
+    return d;
+  }
+}
+
+CreativeMap creativeSavePayload(
+  CreativePreview p,
+  CreativeBrief brief, {
+  CreativeDraft? current,
+}) => {
+  'operation_id': composerOperation(),
+  'id': current?.id,
+  'revision': current?.revision ?? 0,
+  'product_id': p.product.id,
+  'product_revision': p.product.revision,
+  'brief': brief.toJson(),
+};

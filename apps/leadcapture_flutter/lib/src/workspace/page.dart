@@ -30,6 +30,8 @@ import '../account_settings/api.dart';
 import '../gallery/api.dart';
 import '../gallery/page.dart';
 import '../instagram/api.dart';
+import '../creatives/api.dart';
+import '../creatives/page.dart';
 import '../instagram/page.dart';
 import '../account_settings/page.dart';
 import '../affiliates/page.dart';
@@ -71,6 +73,7 @@ class WorkspaceEntry extends StatefulWidget {
     this.accountSettings,
     this.gallery,
     this.instagramStudio,
+    this.creatives,
     this.galleryMarker = const SecureGalleryMarker(),
     this.galleryPicker = const PlatformGalleryPicker(),
     this.accountPasswordMarker = const SecurePasswordMarker(),
@@ -102,6 +105,7 @@ class WorkspaceEntry extends StatefulWidget {
   final AccountSettingsBackend? accountSettings;
   final GalleryBackend? gallery;
   final InstagramStudioBackend? instagramStudio;
+  final CreativeBackend? creatives;
   final GalleryMarker galleryMarker;
   final GalleryPicker galleryPicker;
   final PasswordMarker accountPasswordMarker;
@@ -190,7 +194,9 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
     Navigator.of(context).pushNamedAndRemoveUntil(
       '/login',
       (r) => false,
-      arguments: widget.instagramStudio != null
+      arguments: widget.creatives != null
+          ? "/criativos"
+          : widget.instagramStudio != null
           ? "/instagram"
           : widget.gallery != null
           ? "/galeria"
@@ -263,6 +269,14 @@ class _WorkspaceEntryState extends State<WorkspaceEntry> {
   @override
   Widget build(BuildContext context) {
     if (_session != null) {
+      if (widget.creatives != null) {
+        return CreativePage(
+          session: _session!,
+          workspace: widget.backend,
+          api: widget.creatives!,
+          onLogout: _logout,
+        );
+      }
       if (widget.instagramStudio != null) {
         return InstagramStudioPage(
           session: _session!,

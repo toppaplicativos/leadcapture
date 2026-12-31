@@ -18,13 +18,18 @@ self.addEventListener('fetch', event => {
   const request = event.request;
   if (request.method !== 'GET' || request.headers.has('Authorization')) return;
   const url = new URL(request.url);
-  if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname) || url.search) return;
+  if (url.origin !== scope.origin || !url.pathname.startsWith(scope.pathname)) return;
   const path = url.pathname.slice(scope.pathname.length).replace(/\/$/, '');
-  if (request.mode === 'navigate' && (entryRoutes.has(path) || /^(?:vitrine|loja|catalogo)\/[a-z0-9-]{1,140}(?:\/produto\/[a-z0-9-]{1,140}|\/(?:pedido|historico|sacola|cart|checkout|clube))?$/.test(path))) {
+  const affiliateRoute = /^(?:central-afiliado(?:\/[a-z0-9_-]{1,100}(?:\/painel(?:\/(?:resumo|oportunidades|atendimento|suporte|copiloto|ao-vivo|vendas|financeiro|comissoes|saques|pagamentos|divulgacao|materiais|materials|links|contatos|leads|mercado|notificacoes|alertas|preferencias|notificacoes-prefs|push|clientes|aprendizado|produtos|perfil|conexoes|mensagens|ranking|premios|premiacoes|onboarding)(?:\/[A-Za-z0-9_-]{1,80})?)?)?)?|afiliado\/[A-Za-z0-9_-]{1,80})$/.test(path);
+  const partnerWorkspace=/^parceiros\/painel\/programa\/([a-z0-9_-]{1,100})(?:\/painel(?:\/(?:resumo|oportunidades|atendimento|suporte|copiloto|ao-vivo|vendas|financeiro|comissoes|saques|pagamentos|divulgacao|materiais|materials|links|contatos|leads|mercado|notificacoes|alertas|preferencias|notificacoes-prefs|push|clientes|aprendizado|produtos|perfil|conexoes|mensagens|ranking|premios|premiacoes|onboarding)(?:\/[A-Za-z0-9_-]{1,80})?)?)?$/.test(path);
+  const partnerRoute=partnerWorkspace || /^parceiros(?:\/entrar|\/painel(?:\/(?:resumo|mercado|programas|alertas|perfil)|\/(?:mercado|onboarding)\/[A-Za-z0-9_-]{1,100})?)?$/.test(path);
+  const safeAffiliateQuery = (affiliateRoute || partnerRoute) && [...url.searchParams].every(([k,v])=>['tab','task','task_id','focus','ref','ref_id','program','onboarding','challenge','source'].includes(k) && /^[A-Za-z0-9_-]{1,100}$/.test(v));
+  if(url.search && !safeAffiliateQuery) return;
+  if (request.mode === 'navigate' && (affiliateRoute || partnerRoute || entryRoutes.has(path) || /^(?:vitrine|loja|catalogo)\/[a-z0-9-]{1,140}(?:\/produto\/[a-z0-9-]{1,140}|\/(?:pedido|historico|sacola|cart|checkout|clube))?$/.test(path))) {
     event.respondWith(fetch(request).catch(async () => (await (await caches.open(cacheName)).match(shell)) || Response.error()));
     return;
   }
-  if (!staticFiles.has(path) && !/^(assets|canvaskit|icons)\//.test(path)) return;
+  if (url.search || !staticFiles.has(path) && !/^(assets|canvaskit|icons)\//.test(path)) return;
   event.respondWith((async () => {
     const cache = await caches.open(cacheName);
     try {

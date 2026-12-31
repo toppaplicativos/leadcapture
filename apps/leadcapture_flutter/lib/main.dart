@@ -40,6 +40,10 @@ import 'src/workspace/organization_routes.dart';
 import 'src/public_entry/api.dart';
 import 'src/public_entry/onboarding.dart';
 import 'src/public_entry/signup.dart';
+import 'src/affiliate_portal/api.dart';
+import 'src/affiliate_portal/destination.dart';
+import 'src/affiliate_portal/entry.dart';
+import 'src/partners_portal/entry.dart';
 
 void main() {
   configureLocalQa(apiOrigin, radarPilotUrl, radarPilotLogin);
@@ -95,6 +99,8 @@ class LeadCaptureApp extends StatelessWidget {
     this.desktopMenuStore = const SecureDesktopMenuStore(),
     this.initialTrackingUri,
     this.publicEntry,
+    this.affiliatePortalAuth,
+    this.affiliatePortalStore = const SecureAffiliatePortalStore(),
     this.intakeMarker = const SecureIntakeMarker(),
   });
   final LeadBackend backend;
@@ -131,6 +137,8 @@ class LeadCaptureApp extends StatelessWidget {
   final DesktopMenuStore desktopMenuStore;
   final Uri? initialTrackingUri;
   final PublicEntryBackend? publicEntry;
+  final AffiliatePortalAuth? affiliatePortalAuth;
+  final AffiliatePortalStore affiliatePortalStore;
   final IntakeMarker intakeMarker;
   PublicStoreDestination? _validStoreUri(String? name) =>
       PublicStoreDestination.parse(name);
@@ -177,8 +185,23 @@ class LeadCaptureApp extends StatelessWidget {
     );
   }
 
+  Route<dynamic>? _affiliatePortalRoute(RouteSettings settings) =>
+      AffiliatePortalDestination.parse(settings.name) == null
+      ? null
+      : affiliatePortalRoute(
+          settings,
+          auth: affiliatePortalAuth ?? HttpAffiliatePortalAuth(),
+          store: affiliatePortalStore,
+        );
+
+  Route<dynamic>? _partnersPortalRoute(RouteSettings settings) =>
+      partnersPortalRoute(settings, affiliateStore: affiliatePortalStore);
+
   Route<dynamic>? _generatedRoute(RouteSettings settings) =>
-      _publicEntryRoute(settings) ?? _storeRoute(settings);
+      _partnersPortalRoute(settings) ??
+      _affiliatePortalRoute(settings) ??
+      _publicEntryRoute(settings) ??
+      _storeRoute(settings);
 
   bool _isInitialRadarRoute(String name) {
     final engine = radar;
@@ -228,9 +251,19 @@ class LeadCaptureApp extends StatelessWidget {
       theme: leadTheme(),
       onGenerateRoute: _generatedRoute,
       onGenerateInitialRoutes:
-          _isPublicEntryUri(
-            WidgetsBinding.instance.platformDispatcher.defaultRouteName,
-          )
+          PartnersDestination.parse(
+                WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+              ) !=
+              null
+          ? (name) => [_partnersPortalRoute(RouteSettings(name: name))!]
+          : AffiliatePortalDestination.parse(
+                  WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+                ) !=
+                null
+          ? (name) => [_affiliatePortalRoute(RouteSettings(name: name))!]
+          : _isPublicEntryUri(
+              WidgetsBinding.instance.platformDispatcher.defaultRouteName,
+            )
           ? (name) => [_publicEntryRoute(RouteSettings(name: name))!]
           : _isInitialRadarRoute(
               WidgetsBinding.instance.platformDispatcher.defaultRouteName,

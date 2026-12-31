@@ -6,6 +6,42 @@ import {publicReferralQuery} from "../services/publicReferralQuery";
 import {readStorePage,readBrandAsset,StorePageReader,PublicAssetReader,manifestFor,renderPwaIcon,renderStoreHtml,parseStorePath,canonicalStorePath} from "../services/nativePwa";
 
 const shellRoutes=new Set(["/","/inicio","/lp","/login","/planos","/cadastro","/cadastro/sucesso","/brand-onboarding","/assistente","/admin","/leads","/busca","/radar-login","/mensagens","/whatsapp","/clientes","/dashboard","/pedidos","/produtos","/estoque","/estoque/acessos","/afiliados/gestao","/loja/experiencia","/configuracoes/organizacao","/tirar-pedido","/loja","/pagamentos","/frete","/cupons","/notificacoes","/campanhas","/campanha","/automacoes","/fluxos","/afiliados","/instagram","/criativos","/creative","/criativos/avancado","/video-studio","/configuracoes","/galeria","/privacidade","/privacidade/solicitacoes","/privacy","/privacy/policy","/agente","/habilidades","/skills","/atendente","/facebook","/emails","/clube","/avaliacoes","/administrativo","/contabilidade","/entregas","/mob","/dominio","/provedores-ia","/design","/index.html"]);
+// Affiliate portal paths are independent from organization and partner-global routes.
+const affiliateSegments=new Set(["resumo","oportunidades","atendimento","suporte","copiloto","ao-vivo","vendas","financeiro","comissoes","saques","pagamentos","divulgacao","materiais","materials","links","contatos","leads","mercado","notificacoes","alertas","preferencias","notificacoes-prefs","push","clientes","aprendizado","produtos","perfil","conexoes","mensagens","ranking","premios","premiacoes","onboarding"]);
+const affiliateSlug=(v:string)=>/^[a-z0-9_-]{1,100}$/.test(v);
+const affiliateRef=(v:string)=>/^[A-Za-z0-9_-]{1,80}$/.test(v);
+export function affiliatePath(pathname:string):{slug:string|null;referral?:boolean}|null{
+ const p=pathname.split("/").filter(Boolean);
+ if(p[0]==="afiliado"&&p.length===2&&affiliateRef(p[1]))return {slug:null,referral:true};
+ if(p[0]!=="central-afiliado")return null;
+ if(p.length===1)return {slug:null};
+ if(!affiliateSlug(p[1]))return null;
+ if(p.length===2||p.length===3&&p[2]==="painel")return {slug:p[1]};
+ if(p[2]!=="painel"||!affiliateSegments.has(p[3])||p.length>5)return null;
+ if(p.length===5&&(p[3]!=="onboarding"||!affiliateRef(p[4])))return null;
+ return {slug:p[1]};
+}
+export function partnersPath(pathname:string):boolean{
+ const p=pathname.split("/").filter(Boolean);
+ if(p[0]!=="parceiros")return false;
+ if(p.length===1||p.length===2&&["entrar","painel"].includes(p[1]))return true;
+ if(p[1]!=="painel")return false;
+ if(p.length===3&&["resumo","mercado","programas","alertas","perfil"].includes(p[2]))return true;
+ if(p.length===4&&["mercado","onboarding"].includes(p[2])&&/^[A-Za-z0-9_-]{1,100}$/.test(p[3]))return true;
+ if(p[2]!=="programa"||!affiliateSlug(p[3]||""))return false;
+ return p.length===4||p[4]==="painel"&&!!affiliatePath("/central-afiliado/"+p.slice(3).join("/"));
+}
+const manifestPath=(slug:string|null)=>"/pwa-native/affiliate/"+(slug??"~portal")+"/manifest.webmanifest";
+export function affiliateManifest(slug:string|null) {
+ const partner=slug==="~partners";
+ const base=partner?"/parceiros/":"/central-afiliado/"+(slug?slug+"/":"");
+ return {id:base,scope:base,start_url:slug?base+"painel":base,name:partner?"LeadCapture Parceiros":slug?"LeadCapture Afiliados · "+slug:"LeadCapture Afiliados",short_name:partner?"Parceiros":"Afiliados",display:"standalone",background_color:"#ffffff",theme_color:"#0d352b",icons:[192,512].map(n=>({src:"/icons/Icon-"+n+".png",sizes:n+"x"+n,type:"image/png"}))};
+}
+function affiliateHtml(template:string,slug:string|null){
+ return template.replace('<link rel="manifest" href="manifest.json">','<meta name="lc-pwa-affiliate" content="'+(slug??"~portal")+'"><link rel="manifest" href="'+manifestPath(slug)+'">')
+ .replace('<title>LeadCapture · Sistema operacional de crescimento</title>','<title>LeadCapture · Central do Afiliado</title>')
+ .replace('Seu ambiente de crescimento.','Sua próxima parceria.');
+}
 const files=new Set(["/main.dart.js","/flutter_bootstrap.js","/flutter.js","/manifest.json","/favicon.png","/version.json","/lc-shell-worker.js","/lc-install.js","/lc-entry.css"]);
 const validMarketingQuery=["utm_source","utm_medium","utm_campaign","utm_content","utm_term"];
 function originalQuery(req:Request){return new URL(req.originalUrl,"https://preview.invalid").searchParams;}
@@ -17,7 +53,7 @@ function redirectQuery(req:Request,tracking:boolean){
  }
  return params.size?"?"+params.toString():"";
 }
-export type NativeWebConfig={root:string;origin:string;storeReader?:StorePageReader;assetReader?:PublicAssetReader;allowLocal?:boolean};
+export type NativeWebConfig={root:string;origin:string;storeReader?:StorePageReader;assetReader?:PublicAssetReader;allowLocal?:boolean;affiliateBrandReader?:(slug:string)=>Promise<boolean>};
 export function createNativeFlutterWebRouter(config:NativeWebConfig){
  const origin=new URL(config.origin);
  if(origin.username||origin.password||origin.pathname!=="/"||origin.search||origin.hash||
@@ -73,8 +109,20 @@ export function createNativeFlutterWebRouter(config:NativeWebConfig){
    return res.type("html").send(renderStoreHtml(template,origin.origin,page,route.kind,originalQuery(req)));
   }catch{return res.status(503).type("html").send("<!doctype html><html lang=pt-BR><meta charset=utf-8><title>Vitrine temporariamente indisponível</title><h1>Não foi possível carregar a loja</h1><p>Tente novamente em instantes.</p></html>");}
  });
+ router.get("/pwa-native/affiliate/:slug/manifest.webmanifest",async(req,res)=>{
+  const slug=req.params.slug;
+  if(slug==="~partners")return res.type("application/manifest+json").send(JSON.stringify(affiliateManifest("~partners")));
+  if(slug==="~portal")return res.type("application/manifest+json").send(JSON.stringify(affiliateManifest(null)));
+  if(!affiliateSlug(slug))return res.status(404).end();
+  try{if(!config.affiliateBrandReader||!await config.affiliateBrandReader(slug))return res.status(404).end();
+   return res.type("application/manifest+json").send(JSON.stringify(affiliateManifest(slug)));
+  }catch{return res.status(503).end();}
+ });
  router.get("*",(req,res,next)=>{
   if(shellRoutes.has(req.path))return res.type("html").send(template);
+  if(partnersPath(req.path))return res.type("html").send(affiliateHtml(template,"~partners"));
+  const aff=affiliatePath(req.path);
+  if(aff)return res.type("html").send(aff.referral?template:affiliateHtml(template,aff.slug));
   if(files.has(req.path)||/^\/(assets|canvaskit|icons)\//.test(req.path))return staticFiles(req,res,next);
   return res.status(404).type("text/plain").send("Página não encontrada.");
  });
@@ -87,7 +135,10 @@ export function nativeFlutterWebFromEnv(){
  const origin=process.env.NATIVE_FLUTTER_WEB_ORIGIN||"",root=process.env.NATIVE_FLUTTER_WEB_ROOT||"";
  const u=new URL(origin);
  if(["leadcapture.online","www.leadcapture.online","app.leadcapture.online","mob.leadcapture.online","admin.leadcapture.online","parceiros.leadcapture.online","afiliados.leadcapture.online"].includes(u.hostname))throw Error("native_preview_cannot_replace_existing_host");
- return createNativeFlutterWebRouter({origin,root});
+ return createNativeFlutterWebRouter({origin,root,affiliateBrandReader:async slug=>{
+   const {publicBrand,portalDb}=await import("../services/nativeAffiliatePortal");
+   try{await publicBrand(portalDb,slug);return true;}catch{return false;}
+ }});
 }
 
 

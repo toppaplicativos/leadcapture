@@ -52,3 +52,23 @@ Future<String> promptAppInstall() async {
     return 'unavailable';
   }
 }
+
+@JS('leadCaptureAffiliateInstallState')
+external JSString _affiliateState(JSString slug);
+@JS('leadCaptureAffiliateInstallPrompt')
+external JSPromise<JSString> _affiliatePrompt(JSString slug);
+String affiliateInstallState(String slug) {
+  try {
+    return _affiliateState(slug.toJS).toDart;
+  } catch (_) {
+    return 'hidden';
+  }
+}
+
+Future<String> promptAffiliateInstall(String slug) async {
+  try {
+    return (await _affiliatePrompt(slug.toJS).toDart).toDart;
+  } catch (_) {
+    return 'unavailable';
+  }
+}
